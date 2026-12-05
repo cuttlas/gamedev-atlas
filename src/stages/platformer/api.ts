@@ -16,6 +16,44 @@ export interface Platform extends Rect {
   kind: 'solid' | 'ledge' | 'bounce';
 }
 
+/** Shared platformer constants (px, px/s, px/s²) so concepts can reason about the real sim numbers. */
+export const PLATFORMER_PHYSICS = {
+  gravity: 1780,
+  moveSpeed: 295,
+  groundAccel: 2600,
+  airAccel: 1900,
+  jumpVelocity: -625,
+  maxFallSpeed: 920,
+} as const;
+
+/**
+ * Ballistic arc under constant gravity (semi-implicit Euler, same integrator as the sim).
+ * Used by X-Ray overlays to draw "what would have happened" baseline trajectories.
+ */
+export function ballisticArc(
+  x0: number,
+  y0: number,
+  vx: number,
+  vy0: number,
+  gravity: number,
+  stopY: number,
+  maxSteps = 120,
+  dt = 1 / 60
+): Vec2[] {
+  const pts: Vec2[] = [];
+  let x = x0;
+  let y = y0;
+  let vy = vy0;
+  for (let i = 0; i < maxSteps; i++) {
+    vy = Math.min(PLATFORMER_PHYSICS.maxFallSpeed, vy + gravity * dt);
+    x += vx * dt;
+    y += vy * dt;
+    pts.push({ x, y: Math.min(y, stopY) });
+    if (y >= stopY) break;
+  }
+  return pts;
+}
+
 export interface Crate {
   id: number;
   x: number;
@@ -67,6 +105,8 @@ export interface PlayerState {
   attackHitIds: Set<number>;
   lastLedgeX: number;
   lastLedgeY: number;
+  /** True from the moment a jump fires until the variable-height cut is evaluated (or the apex passes). */
+  jumpCutArmed: boolean;
 }
 
 export interface WorldSnapshot {
@@ -87,6 +127,10 @@ export interface WorldSnapshot {
   particles: Particle[];
   frozen: boolean;
   seed: number;
+  /** Raw Jump key state for this tick (held, not just pressed). */
+  jumpHeld: boolean;
+  /** Live reference to the active scene's collision geometry (read-only for concepts / X-Ray). */
+  platforms: Platform[];
 }
 
 export type PlatformerEventMap = {
@@ -97,6 +141,9 @@ export type PlatformerEventMap = {
   swing: { x: number; y: number; facing: 1 | -1 };
   hit: { target: 'crate' | 'dummy'; heavy: boolean; x: number; y: number };
   crateBroken: { x: number; y: number };
+  jumpReleased: { vyBefore: number; vyAfter: number; x: number; y: number };
+  cornerNudged: { dx: number; x: number; y: number };
+  bonked: { x: number; y: number; vy: number };
 };
 
 export interface SfxMod {
@@ -111,6 +158,14 @@ export interface PlatformerPipelines {
   spriteScale: (base: Vec2, world: WorldSnapshot) => Vec2;
   cameraOffset: (base: { x: number; y: number; angle: number }, world: WorldSnapshot) => { x: number; y: number; angle: number };
   sfxMod: (base: SfxMod, eventName: string, rng: () => number) => SfxMod;
+  /** Velocity multiplier applied once when Jump is released while rising (1 = no cut). */
+  jumpCutMult: (base: number, world: WorldSnapshot) => number;
+  /** Multiplier on gravity this tick (1 = normal). */
+  gravityMult: (base: number, world: WorldSnapshot) => number;
+  /** Multiplier on horizontal target speed while airborne (1 = normal). */
+  airSpeedMult: (base: number, world: WorldSnapshot) => number;
+  /** Head-clip forgiveness in px at overhead platform corners (0 = off). */
+  cornerMargin: (base: number, world: WorldSnapshot) => number;
 }
 
 export interface ConceptRuntimeContext<S extends object = Record<string, unknown>> {
@@ -145,6 +200,10 @@ export interface PlatformerConceptModule<S extends object = Record<string, unkno
       ctx: ConceptRuntimeContext<S>
     ) => { x: number; y: number; angle: number };
     sfxMod: (mod: SfxMod, eventName: string, ctx: ConceptRuntimeContext<S>) => SfxMod;
+    jumpCutMult: (mult: number, ctx: ConceptRuntimeContext<S>) => number;
+    gravityMult: (mult: number, ctx: ConceptRuntimeContext<S>) => number;
+    airSpeedMult: (mult: number, ctx: ConceptRuntimeContext<S>) => number;
+    cornerMargin: (px: number, ctx: ConceptRuntimeContext<S>) => number;
   }>;
   renderXray?: (
     g: CanvasRenderingContext2D,

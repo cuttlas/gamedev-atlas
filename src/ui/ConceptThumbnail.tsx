@@ -372,6 +372,210 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <circle cx="152" cy="34" r="10" fill="rgba(245,184,46,0.28)" />
         </svg>
       )}
+
+      {conceptId === 'instancing-batching' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4].map((col) =>
+            [0, 1, 2].map((row) => (
+              <rect
+                key={`${col}-${row}`}
+                x={46 + col * 26}
+                y={16 + row * 15}
+                width="16"
+                height="10"
+                fill={accent}
+                opacity="0.82"
+              />
+            ))
+          )}
+          <rect x="40" y="11" width="140" height="50" fill="none" stroke="#34d399" strokeWidth="1.8" strokeDasharray="5 3" />
+        </svg>
+      )}
+
+      {conceptId === 'frame-pacing' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="24" y1="36" x2="196" y2="36" stroke="#34d399" strokeWidth="1.5" strokeDasharray="4 3" />
+          {[32, 52, 72, 92, 112, 132, 152, 172].map((x, i) => {
+            const jitter = i < 4 ? (i % 2 === 0 ? 18 : 48) : 34;
+            return (
+              <rect
+                key={x}
+                x={x}
+                y={64 - jitter}
+                width="12"
+                height={jitter}
+                fill={i < 4 ? '#f45b7a' : '#34d399'}
+              />
+            );
+          })}
+        </svg>
+      )}
+
+      {conceptId === 'cpu-bound-vs-gpu-bound' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <text x="34" y="28" fill="#34d399" fontSize="9" fontFamily="JetBrains Mono" fontWeight="700">CPU</text>
+          <rect x="64" y="18" width="58" height="13" fill="#34d399" />
+          <text x="34" y="50" fill="#f45b7a" fontSize="9" fontFamily="JetBrains Mono" fontWeight="700">GPU</text>
+          <rect x="64" y="40" width="122" height="13" fill="#f45b7a" />
+          <line x1="138" y1="10" x2="138" y2="62" stroke="#f5b82e" strokeWidth="1.5" strokeDasharray="3 3" />
+        </svg>
+      )}
+
+      {conceptId === 'linear-colour-space' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <defs>
+            <linearGradient id="linGrad" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="#141418" />
+              <stop offset="50%" stopColor="#f5b82e" />
+              <stop offset="100%" stopColor="#fff7e0" />
+            </linearGradient>
+          </defs>
+          <rect x="30" y="18" width="160" height="16" fill="url(#linGrad)" stroke="#050507" strokeWidth="1.5" />
+          <path d="M 30 56 Q 110 54 190 40" fill="none" stroke="#facc15" strokeWidth="2" />
+          <line x1="30" y1="56" x2="190" y2="40" stroke="#9896a0" strokeWidth="1.2" strokeDasharray="3 3" />
+        </svg>
+      )}
+
+      {conceptId === 'tone-mapping-aces-agx' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="34" y1="56" x2="186" y2="56" stroke="#3a3a4a" strokeWidth="1.5" />
+          <line x1="34" y1="16" x2="186" y2="16" stroke="#f45b7a" strokeWidth="1.2" strokeDasharray="4 3" />
+          <polyline points="34,56 104,16 186,16" fill="none" stroke="#9896a0" strokeWidth="1.5" strokeDasharray="3 3" />
+          <path d="M 34 56 C 84 54 114 20 186 18" fill="none" stroke={accent} strokeWidth="2.5" />
+        </svg>
+      )}
+
+      {conceptId === 'vignetting' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <defs>
+            <radialGradient id="vigGrad" cx="50%" cy="50%" r="55%">
+              <stop offset="0%" stopColor="#f5b82e" stopOpacity="0.65" />
+              <stop offset="60%" stopColor="#1c1c24" stopOpacity="0.4" />
+              <stop offset="100%" stopColor="#050507" stopOpacity="0.95" />
+            </radialGradient>
+          </defs>
+          <rect x="30" y="10" width="160" height="52" fill="url(#vigGrad)" stroke={accent} strokeWidth="1.5" />
+          <circle cx="110" cy="36" r="10" fill="#f5b82e" />
+        </svg>
+      )}
+
+      {conceptId === 'debounce-throttle' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {/* Rapid raw event ticks on top */}
+          {[32, 42, 52, 62, 72, 82, 118, 128, 138, 148].map((x) => (
+            <rect key={x} x={x} y="16" width="4" height="14" fill="#9896a0" />
+          ))}
+          <line x1="26" y1="36" x2="194" y2="36" stroke="#282834" strokeWidth="1.5" />
+          {/* Clean debounced/throttled fires below */}
+          <rect x="86" y="42" width="10" height="16" fill={accent} />
+          <rect x="154" y="42" width="10" height="16" fill={accent} />
+        </svg>
+      )}
+
+      {conceptId === 'progressive-disclosure' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="42" y="12" width="136" height="12" fill={accent} />
+          <rect x="42" y="28" width="136" height="12" fill="#252530" stroke="#3a3a4a" strokeWidth="1.2" />
+          <rect x="42" y="44" width="136" height="16" fill="#131318" stroke={accent} strokeWidth="1.2" strokeDasharray="4 3" />
+          <text x="72" y="55" fill="#9896a0" fontSize="8" fontFamily="JetBrains Mono">ADVANCED ▾</text>
+        </svg>
+      )}
+
+      {conceptId === 'skeleton-screens-placeholders' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="14" width="152" height="44" fill="#131318" stroke="#3a3a4a" strokeWidth="1.5" />
+          <rect x="44" y="22" width="24" height="24" fill="#2a2a36" />
+          <rect x="76" y="24" width="82" height="8" fill={accent} opacity="0.55" />
+          <rect x="76" y="36" width="54" height="7" fill="#2a2a36" />
+        </svg>
+      )}
+
+      {conceptId === 'ambience-beds' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 24 22 Q 70 14 116 22 T 196 22" fill="none" stroke="#38bdf8" strokeWidth="2" />
+          <path d="M 24 38 Q 70 32 116 38 T 196 38" fill="none" stroke={accent} strokeWidth="2" />
+          <path d="M 24 54 Q 70 48 116 54 T 196 54" fill="none" stroke="#34d399" strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'audio-lod' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="88" cy="36" r="10" fill="none" stroke="#34d399" strokeWidth="1.5" />
+          <circle cx="88" cy="36" r="22" fill="none" stroke="#f5b82e" strokeWidth="1.5" strokeDasharray="4 3" />
+          <circle cx="88" cy="36" r="32" fill="none" stroke="#f45b7a" strokeWidth="1.5" strokeDasharray="4 3" />
+          <circle cx="88" cy="36" r="4" fill="#f4f2ee" />
+          <rect x="136" y="30" width="12" height="12" fill={accent} className="thumb-reticle" />
+        </svg>
+      )}
+
+      {conceptId === 'sound-priority-voice-limiting' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[32, 62, 92, 122].map((x, i) => (
+            <rect
+              key={x}
+              x={x}
+              y="22"
+              width="22"
+              height="28"
+              fill={i === 0 ? '#f45b7a' : i < 3 ? '#f5b82e' : '#34d399'}
+              stroke="#050507"
+              strokeWidth="1.5"
+            />
+          ))}
+          <rect x="152" y="22" width="22" height="28" fill="none" stroke="#3a3a4a" strokeWidth="1.5" strokeDasharray="3 3" />
+          <rect x="182" y="22" width="12" height="28" fill="none" stroke="#3a3a4a" strokeWidth="1.5" strokeDasharray="3 3" />
+        </svg>
+      )}
+
+      {conceptId === 'variable-jump-height' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="0" y="56" width="220" height="16" fill="#18181f" />
+          <rect x="0" y="56" width="220" height="3" fill="#34d399" />
+          {/* Short tap hop */}
+          <path d="M 38 54 Q 68 28 98 54" fill="none" stroke="#f5b82e" strokeWidth="2" />
+          {/* Full held jump */}
+          <path d="M 106 54 Q 146 6 186 54" fill="none" stroke={accent} strokeWidth="2.2" />
+          <rect x="64" y="34" width="10" height="14" rx="2" fill="#f4f2ee" opacity="0.55" />
+          <rect x="142" y="14" width="10" height="14" rx="2" fill="#f4f2ee" />
+        </svg>
+      )}
+
+      {conceptId === 'apex-hang-gravity-modulation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="0" y="56" width="60" height="16" fill="#18181f" />
+          <rect x="160" y="56" width="60" height="16" fill="#18181f" />
+          {/* Apex float band */}
+          <rect x="70" y="14" width="80" height="16" fill="rgba(245,184,46,0.16)" stroke="#f5b82e" strokeWidth="1.2" strokeDasharray="4 3" />
+          <path d="M 42 54 Q 110 6 178 54" fill="none" stroke={accent} strokeWidth="2.2" />
+          <rect x="104" y="15" width="12" height="16" rx="2" fill="#f4f2ee" className="thumb-reticle" />
+        </svg>
+      )}
+
+      {conceptId === 'fast-fall' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="0" y="56" width="220" height="16" fill="#18181f" />
+          <rect x="0" y="56" width="220" height="3" fill="#34d399" />
+          {/* Floaty 1x baseline arc */}
+          <path d="M 44 54 Q 108 4 172 54" fill="none" stroke="#9896a0" strokeWidth="1.5" strokeDasharray="4 4" />
+          {/* Snappy fast-fall drop */}
+          <path d="M 44 54 Q 88 4 114 54" fill="none" stroke={accent} strokeWidth="2.4" />
+          <polygon points="114,50 108,38 120,38" fill={accent} />
+        </svg>
+      )}
+
+      {conceptId === 'corner-correction' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {/* Overhead ceiling with tight chimney */}
+          <rect x="24" y="14" width="64" height="16" fill="#25252e" stroke="#050507" strokeWidth="1.5" />
+          <rect x="132" y="14" width="64" height="16" fill="#25252e" stroke="#050507" strokeWidth="1.5" />
+          {/* Cyan forgiveness strips */}
+          <rect x="80" y="26" width="8" height="4" fill="#06b6d4" />
+          <rect x="132" y="26" width="8" height="4" fill="#06b6d4" />
+          {/* Player nudging cleanly past edge */}
+          <path d="M 86 56 L 86 38 Q 92 30 104 28 L 104 12" fill="none" stroke={accent} strokeWidth="2" strokeDasharray="3 3" />
+          <rect x="98" y="34" width="14" height="20" rx="2" fill="#f4f2ee" />
+        </svg>
+      )}
     </div>
   );
 };

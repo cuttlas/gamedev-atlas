@@ -20,6 +20,10 @@ Status legend:
 | 5 | `screen-shake-trauma` | Screen Shake | `Verified` | Replaced harsh white noise with smooth layered-frequency sine noise × `trauma²` |
 | 6 | `camera-lead-look-ahead` | Look-Ahead | `Verified` | Holds lead steady on stop (no snap-back); clamps cleanly after look-ahead offset |
 | 7 | `randomized-variation-pitch-volume` | SFX Variation | `Verified` | Verified WebAudio pitch/gain jitter and updated Study View copy |
+| 40 | `variable-jump-height` | Variable Jump | `Pending` | Added in Wave 1 (headless kinematic harness verified) |
+| 41 | `apex-hang-gravity-modulation` | Apex Hang | `Pending` | Added in Wave 1 (headless kinematic harness verified) |
+| 42 | `fast-fall` | Fast Fall | `Pending` | Added in Wave 1 (headless kinematic harness verified) |
+| 43 | `corner-correction` | Corner Correction | `Pending` | Added in Wave 1 (headless kinematic harness verified) |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -30,6 +34,9 @@ Status legend:
 | 10 | `optimistic-ui` | Optimistic UI | `Verified` | Cleared in-flight `setTimeout`s cleanly on reset/unmount to prevent stale state corruption |
 | 11 | `fitts-s-law` | Fitts’s Law | `Verified` | First click starts timer cleanly (no idle skew) + live `ID = log₂(2D/W)` bits readout |
 | 12 | `hick-s-law` | Hick’s Law | `Verified` | First click starts timer cleanly + X-Ray displays `log₂(N+1)` entropy bits |
+| 34 | `debounce-throttle` | Debounce & Throttle | `Pending` | Added in Wave 1 |
+| 35 | `progressive-disclosure` | Progressive Disclosure | `Pending` | Added in Wave 1 |
+| 36 | `skeleton-screens-placeholders` | Skeleton Screens | `Pending` | Added in Wave 1 |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
@@ -40,6 +47,9 @@ Status legend:
 | 15 | `fresnel` | Fresnel Rim | `Verified` | Verified GLSL world-normal `pow(1 - max(dot(N, V), 0), uPower)` & raw monochrome X-Ray mask |
 | 16 | `height-fog` | Atmospheric Fog | `Verified` | Added low-lying height-mist strata + eliminated per-frame `THREE.Color` allocations |
 | 17 | `wind-animation-trunk-branch-leaf` | Wind Animation | `Verified` | Verified hierarchical phase-shifted travelling wind waves on trunks, tops, and 72 grass blades |
+| 31 | `linear-colour-space` | Linear Color Space | `Pending` | Added in Wave 1 |
+| 32 | `tone-mapping-aces-agx` | Tone Mapping (ACES) | `Pending` | Added in Wave 1 |
+| 33 | `vignetting` | Vignetting | `Pending` | Added in Wave 1 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 
@@ -50,6 +60,9 @@ Status legend:
 | 20 | `reverb-zones-convolution-reverb` | Reverb Zones | `Verified` | Cached persistent `ConvolverNode` per room to eliminate audio-graph node leaks on rapid pings |
 | 21 | `doppler-effect` | Doppler Effect | `Verified` | Verified radial-velocity Doppler pitch shift `c / (c + v_radial * intensity)` & wavefront rings |
 | 22 | `adaptive-dynamic-music` | Adaptive Music | `Verified` | Verified 4-stem beat-synced vertical remixing & clean `AudioContext` teardown on unmount |
+| 37 | `ambience-beds` | Ambience Beds | `Pending` | Added in Wave 1 (completes World 04!) |
+| 38 | `audio-lod` | Audio LOD | `Pending` | Added in Wave 1 (completes World 04!) |
+| 39 | `sound-priority-voice-limiting` | Voice Limiting | `Pending` | Added in Wave 1 (completes World 04!) |
 
 ## World 05 · Profiler & Systems Lab (5 cards)
 
@@ -60,3 +73,6 @@ Status legend:
 | 25 | `frame-budget` | Frame Budget (16.6ms) | `Verified` | Verified 16.6ms/33.3ms budget lines, p99 calculation, and hitch smoothness puck |
 | 26 | `overdraw` | Overdraw Heatmap | `Verified` | Telemetry now computes actual center-pixel overlapping quad depth (`PEAK N×`) |
 | 27 | `telemetry-heatmaps` | Telemetry & Heatmaps | `Verified` | Choke-corridor death spike % now dynamically recomputes as user logs custom deaths |
+| 28 | `instancing-batching` | Instancing & Batching | `Pending` | Added in Wave 1 |
+| 29 | `frame-pacing` | Frame Pacing | `Pending` | Added in Wave 1 |
+| 30 | `cpu-bound-vs-gpu-bound` | CPU vs GPU Bound | `Pending` | Added in Wave 1 |

@@ -1,21 +1,26 @@
 import { soundEngine } from '../../engine/audio';
 import type { PedalConfig, SimInput } from '../../engine/types';
-import type {
-  ConceptRuntimeContext,
-  PlatformerConceptModule,
-  PlatformerEventMap,
-  SfxMod,
-  Vec2,
-  WorldSnapshot,
+import {
+  PLATFORMER_PHYSICS,
+  type ConceptRuntimeContext,
+  type Platform,
+  type PlatformerConceptModule,
+  type PlatformerEventMap,
+  type SfxMod,
+  type Vec2,
+  type WorldSnapshot,
 } from './api';
 import { getScene, type SceneDef } from './level';
 
 export const FIXED_DT = 1 / 60;
-const GRAVITY = 1780;
-const MOVE_SPEED = 295;
-const GROUND_ACCEL = 2600;
-const AIR_ACCEL = 1900;
-const JUMP_VELOCITY = -625;
+const GRAVITY = PLATFORMER_PHYSICS.gravity;
+const MOVE_SPEED = PLATFORMER_PHYSICS.moveSpeed;
+const GROUND_ACCEL = PLATFORMER_PHYSICS.groundAccel;
+const AIR_ACCEL = PLATFORMER_PHYSICS.airAccel;
+const JUMP_VELOCITY = PLATFORMER_PHYSICS.jumpVelocity;
+const MAX_FALL_SPEED = PLATFORMER_PHYSICS.maxFallSpeed;
+
+type NumberPipeline = 'jumpCutMult' | 'gravityMult' | 'airSpeedMult' | 'cornerMargin';
 
 // Deterministic Mulberry32 PRNG so A/B Twin simulations stay 100% in lockstep
 function createRng(seed: number) {
@@ -64,6 +69,8 @@ export class PlatformerSim {
       time: 0,
       seed: 1337,
       frozen: false,
+      jumpHeld: false,
+      platforms: this.scene.platforms,
       player: {
         x: this.scene.spawnX,
         y: this.scene.spawnY,
@@ -79,6 +86,7 @@ export class PlatformerSim {
         attackHitIds: new Set<number>(),
         lastLedgeX: this.scene.spawnX,
         lastLedgeY: this.scene.spawnY,
+        jumpCutArmed: false,
       },
       camera: {
         x: 0,
@@ -162,6 +170,28 @@ export class PlatformerSim {
     return mod;
   }
 
+  /** Folds a numeric pipeline (jumpCutMult / gravityMult / ...) across every enabled concept. */
+  private runNumberPipeline(name: NumberPipeline, base: number): number {
+    let value = base;
+    for (const rt of this.runtimes.values()) {
+      const fn = rt.enabled ? rt.module.pipelines?.[name] : undefined;
+      if (!fn) continue;
+      value = fn(value, this.makeCtx(rt));
+    }
+    return value;
+  }
+
+  private respawnPlayer(burst: boolean) {
+    const p = this.world.player;
+    if (burst) this.spawnParticles(p.x + p.w / 2, p.y + p.h / 2, '#FF3366', 12, 220);
+    p.x = this.scene.spawnX;
+    p.y = this.scene.spawnY;
+    p.vx = 0;
+    p.vy = 0;
+    p.grounded = false;
+    p.jumpCutArmed = false;
+  }
+
   public getSpriteScale(): Vec2 {
     let scale: Vec2 = { x: 1, y: 1 };
     for (const rt of this.runtimes.values()) {
@@ -203,6 +233,7 @@ export class PlatformerSim {
     const dt = FIXED_DT;
     this.world.tick += 1;
     this.world.time += dt;
+    this.world.jumpHeld = input.jumpHeld;
 
     for (const rt of this.runtimes.values()) {
       if (!rt.enabled || !rt.module.onTick) continue;
@@ -232,7 +263,8 @@ export class PlatformerSim {
     if (dir !== 0) {
       p.facing = dir as 1 | -1;
     }
-    const targetVx = dir * MOVE_SPEED;
+    const airSpeedMult = p.grounded ? 1 : this.runNumberPipeline('airSpeedMult', 1);
+    const targetVx = dir * MOVE_SPEED * airSpeedMult;
     const accel = p.grounded ? GROUND_ACCEL : AIR_ACCEL;
     if (p.vx < targetVx) {
       p.vx = Math.min(targetVx, p.vx + accel * dt);
@@ -257,6 +289,7 @@ export class PlatformerSim {
       const fromBuffer = !input.jumpJustPressed;
       p.vy = JUMP_VELOCITY;
       p.grounded = false;
+      p.jumpCutArmed = true;
       this.emit('jumped', {
         fromCoyote,
         fromBuffer,
@@ -270,7 +303,23 @@ export class PlatformerSim {
       }
     }
 
-    p.vy = Math.min(920, p.vy + GRAVITY * dt);
+    // Variable jump height: releasing Jump while rising scales upward velocity exactly once per jump.
+    if (p.jumpCutArmed) {
+      if (p.vy >= 0) {
+        p.jumpCutArmed = false;
+      } else if (!input.jumpHeld) {
+        p.jumpCutArmed = false;
+        const cut = Math.min(1, Math.max(0, this.runNumberPipeline('jumpCutMult', 1)));
+        if (cut < 1) {
+          const vyBefore = p.vy;
+          p.vy *= cut;
+          this.emit('jumpReleased', { vyBefore, vyAfter: p.vy, x: p.x + p.w / 2, y: p.y + p.h });
+        }
+      }
+    }
+
+    const gravityMult = Math.max(0, this.runNumberPipeline('gravityMult', 1));
+    p.vy = Math.min(MAX_FALL_SPEED, p.vy + GRAVITY * gravityMult * dt);
 
     // Move & collide X
     p.x += p.vx * dt;
@@ -285,7 +334,9 @@ export class PlatformerSim {
 
     // Move & collide Y
     const prevBottom = p.y + p.h;
+    const prevTop = p.y;
     const preImpactVy = p.vy;
+    const cornerMargin = Math.max(0, this.runNumberPipeline('cornerMargin', 0));
     p.y += p.vy * dt;
     p.grounded = false;
 
@@ -308,8 +359,20 @@ export class PlatformerSim {
           p.vy = 0;
           p.grounded = true;
         } else if (p.vy < 0) {
-          p.y = plat.y + plat.h;
-          p.vy = 0;
+          const nudgeX =
+            cornerMargin > 0 && prevTop >= plat.y + plat.h - 1
+              ? this.findCornerNudge(plat, cornerMargin)
+              : null;
+          if (nudgeX !== null) {
+            // Corner correction: slide around the edge and keep all upward momentum (no bonk).
+            const dx = nudgeX - p.x;
+            p.x = nudgeX;
+            this.emit('cornerNudged', { dx, x: p.x + p.w / 2, y: p.y });
+          } else {
+            p.y = plat.y + plat.h;
+            this.emit('bonked', { x: p.x + p.w / 2, y: p.y, vy: p.vy });
+            p.vy = 0;
+          }
         }
       }
     }
@@ -333,11 +396,17 @@ export class PlatformerSim {
       }
     }
 
+    if (this.scene.lethalDanger && this.scene.dangerZones) {
+      for (const dz of this.scene.dangerZones) {
+        if (this.overlaps(p.x, p.y, p.w, p.h, dz.x, dz.y, dz.w, dz.h)) {
+          this.respawnPlayer(true);
+          break;
+        }
+      }
+    }
+
     if (p.y > this.scene.worldHeight + 80) {
-      p.x = this.scene.spawnX;
-      p.y = this.scene.spawnY;
-      p.vx = 0;
-      p.vy = 0;
+      this.respawnPlayer(false);
     }
 
     // Attack / Strike
@@ -448,6 +517,25 @@ export class PlatformerSim {
     }
 
     this.updateCamera(viewportWidth);
+  }
+
+  /**
+   * If the player's head clips only the outer `margin` px of an overhead platform's corner,
+   * returns the X that slides the player fully around that corner (or null if blocked / too deep).
+   */
+  private findCornerNudge(plat: Platform, margin: number): number | null {
+    const p = this.world.player;
+    const clipLeft = p.x + p.w - plat.x; // right edge of player inside platform's left corner
+    const clipRight = plat.x + plat.w - p.x; // left edge of player inside platform's right corner
+    let targetX: number | null = null;
+    if (clipLeft > 0 && clipLeft <= margin && clipLeft <= clipRight) targetX = plat.x - p.w;
+    else if (clipRight > 0 && clipRight <= margin) targetX = plat.x + plat.w;
+    if (targetX === null) return null;
+    for (const other of this.scene.platforms) {
+      if (other.kind === 'ledge') continue;
+      if (this.overlaps(targetX, p.y, p.w, p.h, other.x, other.y, other.w, other.h)) return null;
+    }
+    return targetX;
   }
 
   private updateCamera(viewportWidth: number) {

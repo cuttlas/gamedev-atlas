@@ -24,6 +24,8 @@ export interface SceneDef {
   platforms: Platform[];
   labels: ZoneLabel[];
   dangerZones?: DangerZone[];
+  /** When true, touching a danger zone respawns the player (hazard strips / pits). */
+  lethalDanger?: boolean;
   createCrates: () => Crate[];
   createDummy: () => Dummy | null;
 }
@@ -262,6 +264,142 @@ export const SCENES: Record<string, SceneDef> = {
       makeCrate(2, 604, 382, 2),
     ],
     createDummy: () => makeDummy(450, 356),
+  },
+
+  'variable-jump-height': {
+    id: 'variable-jump-height',
+    worldWidth: 960,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 120,
+    spawnY: 340,
+    lethalDanger: true,
+    platforms: [
+      { x: 0, y: 420, w: 960, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 960, y: 0, w: 40, h: 540, kind: 'solid' },
+      // Low ceiling: lethal spike strip hangs 92px above the floor — a full-height jump clips it
+      { x: 280, y: 200, w: 360, h: 60, kind: 'solid' },
+      // Three floor hurdles: must be cleared with a SHORT hop (over 36px, under 92px)
+      { x: 360, y: 384, w: 44, h: 36, kind: 'solid' },
+      { x: 450, y: 384, w: 44, h: 36, kind: 'solid' },
+      { x: 540, y: 384, w: 44, h: 36, kind: 'solid' },
+      // High platform: only a FULL, held jump reaches it (needs 90px of rise)
+      { x: 700, y: 330, w: 170, h: 18, kind: 'ledge' },
+    ],
+    dangerZones: [{ x: 280, y: 260, w: 360, h: 28 }],
+    labels: [
+      {
+        x: 90,
+        y: 160,
+        code: 'SCENE · VARIABLE JUMP',
+        title: 'SPIKE-CEILING TUNNEL',
+        hint: 'TAP Space to short-hop the hurdles · HOLD Space to reach the high ledge',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'apex-hang-gravity-modulation': {
+    id: 'apex-hang-gravity-modulation',
+    worldWidth: 1040,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 140,
+    spawnY: 340,
+    lethalDanger: true,
+    platforms: [
+      { x: 0, y: 420, w: 300, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      // Floating target island across a wide precision gap
+      { x: 560, y: 360, w: 130, h: 18, kind: 'ledge' },
+      { x: 790, y: 420, w: 250, h: 120, kind: 'solid' },
+      { x: 1040, y: 0, w: 40, h: 540, kind: 'solid' },
+    ],
+    dangerZones: [{ x: 300, y: 420, w: 490, h: 120 }],
+    labels: [
+      {
+        x: 90,
+        y: 160,
+        code: 'SCENE · APEX HANG',
+        title: 'THE WIDE GAP',
+        hint: 'Run off the edge, jump, and float onto the target island',
+      },
+    ],
+    createCrates: () => [makeCrate(1, 610, 322, 1)],
+    createDummy: () => null,
+  },
+
+  'fast-fall': {
+    id: 'fast-fall',
+    worldWidth: 1400,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 100,
+    spawnY: 120,
+    lethalDanger: true,
+    platforms: [
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1400, y: 0, w: 40, h: 540, kind: 'solid' },
+      // High drop tower
+      { x: 40, y: 190, w: 170, h: 18, kind: 'ledge' },
+      { x: 0, y: 420, w: 180, h: 120, kind: 'solid' },
+      // Narrow landing pad
+      { x: 285, y: 420, w: 50, h: 120, kind: 'solid' },
+      // Quick-hop pillars (narrow, short gaps)
+      { x: 470, y: 380, w: 50, h: 160, kind: 'solid' },
+      { x: 645, y: 380, w: 50, h: 160, kind: 'solid' },
+      { x: 820, y: 380, w: 50, h: 160, kind: 'solid' },
+      { x: 995, y: 380, w: 50, h: 160, kind: 'solid' },
+      { x: 1170, y: 420, w: 230, h: 120, kind: 'solid' },
+    ],
+    dangerZones: [
+      { x: 180, y: 420, w: 105, h: 120 },
+      { x: 335, y: 420, w: 135, h: 120 },
+      { x: 520, y: 420, w: 125, h: 120 },
+      { x: 695, y: 420, w: 125, h: 120 },
+      { x: 870, y: 420, w: 125, h: 120 },
+      { x: 1045, y: 420, w: 125, h: 120 },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 160,
+        code: 'SCENE · FAST FALL',
+        title: 'DROP & HOP COURSE',
+        hint: 'Walk off the tower onto the pad, then chain-hop the pillars',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'corner-correction': {
+    id: 'corner-correction',
+    worldWidth: 960,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 120,
+    spawnY: 340,
+    platforms: [
+      { x: 0, y: 420, w: 960, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 960, y: 0, w: 40, h: 540, kind: 'solid' },
+      // Floor 1: wall-to-wall slab with a 36px chimney (player is 28px wide)
+      { x: 0, y: 330, w: 400, h: 24, kind: 'solid' },
+      { x: 436, y: 330, w: 524, h: 24, kind: 'solid' },
+      // Floor 2: another chimney, offset to the right
+      { x: 0, y: 240, w: 560, h: 24, kind: 'solid' },
+      { x: 596, y: 240, w: 364, h: 24, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 160,
+        code: 'SCENE · CORNER CORRECTION',
+        title: 'THE NEEDLE CHIMNEYS',
+        hint: 'Jump up through the 36px gaps — climb both floors without bonking',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
   },
 
   sandbox: {

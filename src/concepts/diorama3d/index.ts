@@ -180,6 +180,106 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'Animate foliage hierarchically with travelling wind waves: phase-offset each tree/grass blade by world XZ coordinates so gusts ripple across the terrain instead of swaying in unison.',
     },
   },
+  {
+    id: 'linear-colour-space',
+    shortName: 'Linear Color Space',
+    category: 'light',
+    color: '#FACC15',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'intensity',
+        label: 'Light Intensity',
+        min: 0.3,
+        max: 3.0,
+        step: 0.1,
+        defaultValue: 1.0,
+        unit: '×',
+        format: (v) => `${v.toFixed(1)}×`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With linear lighting ON, spheres roll smoothly from warm highlight to cool shadow with a soft, natural terminator. With it OFF, the same lights give muddy dark midtones, a hard-looking edge, and blown-out hot spots.',
+      whyItWorks:
+        'Light adds up linearly in the real world, but monitors encode brightness with a ~2.2 gamma curve. Correct pipelines decode sRGB colours to linear (pow(c, 2.2)), do all lighting math there, then re-encode (pow(c, 1/2.2)) for display. Doing the math directly on gamma-encoded values makes mid-grey (18% light) display at ~46/255 instead of ~118/255 and distorts every blend.',
+      tryThis:
+        'Toggle Linear Color Space OFF and watch the midtones collapse into mud. Raise Light Intensity to 3× to see the gamma-space version clip hard. Turn X-Ray ON to see iso-brightness contours of the raw lighting value and the half-power falloff rings on the floor.',
+      examples: ['Unreal Engine (linear workflow)', 'Unity Linear colour space', 'Pixar RenderMan', 'Blender Cycles'],
+      promptTip:
+        'Author colour textures as sRGB, decode to linear before lighting, accumulate lights in linear HDR, and apply the sRGB OETF (or a tone mapper) once at the end. In Three.js set renderer.outputColorSpace = THREE.SRGBColorSpace and texture.colorSpace = THREE.SRGBColorSpace.',
+    },
+  },
+  {
+    id: 'tone-mapping-aces-agx',
+    shortName: 'Tone Mapping (ACES)',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'exposure',
+        label: 'Exposure',
+        min: 0.4,
+        max: 3.0,
+        step: 0.1,
+        defaultValue: 1.0,
+        unit: '×',
+        format: (v) => `${v.toFixed(1)}×`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With ACES ON, glowing crystals keep their saturated colour and brighten gracefully into white. With tone mapping OFF, every bright channel slams into 1.0, so orange crystals turn flat yellow and the brightness ladder loses its steps.',
+      whyItWorks:
+        'Lighting produces HDR values far above 1.0, but a display can only show 0–1. Hard clamping cuts each RGB channel independently, which shifts hue and destroys detail. A filmic tone-mapping curve (ACES) compresses the whole range with a smooth shoulder so highlights roll off instead of clipping.',
+      tryThis:
+        'Orbit the chamber and compare the ring of 8 brightness cubes with tone mapping ON vs OFF. Push Exposure up to 3× — the OFF version turns to blown-out white while ACES still separates the steps. X-Ray plots the real transfer curves.',
+      examples: ['Unreal Engine (ACES filmic)', 'Blender Filmic / AgX', 'Unity HDRP', 'Cyberpunk 2077'],
+      promptTip:
+        'Render in linear HDR and set renderer.toneMapping = THREE.ACESFilmicToneMapping (or AgXToneMapping) with a tunable renderer.toneMappingExposure so bright emissives and lights roll off smoothly instead of clipping to flat colours.',
+    },
+  },
+  {
+    id: 'vignetting',
+    shortName: 'Vignetting',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'strength',
+        label: 'Strength',
+        min: 0.0,
+        max: 1.0,
+        step: 0.05,
+        defaultValue: 0.75,
+        unit: '%',
+        format: (v) => `${Math.round(v * 100)}%`,
+      },
+      {
+        id: 'radius',
+        label: 'Radius',
+        min: 0.2,
+        max: 1.2,
+        step: 0.05,
+        defaultValue: 0.55,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With the vignette ON, the golden centerpiece glows while the edges sink into shadow and your eye is pulled straight to the middle. With it OFF, brightness is flat edge to edge and the frame feels like a snapshot.',
+      whyItWorks:
+        'A vignette multiplies the final image by a radial falloff: mask = smoothstep(radius, radius + softness, distance from centre), output = colour × (1 − strength × mask). Real lenses darken corners naturally; games add it deliberately to guide attention.',
+      tryThis:
+        'Drag Strength to 100% and Radius down to 0.20 for a tunnel-vision look, then toggle Vignetting OFF. Turn X-Ray ON to see the concentric 25 / 50 / 75% falloff rings.',
+      examples: ['Resident Evil 7', 'Red Dead Redemption 2', 'Instagram-style filters', 'Low-health damage screens'],
+      promptTip:
+        'Add a full-screen post-process pass: float d = length((uv - 0.5) * 2.0); float v = smoothstep(radius, radius + 0.8, d); color.rgb *= 1.0 - strength * v; keep strength subtle for gameplay and animate it for damage or focus effects.',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

@@ -159,6 +159,96 @@ export const BUILT_AUDIO_CONCEPTS: AudioConceptModule[] = [
         'Implement vertical remixing: keep 3–4 synchronized audio stems (ambient, pulse, percussion, lead) playing on a shared clock and smoothly ramp each stem’s GainNode based on combat intensity.',
     },
   },
+  {
+    id: 'ambience-beds',
+    shortName: 'Ambience Beds',
+    category: 'audio',
+    color: '#F97316',
+    stage: 'audio',
+    params: [
+      {
+        id: 'bedLevel',
+        label: 'Bed Level',
+        min: 10,
+        max: 100,
+        step: 5,
+        defaultValue: 60,
+        unit: '%',
+        format: (v) => `${Math.round(v)}%`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With the ambience bed on, the world feels alive and each footstep sits inside a place. Switch it off and the same footstep lands in dead, sterile silence — like the game froze.',
+      whyItWorks:
+        'Real spaces are never silent. A quiet looping bed (wind, room tone, insects) raises the noise floor so dry one-shot SFX are glued into a continuous acoustic scene instead of popping out of digital nothing, and it masks loop and sample seams.',
+      tryThis:
+        'Click Start Audio, then hit Trigger Footstep a few times with the bed ON. Toggle Ambience OFF and fire it again — hear the silence swallow the step. Raise Bed Level and watch the 3 beds (wind, sub drone, shimmer) on the X-Ray meters.',
+      examples: ['Red Dead Redemption 2', 'The Witcher 3', 'Firewatch', 'Journey', 'Skyrim'],
+      promptTip:
+        'Layer 2–4 looping beds (filtered noise wind with a slow LFO on the cutoff, a low sub drone, sparse randomized one-shots like crickets or chimes) on a dedicated ambience bus at roughly -30 to -40 dBFS, and crossfade the bus gain per biome.',
+    },
+  },
+  {
+    id: 'audio-lod',
+    shortName: 'Audio LOD',
+    category: 'audio',
+    color: '#F97316',
+    stage: 'audio',
+    params: [
+      {
+        id: 'lodScale',
+        label: 'LOD Distance Scale',
+        min: 0.5,
+        max: 2,
+        step: 0.1,
+        defaultValue: 1,
+        unit: '×',
+        format: (v) => `${v.toFixed(1)}×`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Drag the emitter away and the sound quietly simplifies — rich and buzzy up close, plainer in the middle, a dull single tone far away — while the live voice count drops. With LOD off, the far sound keeps the full expensive stack that nobody can hear.',
+      whyItWorks:
+        'Distance-based audio LOD swaps a sound’s complexity by how audible its detail is. Near the listener you pay for layered oscillators, sub and crisp harmonics; far away a simple low-passed voice is perceptually identical but costs a fraction of the voice budget.',
+      tryThis:
+        'Start Audio and drag the orange emitter across the three rings. Watch the live oscillator count and listen to the timbre step down at 3 m and 6 m. Toggle Audio LOD OFF and drag it far away — same cost, no benefit. Enable X-Ray to see the LOD zones.',
+      examples: ['Horizon Zero Dawn', 'Battlefield', 'Wwise Virtual Voices', 'Cyberpunk 2077'],
+      promptTip:
+        'Define 3 LOD tiers per emitter (full layers, simplified, single filtered voice) switched by listener distance with hysteresis, and cull or virtualize emitters beyond max audible range to protect the voice budget.',
+    },
+  },
+  {
+    id: 'sound-priority-voice-limiting',
+    shortName: 'Voice Limiting',
+    category: 'audio',
+    color: '#F97316',
+    stage: 'audio',
+    params: [
+      {
+        id: 'maxVoices',
+        label: 'Max Voices',
+        min: 2,
+        max: 10,
+        step: 1,
+        defaultValue: 4,
+        unit: 'voices',
+        format: (v) => `${Math.round(v)} voices`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Under heavy spam with limiting ON, the boss explosion always punches through cleanly while trivial footsteps get dropped. With limiting OFF, every sound stacks up, the mix clips and everything turns to mud.',
+      whyItWorks:
+        'Hardware and mixers have finite voices and finite headroom. A priority-based voice allocator steals the quietest-importance (lowest priority, oldest) voice when the cap is hit, so critical sounds always play and the summed signal never exceeds full scale.',
+      tryThis:
+        'Start the Stress Test or spam the three pads. With Voice Limiting ON, lower Max Voices to 2 and fire the Boss Explosion — it steals a slot every time. Toggle OFF and watch the peak meter slam into the CLIP line.',
+      examples: ['DOOM Eternal', 'Overwatch', 'Fmod / Wwise Voice Stealing', 'Diablo IV'],
+      promptTip:
+        'Give every sound a priority and keep a fixed voice pool; when full, steal the lowest-priority (then oldest) voice with a ~10ms fade, reject new sounds that rank below everything playing, and budget per-voice gain from the pool size.',
+    },
+  },
 ];
 
 export const BUILT_AUDIO_MAP = new Map<string, AudioConceptModule>(

@@ -155,6 +155,102 @@ export const BUILT_PROFILER_CONCEPTS: ProfilerConceptModule[] = [
         'Log lightweight playtest telemetry (timestamped player XZ positions, death locations, and quit points) and render a 2D spatial heatmap overlay in the level editor to spot difficulty spikes.',
     },
   },
+  {
+    id: 'instancing-batching',
+    shortName: 'Instancing & Batching',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      {
+        id: 'count',
+        label: 'Animated Props',
+        min: 100,
+        max: 1000,
+        step: 50,
+        defaultValue: 400,
+        unit: '×',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Forests, crowds, grass, and debris fill the screen with hundreds of moving props while the game stays locked at 60fps instead of stuttering.',
+      whyItWorks:
+        'Every individual draw call forces the CPU/driver to validate state and talk to the GPU (~0.06ms each). 400 props = 400 calls = 25ms of pure CPU overhead — blowing the 16.6ms budget. GPU instancing uploads one mesh plus a buffer of per-instance transforms and draws everything in ONE call, so CPU cost stays near-flat no matter how many props you add.',
+      tryThis:
+        'Slide Animated Props up to 1000 with Instancing OFF and watch the CPU timeline smash far past the 16.6ms line while the field chops along at ~16 FPS. Flip Instancing ON: one tiny batch bar, buttery motion. Turn on X-Ray to color-code every individual draw call.',
+      examples: ['Unity GPU Instancing / SRP Batcher', 'Unreal Instanced Static Meshes', 'Assassin’s Creed crowds', 'Minecraft chunk meshes'],
+      promptTip:
+        'Batch repeated meshes into a single instanced draw call: share one mesh + material, upload per-instance transforms in a GPU buffer (InstancedMesh / drawElementsInstanced) and update instance matrices in bulk instead of issuing one draw per object.',
+    },
+  },
+  {
+    id: 'frame-pacing',
+    shortName: 'Frame Pacing',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      {
+        id: 'jitter',
+        label: 'Frame Jitter',
+        min: 0,
+        max: 14,
+        step: 1,
+        defaultValue: 8,
+        unit: 'ms',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Motion looks liquid and effortless when frames arrive at an even rhythm — and visibly shudders when they do not, even though the FPS counter says 60.',
+      whyItWorks:
+        'Average FPS hides timing. Frames delivered at 8ms, 25ms, 9ms, 24ms still average exactly 16.67ms (60 FPS), but the eye sees objects advance by uneven amounts of time between presents. Steady 16.67ms presentation (vsync + a frame limiter) keeps every step identical.',
+      tryThis:
+        'Watch the scrolling stripes with Pacing OFF: it reads “60 FPS” yet visibly judders. Drag Frame Jitter from 14ms down to 0ms and watch the interval graph flatten. Toggle Pacing ON for rock-steady 16.67ms. X-Ray shows the ideal-vs-displayed position error.',
+      examples: ['Digital Foundry frame-time graphs', 'NVIDIA Reflex / Frame Pacing APIs', 'Console vsync limiters', 'Android Swappy'],
+      promptTip:
+        'Never judge smoothness by average FPS. Record per-frame present intervals, present on vsync with a frame limiter, and measure interval variance (σ) and worst-case frame times to detect micro-stutter.',
+    },
+  },
+  {
+    id: 'cpu-bound-vs-gpu-bound',
+    shortName: 'CPU vs GPU Bound',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      {
+        id: 'res',
+        label: 'Resolution Scale',
+        min: 50,
+        max: 200,
+        step: 10,
+        defaultValue: 140,
+        unit: '%',
+      },
+      {
+        id: 'units',
+        label: 'AI / Physics Units',
+        min: 50,
+        max: 500,
+        step: 25,
+        defaultValue: 150,
+        unit: '×',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Dropping resolution makes some games instantly faster and does absolutely nothing in others — the difference is which processor is the bottleneck.',
+      whyItWorks:
+        'CPU and GPU form a pipeline: the frame rate is set by whichever is slower. Pixel shading cost scales with resolution² (GPU), while AI, physics and draw submission scale with unit count (CPU). Cutting resolution only helps when the GPU bar is the tall one.',
+      tryThis:
+        'At the default 140% / 150 units the GPU bar is the tall one — drop Resolution Scale and FPS climbs. Then crank AI / Physics Units to 500: CPU becomes the bottleneck and lowering resolution barely moves FPS. Toggle Overlap OFF to serialize the pipeline and watch idle bubbles appear.',
+      examples: ['Digital Foundry CPU/GPU benchmarks', 'Cyberpunk 2077 crowd density vs DLSS', 'Total War battles (CPU-bound)', 'Dynamic resolution on consoles'],
+      promptTip:
+        'Profile before optimizing: compare CPU frame time vs GPU frame time. If GPU-bound, reduce resolution, shader cost and overdraw; if CPU-bound, reduce draw calls, AI/physics ticks and per-frame allocations. Overlap CPU and GPU work by pipelining frames.',
+    },
+  },
 ];
 
 export const BUILT_PROFILER_MAP = new Map<string, ProfilerConceptModule>(

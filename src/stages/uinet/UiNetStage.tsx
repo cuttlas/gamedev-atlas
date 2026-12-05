@@ -831,6 +831,1373 @@ const HicksLawLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 };
 
 /* ============================================================================
+   SHARED LAB STYLES (inline so no index.css edits are required)
+   ============================================================================ */
+const LAB_BTN: React.CSSProperties = {
+  padding: '8px 14px',
+  background: 'var(--surface-2)',
+  color: 'var(--ink)',
+  border: '1.5px solid var(--line-strong)',
+  borderRadius: 0,
+  fontFamily: 'var(--font-pixel)',
+  fontSize: 10,
+  cursor: 'pointer',
+};
+
+const labBtnAccent = (accent: string, active = true): React.CSSProperties => ({
+  ...LAB_BTN,
+  background: active ? accent : 'var(--surface-2)',
+  color: active ? '#050507' : 'var(--ink-muted)',
+  borderColor: active ? '#050507' : 'var(--line-strong)',
+});
+
+const LAB_STATS: React.CSSProperties = {
+  display: 'inline-flex',
+  gap: 14,
+  flexWrap: 'wrap',
+  padding: '8px 12px',
+  background: 'var(--surface-1)',
+  border: '1.5px solid var(--line-strong)',
+  borderRadius: 0,
+  fontFamily: 'var(--font-mono)',
+  fontSize: 12,
+  color: 'var(--ink-muted)',
+};
+
+const WHITE: React.CSSProperties = { color: '#fff' };
+
+/* ============================================================================
+   LAB 6: DEBOUNCE & THROTTLE (Event storm vs. guarded handler, live timeline)
+   ============================================================================ */
+type StormMode = 'debounce' | 'throttle';
+type StormKind = 'raw' | StormMode;
+
+const DebounceThrottleLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [mode, setMode] = useState<StormMode>('debounce');
+  const delay = params.delay ?? 300;
+  const propsRef = useRef({ enabled, delay, xray, mode, onReadout });
+  propsRef.current = { enabled, delay, xray, mode, onReadout };
+  const fireRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    interface StormEvent {
+      t: number;
+      x: number;
+      y: number;
+      fired: boolean;
+    }
+    interface StormCall {
+      t: number;
+      srcT: number;
+      kind: StormKind;
+      x: number;
+      y: number;
+    }
+    const WINDOW_MS = 6000;
+    const CAPACITY = 8; // handler calls / s the "server" can absorb
+    const events: StormEvent[] = [];
+    const calls: StormCall[] = [];
+    let evCount = 0;
+    let callCount = 0;
+    let lastEvent: StormEvent | null = null;
+    let lastCallT = -1e9;
+    let pendingDebounce = false;
+    let pendingTrailing = false;
+    let lastSig = '';
+    let lastPointer = { x: 0, y: 0 };
+    let padRect = { x: 12, y: 12, w: 100, h: 100 };
+    let rafId = 0;
+    let frame = 0;
+
+    const doCall = (now: number, ev: StormEvent, kind: StormKind) => {
+      ev.fired = true;
+      calls.push({ t: now, srcT: ev.t, kind, x: ev.x, y: ev.y });
+      callCount += 1;
+      lastCallT = now;
+    };
+
+    const handleEvent = (now: number, x: number, y: number) => {
+      const ev: StormEvent = { t: now, x, y, fired: false };
+      events.push(ev);
+      evCount += 1;
+      lastEvent = ev;
+      const { enabled: on, mode: m, delay: d } = propsRef.current;
+      if (!on) {
+        doCall(now, ev, 'raw');
+      } else if (m === 'debounce') {
+        pendingDebounce = true; // timer restarts on every event
+      } else if (now - lastCallT >= d) {
+        doCall(now, ev, 'throttle'); // leading edge
+        pendingTrailing = false;
+      } else {
+        pendingTrailing = true; // trailing edge fires when cooldown ends
+      }
+    };
+
+    const insidePad = (e: PointerEvent) => {
+      const r = canvas.getBoundingClientRect();
+      const x = e.clientX - r.left;
+      const y = e.clientY - r.top;
+      const inside =
+        x >= padRect.x && x <= padRect.x + padRect.w && y >= padRect.y && y <= padRect.y + padRect.h;
+      return { x, y, inside };
+    };
+    const onMove = (e: PointerEvent) => {
+      const p = insidePad(e);
+      if (!p.inside) return;
+      lastPointer = { x: p.x, y: p.y };
+      handleEvent(performance.now(), p.x, p.y);
+    };
+    const onDown = (e: PointerEvent) => {
+      const p = insidePad(e);
+      if (!p.inside) return;
+      lastPointer = { x: p.x, y: p.y };
+      handleEvent(performance.now(), p.x, p.y);
+    };
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerdown', onDown);
+
+    fireRef.current = () => {
+      const x = padRect.x + padRect.w / 2;
+      const y = padRect.y + padRect.h / 2;
+      lastPointer = { x, y };
+      handleEvent(performance.now(), x, y);
+    };
+
+    const loop = (now: number) => {
+      const { enabled: on, mode: m, delay: d, xray: xOn, onReadout: report } = propsRef.current;
+
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const w = Math.max(1, rect.width);
+      const h = Math.max(1, rect.height);
+      if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+        canvas.width = Math.floor(w * dpr);
+        canvas.height = Math.floor(h * dpr);
+      }
+
+      // Cancel in-flight timers whenever the guard config changes
+      const sig = `${on}|${m}`;
+      if (sig !== lastSig) {
+        lastSig = sig;
+        pendingDebounce = false;
+        pendingTrailing = false;
+      }
+
+      // Guard timers (real debounce / throttle trailing-edge logic)
+      if (on && m === 'debounce' && pendingDebounce && lastEvent && now - lastEvent.t >= d) {
+        doCall(now, lastEvent, 'debounce');
+        pendingDebounce = false;
+      }
+      if (on && m === 'throttle' && pendingTrailing && lastEvent && now - lastCallT >= d) {
+        doCall(now, lastEvent, 'throttle');
+        pendingTrailing = false;
+      }
+
+      // Cull old history (counters persist)
+      while (events.length > 0 && now - events[0].t > WINDOW_MS + 500) events.shift();
+      while (calls.length > 0 && now - calls[0].t > WINDOW_MS + 500) calls.shift();
+
+      const padH = Math.floor(h * 0.48);
+      padRect = { x: 12, y: 12, w: Math.max(40, w - 24), h: Math.max(40, padH - 12) };
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // ---- Pad ----
+      ctx.fillStyle = '#0d0d12';
+      ctx.fillRect(padRect.x, padRect.y, padRect.w, padRect.h);
+      ctx.strokeStyle = '#3a3a4a';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(padRect.x, padRect.y, padRect.w, padRect.h);
+      ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+      ctx.lineWidth = 1;
+      for (let gx = padRect.x + 40; gx < padRect.x + padRect.w; gx += 40) {
+        ctx.beginPath();
+        ctx.moveTo(gx, padRect.y);
+        ctx.lineTo(gx, padRect.y + padRect.h);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(152,150,160,0.5)';
+      ctx.font = '700 11px "Silkscreen", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('EVENT PAD — SWEEP THE MOUSE OR MASH FIRE', padRect.x + padRect.w / 2, padRect.y + 20);
+      ctx.textAlign = 'left';
+
+      // Raw pointer events: faint grey specks (what the browser actually emitted)
+      for (const ev of events) {
+        const age = now - ev.t;
+        if (age > 700) continue;
+        ctx.fillStyle = `rgba(152,150,160,${0.45 * (1 - age / 700)})`;
+        ctx.fillRect(ev.x - 1, ev.y - 1, 2, 2);
+      }
+      // Handler calls: solid squares that fade over 2.5s
+      const callColor = on ? '132,204,22' : '244,91,122';
+      for (const c of calls) {
+        const age = now - c.t;
+        if (age > 2500) continue;
+        const a = 1 - age / 2500;
+        ctx.fillStyle = `rgba(${callColor},${0.25 + 0.75 * a})`;
+        ctx.fillRect(c.x - 5, c.y - 5, 10, 10);
+        ctx.strokeStyle = `rgba(5,5,7,${a})`;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(c.x - 5, c.y - 5, 10, 10);
+      }
+
+      // X-Ray: pending-fire countdown bar on the pad
+      if (xOn && on) {
+        let remain = 0;
+        let label = '';
+        if (m === 'debounce' && pendingDebounce && lastEvent) {
+          remain = Math.max(0, d - (now - lastEvent.t));
+          label = `DEBOUNCE TIMER · fires in ${Math.round(remain)}ms (resets on every event)`;
+        } else if (m === 'throttle' && now - lastCallT < d) {
+          remain = Math.max(0, d - (now - lastCallT));
+          label = `THROTTLE COOLDOWN · ${Math.round(remain)}ms until next allowed call${pendingTrailing ? ' · trailing call queued' : ''}`;
+        }
+        const barY = padRect.y + padRect.h - 16;
+        ctx.fillStyle = 'rgba(245,184,46,0.18)';
+        ctx.fillRect(padRect.x + 8, barY, padRect.w - 16, 6);
+        if (remain > 0) {
+          ctx.fillStyle = '#f5b82e';
+          ctx.fillRect(padRect.x + 8, barY, (padRect.w - 16) * (remain / d), 6);
+          ctx.font = '600 10px "JetBrains Mono", monospace';
+          ctx.fillText(label, padRect.x + 8, barY - 6);
+        }
+      }
+
+      // ---- Timeline ----
+      const tlTop = padRect.y + padRect.h + 14;
+      const tlLeft = 96;
+      const tlW = Math.max(40, w - tlLeft - 14);
+      const laneH = Math.max(34, Math.min(70, (h - tlTop - 40) / 2));
+      const laneA = tlTop + 24;
+      const laneB = laneA + laneH + 12;
+      const tx = (t: number) => tlLeft + (1 - (now - t) / WINDOW_MS) * tlW;
+
+      // Load meter + counters
+      const cutoff = now - 1000;
+      let cps = 0;
+      for (const c of calls) if (c.t >= cutoff) cps += 1;
+      let eps = 0;
+      for (const ev of events) if (ev.t >= cutoff) eps += 1;
+      const overload = cps > CAPACITY;
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillStyle = '#84CC16';
+      ctx.fillText('EVENT TIMELINE · LAST 6s', 14, tlTop + 10);
+      ctx.font = '600 11px "JetBrains Mono", monospace';
+      ctx.fillStyle = overload ? '#f45b7a' : '#9896a0';
+      const meterLabel = `SERVER LOAD ${cps}/s (cap ${CAPACITY}/s)${overload ? ' · OVERLOAD' : ''}`;
+      ctx.textAlign = 'right';
+      ctx.fillText(meterLabel, w - 14 - 110, tlTop + 10);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#1c1c24';
+      ctx.fillRect(w - 14 - 100, tlTop + 2, 100, 9);
+      ctx.fillStyle = overload ? '#f45b7a' : '#84CC16';
+      ctx.fillRect(w - 14 - 100, tlTop + 2, 100 * Math.min(1, cps / CAPACITY), 9);
+
+      // Lane backgrounds + labels
+      const drawLane = (y: number, label: string, sub: string) => {
+        ctx.fillStyle = '#0d0d12';
+        ctx.fillRect(tlLeft, y, tlW, laneH);
+        ctx.strokeStyle = '#282834';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(tlLeft + 0.5, y + 0.5, tlW - 1, laneH - 1);
+        ctx.fillStyle = '#f4f2ee';
+        ctx.font = '700 10px "Silkscreen", monospace';
+        ctx.fillText(label, 14, y + 16);
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '500 10px "JetBrains Mono", monospace';
+        ctx.fillText(sub, 14, y + 30);
+      };
+      drawLane(laneA, 'INPUT', `${eps}/s raw`);
+      drawLane(laneB, 'HANDLER', `${cps}/s runs`);
+
+      // X-Ray under-the-hood windows on the handler lane
+      if (xOn && on) {
+        for (const c of calls) {
+          if (c.kind === 'debounce') {
+            const x0 = Math.max(tlLeft, tx(c.srcT));
+            const x1 = Math.min(tlLeft + tlW, tx(c.t));
+            if (x1 > x0) {
+              ctx.fillStyle = 'rgba(20,184,166,0.22)';
+              ctx.fillRect(x0, laneB, x1 - x0, laneH);
+              ctx.strokeStyle = '#14B8A6';
+              ctx.setLineDash([3, 3]);
+              ctx.strokeRect(x0 + 0.5, laneB + 0.5, x1 - x0, laneH - 1);
+              ctx.setLineDash([]);
+            }
+          } else if (c.kind === 'throttle') {
+            const x0 = Math.max(tlLeft, tx(c.t));
+            const x1 = Math.min(tlLeft + tlW, tx(Math.min(now, c.t + d)));
+            if (x1 > x0) {
+              ctx.fillStyle = 'rgba(245,184,46,0.16)';
+              ctx.fillRect(x0, laneB, x1 - x0, laneH);
+              ctx.strokeStyle = 'rgba(245,184,46,0.7)';
+              ctx.strokeRect(x0 + 0.5, laneB + 0.5, x1 - x0, laneH - 1);
+            }
+          }
+        }
+        // Delay ruler
+        const rulerW = (d / WINDOW_MS) * tlW;
+        const rx = tlLeft + tlW - rulerW - 6;
+        ctx.strokeStyle = '#f5b82e';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(rx, laneA - 6);
+        ctx.lineTo(rx + rulerW, laneA - 6);
+        ctx.stroke();
+        ctx.fillStyle = '#f5b82e';
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        ctx.fillText(`delay = ${d}ms`, rx, laneA - 10);
+      }
+
+      // Input ticks (lime if they triggered a call, amber/grey if swallowed)
+      for (const ev of events) {
+        const x = tx(ev.t);
+        if (x < tlLeft || x > tlLeft + tlW) continue;
+        const swallowed = on && !ev.fired;
+        ctx.fillStyle = swallowed ? (xOn ? '#f5b82e' : '#6b6a74') : on ? '#84CC16' : '#f45b7a';
+        ctx.fillRect(x, laneA + laneH * 0.2, 1.5, laneH * 0.6);
+      }
+      // Handler call bars
+      for (const c of calls) {
+        const x = tx(c.t);
+        if (x < tlLeft || x > tlLeft + tlW) continue;
+        ctx.fillStyle = on ? '#84CC16' : '#f45b7a';
+        ctx.fillRect(x - 1.5, laneB + 4, 4, laneH - 8);
+      }
+      // NOW marker
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(tlLeft + tlW - 0.5, laneA - 2);
+      ctx.lineTo(tlLeft + tlW - 0.5, laneB + laneH + 2);
+      ctx.stroke();
+
+      // Footer legend
+      ctx.font = '500 11px "Space Grotesk", sans-serif';
+      ctx.fillStyle = 'rgba(220,218,226,0.7)';
+      const legend = !on
+        ? 'RAW — every single event runs the handler. Each pink bar is a wasted server call.'
+        : m === 'debounce'
+          ? 'DEBOUNCE — waits for a quiet gap, then fires once with the latest value.'
+          : 'THROTTLE — fires immediately, then at most once per delay, plus a trailing call.';
+      ctx.fillText(legend, 14, h - 12);
+
+      frame += 1;
+      if (frame % 8 === 0) {
+        const saved = evCount > 0 ? Math.round((1 - callCount / evCount) * 100) : 0;
+        report(
+          on
+            ? `${m.toUpperCase()} ${d}ms · ${evCount} EV → ${callCount} CALLS (${saved}% SAVED)`
+            : `RAW · ${evCount} EV → ${callCount} CALLS${overload ? ' · OVERLOAD' : ''}`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerdown', onDown);
+      fireRef.current = () => {};
+    };
+  }, [resetSignal]);
+
+  return (
+    <div className="uinet-lab-panel" style={{ gap: 12, padding: '18px 22px' }}>
+      <div className="uinet-lab-header">
+        <div>
+          <div className="uinet-lab-code" style={{ color: '#84CC16' }}>
+            SCENE · DEBOUNCE &amp; THROTTLE
+          </div>
+          <h2 className="uinet-lab-title">EVENT STORM LAB</h2>
+          <p className="uinet-lab-hint">
+            Sweep the pad or mash Fire — compare the raw storm (OFF) against a guarded handler (ON)
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <button
+            style={labBtnAccent('#84CC16', enabled && mode === 'debounce')}
+            onClick={(e) => {
+              setMode('debounce');
+              e.currentTarget.blur();
+            }}
+          >
+            DEBOUNCE
+          </button>
+          <button
+            style={labBtnAccent('#84CC16', enabled && mode === 'throttle')}
+            onClick={(e) => {
+              setMode('throttle');
+              e.currentTarget.blur();
+            }}
+          >
+            THROTTLE
+          </button>
+          <button
+            style={{ ...LAB_BTN, background: '#f5b82e', color: '#050507', borderColor: '#050507' }}
+            onPointerDown={(e) => {
+              soundEngine.playStomp(true);
+              fireRef.current();
+              e.preventDefault();
+            }}
+            onKeyDown={(e) => {
+              if (e.code === 'Enter') {
+                soundEngine.playStomp(true);
+                fireRef.current();
+              }
+            }}
+          >
+            FIRE ▸
+          </button>
+        </div>
+      </div>
+      <div style={LAB_STATS}>
+        <span>
+          GUARD: <strong style={WHITE}>{enabled ? mode.toUpperCase() : 'NONE (RAW)'}</strong>
+        </span>
+        <span>
+          DELAY: <strong style={WHITE}>{delay}ms</strong>
+        </span>
+      </div>
+      <div style={{ position: 'relative', flex: 1, minHeight: 320 }}>
+        <canvas
+          ref={canvasRef}
+          className="stage-canvas"
+          style={{ position: 'absolute', inset: 0, touchAction: 'none', cursor: 'crosshair' }}
+        />
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+   LAB 7: PROGRESSIVE DISCLOSURE (Settings wall vs. 3 choices + Advanced drawer)
+   ============================================================================ */
+type SettingGroup = 'Graphics' | 'Audio' | 'Input' | 'Network';
+
+interface SettingDef {
+  id: string;
+  label: string;
+  group: SettingGroup;
+  usage: number; // % of players who ever touch it (X-Ray heat)
+  options?: string[]; // cycle control when present, slider otherwise
+  init: number;
+}
+
+const OPT_TOGGLE = ['OFF', 'ON'];
+const cyc = (
+  label: string,
+  group: SettingGroup,
+  options: string[],
+  usage: number,
+  init = 0
+): SettingDef => ({ id: label.toLowerCase().replace(/[^a-z0-9]+/g, '-'), label, group, usage, options, init });
+const sld = (label: string, group: SettingGroup, usage: number, init = 50): SettingDef => ({
+  id: label.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+  label,
+  group,
+  usage,
+  init,
+});
+
+const PRIMARY_SETTINGS: SettingDef[] = [
+  cyc('Difficulty', 'Graphics', ['EASY', 'NORMAL', 'HARD'], 92, 1),
+  cyc('Graphics Preset', 'Graphics', ['LOW', 'MEDIUM', 'HIGH'], 81, 1),
+  sld('Master Volume', 'Audio', 88, 70),
+];
+const SHADOW_SETTING = cyc('Shadow Quality', 'Graphics', ['HIGH', 'LOW'], 6, 0);
+
+const DECOY_BY_GROUP: Record<SettingGroup, SettingDef[]> = {
+  Graphics: [
+    cyc('Shadow Cascade Count', 'Graphics', ['1', '2', '4'], 3, 1),
+    cyc('Shadow Map Resolution', 'Graphics', ['512', '1024', '2048', '4096'], 4, 2),
+    cyc('Contact Shadows', 'Graphics', OPT_TOGGLE, 3, 1),
+    sld('SSAO Radius', 'Graphics', 2),
+    cyc('Anisotropic Filtering', 'Graphics', ['2×', '4×', '8×', '16×'], 5, 2),
+    sld('TAA Sharpness', 'Graphics', 2),
+    sld('Bloom Threshold', 'Graphics', 4),
+    cyc('Motion Blur Samples', 'Graphics', ['4', '8', '16'], 3, 1),
+    cyc('Volumetric Fog Res', 'Graphics', ['LOW', 'MED', 'HIGH'], 2, 1),
+    cyc('Chromatic Aberration', 'Graphics', OPT_TOGGLE, 7, 1),
+    sld('Tessellation Factor', 'Graphics', 1),
+    sld('LOD Bias', 'Graphics', 2),
+  ],
+  Audio: [
+    sld('Reverb Wet Mix', 'Audio', 3),
+    cyc('HRTF Profile', 'Audio', ['GENERIC', 'A', 'B', 'C'], 4),
+    cyc('Dynamic Range Comp', 'Audio', OPT_TOGGLE, 5),
+    sld('Voice Chat Gain', 'Audio', 9),
+    cyc('Occlusion Filtering', 'Audio', OPT_TOGGLE, 2, 1),
+    cyc('Output Sample Rate', 'Audio', ['44.1k', '48k', '96k'], 1, 1),
+  ],
+  Input: [
+    cyc('Raw Mouse Input', 'Input', OPT_TOGGLE, 12, 1),
+    sld('Deadzone Radius', 'Input', 8, 20),
+    sld('Aim Smoothing', 'Input', 4, 10),
+    sld('Gyro Sensitivity', 'Input', 2),
+    cyc('Input Buffer Frames', 'Input', ['0', '2', '4', '6'], 2),
+    cyc('Invert Y Axis', 'Input', OPT_TOGGLE, 14),
+  ],
+  Network: [
+    sld('Interp Ratio', 'Network', 1),
+    cyc('Netcode Tick Cap', 'Network', ['30', '60', '128'], 3, 1),
+    cyc('Packet Redundancy', 'Network', OPT_TOGGLE, 1),
+    cyc('Region Lock', 'Network', OPT_TOGGLE, 5),
+    cyc('Rollback Frames', 'Network', ['2', '4', '6', '8'], 2, 1),
+  ],
+};
+
+// Round-robin so any wall size contains every group
+const DECOY_ORDER: SettingDef[] = (() => {
+  const groups = Object.values(DECOY_BY_GROUP);
+  const out: SettingDef[] = [];
+  const longest = Math.max(...groups.map((g) => g.length));
+  for (let i = 0; i < longest; i++) for (const g of groups) if (g[i]) out.push(g[i]);
+  return out;
+})();
+
+const SETTING_GROUPS: SettingGroup[] = ['Graphics', 'Audio', 'Input', 'Network'];
+
+const shuffled = <T,>(arr: T[]): T[] => {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+
+const SettingRow: React.FC<{
+  def: SettingDef;
+  value: number;
+  onChange: (v: number) => void;
+  onTouch: () => void;
+  xray: boolean;
+  big?: boolean;
+  accent: string;
+}> = ({ def, value, onChange, onTouch, xray, big, accent }) => {
+  const heat = def.usage >= 50 ? accent : def.usage >= 10 ? '#f5b82e' : '#f45b7a';
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 10,
+        padding: big ? '14px 16px' : '6px 9px',
+        background: 'var(--surface-1)',
+        border: `1.5px solid ${xray ? heat : 'var(--line-subtle)'}`,
+        borderRadius: 0,
+        minHeight: big ? 56 : 34,
+      }}
+    >
+      <span
+        style={{
+          fontFamily: big ? 'var(--font-display)' : 'var(--font-mono)',
+          fontSize: big ? 16 : 10.5,
+          fontWeight: big ? 700 : 500,
+          color: big ? '#fff' : 'var(--ink-muted)',
+          lineHeight: 1.2,
+        }}
+      >
+        {def.label}
+        {xray && (
+          <span style={{ marginLeft: 6, color: heat, fontSize: 9.5, fontWeight: 700 }}>
+            USE {def.usage}%
+          </span>
+        )}
+      </span>
+      {def.options ? (
+        <button
+          style={{
+            ...LAB_BTN,
+            padding: big ? '8px 16px' : '4px 8px',
+            fontSize: big ? 11 : 9,
+            minWidth: big ? 96 : 54,
+            background: value === 0 && def.options.length === 2 ? 'var(--surface-2)' : accent,
+            color: value === 0 && def.options.length === 2 ? 'var(--ink-muted)' : '#050507',
+            borderColor: '#050507',
+          }}
+          onClick={(e) => {
+            onTouch();
+            onChange((value + 1) % def.options!.length);
+            e.currentTarget.blur();
+          }}
+        >
+          {def.options[value]}
+        </button>
+      ) : (
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={value}
+          style={{ width: big ? 150 : 76, accentColor: accent }}
+          onPointerDown={onTouch}
+          onChange={(e) => onChange(Number(e.target.value))}
+          onPointerUp={(e) => e.currentTarget.blur()}
+        />
+      )}
+    </div>
+  );
+};
+
+const ProgressiveDisclosureLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const ACCENT = '#14B8A6';
+  const total = Math.max(8, Math.round(params.controls ?? 20));
+
+  const defaultsFor = () => {
+    const v: Record<string, number> = {};
+    for (const d of [...PRIMARY_SETTINGS, SHADOW_SETTING, ...DECOY_ORDER]) v[d.id] = d.init;
+    return v;
+  };
+
+  const [values, setValues] = useState<Record<string, number>>(defaultsFor);
+  const [round, setRound] = useState(0);
+  const [phase, setPhase] = useState<'idle' | 'running' | 'done'>('idle');
+  const [elapsed, setElapsed] = useState(0);
+  const [actions, setActions] = useState(0);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [tab, setTab] = useState<SettingGroup>('Graphics');
+  const [results, setResults] = useState<{ on: number | null; off: number | null }>({
+    on: null,
+    off: null,
+  });
+  const startRef = useRef(0);
+  const prevResetRef = useRef(resetSignal);
+
+  const decoys = DECOY_ORDER.slice(0, Math.max(0, total - 4));
+  const advanced = [SHADOW_SETTING, ...decoys];
+  const wall = React.useMemo(
+    () => shuffled([...PRIMARY_SETTINGS, SHADOW_SETTING, ...decoys]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [total, round]
+  );
+
+  useEffect(() => {
+    setValues(defaultsFor());
+    setPhase('idle');
+    setElapsed(0);
+    setActions(0);
+    setDrawerOpen(false);
+    setTab('Graphics');
+    if (prevResetRef.current !== resetSignal) {
+      prevResetRef.current = resetSignal;
+      setResults({ on: null, off: null });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetSignal, enabled, total]);
+
+  useEffect(() => {
+    if (phase !== 'running') return;
+    const id = window.setInterval(() => setElapsed(performance.now() - startRef.current), 100);
+    return () => window.clearInterval(id);
+  }, [phase]);
+
+  const startChallenge = () => {
+    soundEngine.playPresetSnap();
+    setValues(defaultsFor());
+    setRound((r) => r + 1);
+    setDrawerOpen(false);
+    setTab('Graphics');
+    setActions(0);
+    setElapsed(0);
+    startRef.current = performance.now();
+    setPhase('running');
+  };
+
+  const touch = () => {
+    if (phase === 'running') setActions((a) => a + 1);
+  };
+
+  const setValue = (id: string, v: number) => {
+    setValues((prev) => ({ ...prev, [id]: v }));
+    if (phase === 'running' && id === SHADOW_SETTING.id && v === 1) {
+      const ms = performance.now() - startRef.current;
+      setElapsed(ms);
+      setPhase('done');
+      soundEngine.playJump(1.25, 1);
+      setResults((r) => (enabled ? { ...r, on: ms } : { ...r, off: ms }));
+    }
+  };
+
+  const bitsOff = Math.log2(total + 1);
+  const bitsOn = Math.log2(PRIMARY_SETTINGS.length + 2);
+  const fmt = (ms: number | null) => (ms === null ? '—' : `${(ms / 1000).toFixed(1)}s`);
+
+  useEffect(() => {
+    if (phase === 'running') {
+      onReadout(`⏱ ${(elapsed / 1000).toFixed(1)}s · ${actions} ACTIONS`);
+    } else if (phase === 'done') {
+      onReadout(`DONE ${(elapsed / 1000).toFixed(1)}s · ${actions} ACTIONS · ${enabled ? 'ON' : 'OFF'}`);
+    } else {
+      onReadout(
+        enabled
+          ? `3 CHOICES + DRAWER · ${bitsOn.toFixed(1)} BITS`
+          : `${total} CONTROLS · ${bitsOff.toFixed(1)} BITS`
+      );
+    }
+  }, [phase, elapsed, actions, enabled, total, bitsOn, bitsOff, onReadout]);
+
+  const tabItems = advanced.filter((d) => d.group === tab);
+
+  return (
+    <div className="uinet-lab-panel" style={{ gap: 14 }}>
+      <div className="uinet-lab-header">
+        <div>
+          <div className="uinet-lab-code" style={{ color: ACCENT }}>
+            SCENE · PROGRESSIVE DISCLOSURE
+          </div>
+          <h2 className="uinet-lab-title">LOADOUT &amp; SETTINGS</h2>
+          <p className="uinet-lab-hint">
+            Race the clock — compare a {total}-control wall (OFF) vs. 3 choices + Advanced drawer (ON)
+          </p>
+        </div>
+        <div style={LAB_STATS}>
+          <span>
+            OFF: <strong style={WHITE}>{fmt(results.off)}</strong>
+          </span>
+          <span>
+            ON: <strong style={WHITE}>{fmt(results.on)}</strong>
+          </span>
+        </div>
+      </div>
+
+      {/* Challenge bar */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 14,
+          flexWrap: 'wrap',
+          padding: '10px 14px',
+          background: 'var(--surface-1)',
+          border: `1.5px solid ${phase === 'running' ? ACCENT : 'var(--line-strong)'}`,
+          borderRadius: 0,
+        }}
+      >
+        <button style={labBtnAccent(ACCENT)} onClick={startChallenge}>
+          {phase === 'idle' ? 'START CHALLENGE' : 'RESTART'}
+        </button>
+        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5, color: 'var(--ink-muted)' }}>
+          TARGET: set <strong style={{ color: '#fff' }}>Shadow Quality</strong> to{' '}
+          <strong style={{ color: ACCENT }}>LOW</strong>
+        </span>
+        <span style={{ marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 15, color: '#fff' }}>
+          {phase === 'idle' ? 'READY' : `${(elapsed / 1000).toFixed(1)}s`}
+          <span style={{ color: 'var(--ink-muted)', fontSize: 11, marginLeft: 10 }}>
+            {actions} ACTIONS
+          </span>
+        </span>
+      </div>
+      {phase === 'done' && (
+        <div
+          style={{
+            padding: '8px 12px',
+            border: `1.5px solid ${ACCENT}`,
+            background: 'rgba(20,184,166,0.1)',
+            fontFamily: 'var(--font-mono)',
+            fontSize: 12,
+            color: ACCENT,
+            borderRadius: 0,
+          }}
+        >
+          ✓ Shadow Quality → LOW in {(elapsed / 1000).toFixed(1)}s with {actions} actions (
+          {enabled ? 'progressive disclosure ON' : `${total}-control wall`}). Flip the toggle and
+          race again!
+        </div>
+      )}
+
+      {enabled ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 560 }}>
+          {PRIMARY_SETTINGS.map((d) => (
+            <SettingRow
+              key={d.id}
+              def={d}
+              big
+              accent={ACCENT}
+              xray={xray}
+              value={values[d.id]}
+              onTouch={touch}
+              onChange={(v) => setValue(d.id, v)}
+            />
+          ))}
+          <button
+            style={{
+              ...LAB_BTN,
+              textAlign: 'left',
+              padding: '12px 16px',
+              borderColor: drawerOpen ? ACCENT : 'var(--line-strong)',
+              color: drawerOpen ? ACCENT : 'var(--ink)',
+            }}
+            onClick={(e) => {
+              touch();
+              setDrawerOpen((o) => !o);
+              e.currentTarget.blur();
+            }}
+          >
+            {drawerOpen ? '▾' : '▸'} ADVANCED · {advanced.length} MORE SETTINGS
+          </button>
+          {drawerOpen && (
+            <div
+              style={{
+                border: `1.5px dashed ${ACCENT}`,
+                padding: 10,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                borderRadius: 0,
+              }}
+            >
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {SETTING_GROUPS.map((g) => (
+                  <button
+                    key={g}
+                    style={labBtnAccent(ACCENT, tab === g)}
+                    onClick={(e) => {
+                      touch();
+                      setTab(g);
+                      e.currentTarget.blur();
+                    }}
+                  >
+                    {g.toUpperCase()} ({advanced.filter((d) => d.group === g).length})
+                  </button>
+                ))}
+              </div>
+              {tabItems.map((d) => (
+                <SettingRow
+                  key={d.id}
+                  def={d}
+                  accent={ACCENT}
+                  xray={xray}
+                  value={values[d.id]}
+                  onTouch={touch}
+                  onChange={(v) => setValue(d.id, v)}
+                />
+              ))}
+            </div>
+          )}
+          {xray && !drawerOpen && (
+            <div style={{ ...LAB_STATS, color: '#f5b82e', borderColor: '#f5b82e' }}>
+              HIDDEN: {advanced.length} controls · avg usage{' '}
+              {Math.round(advanced.reduce((s, d) => s + d.usage, 0) / advanced.length)}% · scan cost{' '}
+              {bitsOff.toFixed(1)}b → {bitsOn.toFixed(1)}b
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
+          {xray && (
+            <div style={{ ...LAB_STATS, color: '#f5b82e', borderColor: '#f5b82e' }}>
+              ALL {total} CONTROLS VISIBLE · scan cost log₂(N+1) = {bitsOff.toFixed(2)} bits · avg usage{' '}
+              {Math.round(wall.reduce((s, d) => s + d.usage, 0) / wall.length)}%
+            </div>
+          )}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(215px, 1fr))',
+              gap: 6,
+            }}
+          >
+            {wall.map((d) => (
+              <SettingRow
+                key={d.id}
+                def={d}
+                accent={ACCENT}
+                xray={xray}
+                value={values[d.id]}
+                onTouch={touch}
+                onChange={(v) => setValue(d.id, v)}
+              />
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
+/* ============================================================================
+   LAB 8: SKELETON SCREENS (Blank pop-in vs. matched-layout shimmer, real CLS)
+   ============================================================================ */
+interface LobbyPlayer {
+  name: string;
+  cls: string;
+  level: number;
+  atk: number;
+  def: number;
+  spd: number;
+  ping: number;
+  bio: string;
+  color: string;
+}
+
+const LOBBY_PLAYERS: LobbyPlayer[] = [
+  { name: 'NovaKnight', cls: 'PALADIN', level: 47, atk: 72, def: 91, spd: 38, ping: 24, bio: 'Frontline anchor. Never skips leg day or the ready check.', color: '#f5b82e' },
+  { name: 'EmberWitch', cls: 'PYROMANCER', level: 52, atk: 96, def: 34, spd: 61, ping: 41, bio: 'Glass cannon with a flair for dramatic fireballs and bad aggro.', color: '#f45b7a' },
+  { name: 'QuietFang', cls: 'ROGUE', level: 39, atk: 81, def: 45, spd: 94, ping: 18, bio: 'Speedrun enthusiast. Currently somewhere behind you, probably.', color: '#14B8A6' },
+  { name: 'MossHealer', cls: 'DRUID', level: 44, atk: 40, def: 66, spd: 57, ping: 63, bio: 'Keeps the squad alive and the lobby chat surprisingly wholesome.', color: '#84CC16' },
+];
+
+const SKELETON_CSS = `
+.sk-bone{background:linear-gradient(90deg,#1c1c24 0%,#2e2e3c 50%,#1c1c24 100%);background-size:200% 100%;animation:sk-shimmer 1.3s linear infinite;border-radius:0;flex-shrink:0}
+@keyframes sk-shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+@keyframes sk-fade{from{opacity:0}to{opacity:1}}
+.sk-fade{animation:sk-fade .3s ease-out}
+.sk-xray .sk-slot{outline:1px dashed #84CC16;outline-offset:-1px}
+@media (prefers-reduced-motion: reduce){.sk-bone{animation:none}.sk-fade{animation:none}}
+`;
+
+// Fixed slot heights so skeleton and loaded card are pixel-identical
+const SLOT = { avatar: 56, name: 18, cls: 14, level: 12, bars: 40, bio: 30 };
+
+const PlayerCard: React.FC<{
+  p: LobbyPlayer;
+  skeleton: boolean;
+  showText: boolean;
+  showAvatar: boolean;
+  showBars: boolean;
+  fadeIn: boolean;
+  xray: boolean;
+}> = ({ p, skeleton, showText, showAvatar, showBars, fadeIn, xray }) => {
+  const fade = fadeIn ? 'sk-fade' : '';
+  const tag = (label: string) =>
+    xray ? (
+      <span
+        style={{
+          position: 'absolute',
+          right: 2,
+          top: 1,
+          fontFamily: 'var(--font-mono)',
+          fontSize: 8.5,
+          color: '#84CC16',
+          pointerEvents: 'none',
+        }}
+      >
+        {label}
+      </span>
+    ) : null;
+  const bone = (w: number | string, h: number, label: string) => (
+    <div className="sk-bone sk-slot" style={{ width: w, height: h, position: 'relative' }}>
+      {tag(label)}
+    </div>
+  );
+
+  const bars: [string, number][] = [
+    ['ATK', p.atk],
+    ['DEF', p.def],
+    ['SPD', p.spd],
+  ];
+
+  return (
+    <div
+      style={{
+        background: 'var(--surface-1)',
+        border: '1.5px solid var(--line-strong)',
+        borderRadius: 0,
+        padding: 12,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+        alignSelf: 'start',
+      }}
+    >
+      <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+        {skeleton ? (
+          bone(SLOT.avatar, SLOT.avatar, `${SLOT.avatar}×${SLOT.avatar}`)
+        ) : showAvatar ? (
+          <div
+            className={`sk-slot ${fade}`}
+            style={{
+              width: SLOT.avatar,
+              height: SLOT.avatar,
+              flexShrink: 0,
+              background: p.color,
+              border: '2px solid #050507',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontFamily: 'var(--font-display)',
+              fontWeight: 700,
+              fontSize: 26,
+              color: '#050507',
+              boxSizing: 'border-box',
+              position: 'relative',
+            }}
+          >
+            {p.name[0]}
+            {tag(`${SLOT.avatar}×${SLOT.avatar}`)}
+          </div>
+        ) : null}
+        {(skeleton || showText) && (
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+            {skeleton ? (
+              <>
+                {bone('70%', SLOT.name, 'name')}
+                {bone('45%', SLOT.cls, 'class')}
+                {bone('30%', SLOT.level, 'lvl')}
+              </>
+            ) : (
+              <>
+                <div
+                  className={`sk-slot ${fade}`}
+                  style={{
+                    height: SLOT.name,
+                    lineHeight: `${SLOT.name}px`,
+                    fontFamily: 'var(--font-display)',
+                    fontWeight: 700,
+                    fontSize: 16,
+                    color: '#fff',
+                    overflow: 'hidden',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {p.name}
+                </div>
+                <div
+                  className={`sk-slot ${fade}`}
+                  style={{
+                    height: SLOT.cls,
+                    lineHeight: `${SLOT.cls}px`,
+                    fontFamily: 'var(--font-pixel)',
+                    fontSize: 9,
+                    color: p.color,
+                  }}
+                >
+                  {p.cls}
+                </div>
+                <div
+                  className={`sk-slot ${fade}`}
+                  style={{
+                    height: SLOT.level,
+                    lineHeight: `${SLOT.level}px`,
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 10.5,
+                    color: 'var(--ink-muted)',
+                  }}
+                >
+                  LV {p.level} · {p.ping}ms
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+      {(skeleton || showBars) && (
+        <>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, height: SLOT.bars }}>
+            {skeleton
+              ? bars.map(([k]) => <React.Fragment key={k}>{bone('100%', 8, k)}</React.Fragment>)
+              : bars.map(([k, v]) => (
+                  <div
+                    key={k}
+                    className={`sk-slot ${fade}`}
+                    style={{
+                      height: 8,
+                      background: 'var(--surface-3)',
+                      position: 'relative',
+                    }}
+                  >
+                    <div style={{ width: `${v}%`, height: '100%', background: p.color }} />
+                    {tag(k)}
+                  </div>
+                ))}
+          </div>
+          {skeleton ? (
+            bone('100%', SLOT.bio, 'bio ×2')
+          ) : (
+            <div
+              className={`sk-slot ${fade}`}
+              style={{
+                height: SLOT.bio,
+                fontSize: 11.5,
+                lineHeight: '15px',
+                color: 'var(--ink-muted)',
+                overflow: 'hidden',
+              }}
+            >
+              {p.bio}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+};
+
+const SkeletonScreensLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const ACCENT = '#84CC16';
+  const delay = params.latency ?? 1200;
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const footerRef = useRef<HTMLDivElement | null>(null);
+  const propsRef = useRef({ enabled, delay, onReadout });
+  propsRef.current = { enabled, delay, onReadout };
+
+  const [load, setLoad] = useState<{ start: number; delay: number; skeleton: boolean } | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const [stats, setStats] = useState({ cls: 0, shifts: 0, px: 0 });
+  const [ghosts, setGhosts] = useState<{ y: number; dy: number }[]>([]);
+  const [loadCount, setLoadCount] = useState(0);
+
+  const startLoad = () => {
+    soundEngine.playPresetSnap();
+    setStats({ cls: 0, shifts: 0, px: 0 });
+    setGhosts([]);
+    setElapsed(0);
+    setLoadCount((c) => c + 1);
+    setLoad({
+      start: performance.now(),
+      delay: propsRef.current.delay,
+      skeleton: propsRef.current.enabled,
+    });
+  };
+
+  // Auto-reload on mount, Reset, and ON/OFF flip so the contrast is immediate
+  useEffect(() => {
+    startLoad();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetSignal, enabled]);
+
+  // Frame loop: advance the fake network clock + measure REAL layout shift of the footer
+  useEffect(() => {
+    if (!load) return;
+    let raf = 0;
+    let prevTop: number | null = null;
+    let cls = 0;
+    let shifts = 0;
+    let px = 0;
+    const found: { y: number; dy: number }[] = [];
+
+    const tick = () => {
+      const e = performance.now() - load.start;
+      const footer = footerRef.current;
+      const panel = panelRef.current;
+      if (footer && panel) {
+        const fr = footer.getBoundingClientRect();
+        const pr = panel.getBoundingClientRect();
+        if (prevTop !== null && Math.abs(fr.top - prevTop) > 0.5) {
+          const dy = Math.abs(fr.top - prevTop);
+          // Layout Instability: impact fraction × distance fraction
+          const impact = (fr.width * (fr.height + dy)) / Math.max(1, pr.width * pr.height);
+          const dist = dy / Math.max(1, pr.height);
+          cls += Math.min(1, impact) * dist;
+          shifts += 1;
+          px += dy;
+          found.push({ y: prevTop - pr.top + panel.scrollTop, dy: fr.top - prevTop });
+          setStats({ cls, shifts, px });
+          setGhosts(found.slice(-6));
+        }
+        prevTop = fr.top;
+      }
+      setElapsed(e);
+      if (e < load.delay + 250) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [load]);
+
+  const d = load?.delay ?? delay;
+  const skeletonMode = load?.skeleton ?? enabled;
+  const loading = load !== null && elapsed < d;
+  const pct = Math.min(100, Math.round((elapsed / Math.max(1, d)) * 100));
+
+  // OFF-mode pop-in schedule: blank flash → text → avatar → bars/bio
+  const flash = !skeletonMode && load !== null && elapsed < 160;
+  const showText = skeletonMode ? elapsed >= d : elapsed >= d * 0.55;
+  const showAvatar = skeletonMode ? elapsed >= d : elapsed >= d * 0.8;
+  const showBars = elapsed >= d;
+  const showSkeleton = skeletonMode && elapsed < d;
+
+  useEffect(() => {
+    propsRef.current.onReadout(
+      loading
+        ? `LOADING ${pct}% · ${skeletonMode ? 'SKELETON' : 'BLANK'}`
+        : `CLS ${stats.cls.toFixed(3)} · ${stats.shifts} SHIFTS · ${Math.round(stats.px)}px`
+    );
+  }, [loading, pct, skeletonMode, stats]);
+
+  const firstContentMs = skeletonMode ? 0 : Math.round(d * 0.55);
+
+  return (
+    <div
+      ref={panelRef}
+      className={`uinet-lab-panel ${xray ? 'sk-xray' : ''}`}
+      style={{ gap: 14 }}
+    >
+      <style>{SKELETON_CSS}</style>
+      <div className="uinet-lab-header">
+        <div>
+          <div className="uinet-lab-code" style={{ color: ACCENT }}>
+            SCENE · SKELETON SCREENS
+          </div>
+          <h2 className="uinet-lab-title">SQUAD LOBBY LOADER</h2>
+          <p className="uinet-lab-hint">
+            Hit Reload — watch the Ready button: blank pop-in (OFF) shoves it around, skeletons (ON)
+            hold it still
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <button style={labBtnAccent(ACCENT)} onClick={startLoad}>
+            ↻ RELOAD DATA
+          </button>
+        </div>
+      </div>
+
+      <div style={LAB_STATS}>
+        <span>
+          FIRST CONTENT: <strong style={WHITE}>{firstContentMs}ms</strong>
+        </span>
+        <span>
+          SERVER: <strong style={WHITE}>{d}ms</strong>
+        </span>
+        <span>
+          CLS:{' '}
+          <strong style={{ color: stats.cls > 0.1 ? '#f45b7a' : stats.cls > 0 ? '#f5b82e' : ACCENT }}>
+            {stats.cls.toFixed(3)}
+          </strong>
+        </span>
+        <span>
+          SHIFTS: <strong style={WHITE}>{stats.shifts}</strong> ({Math.round(stats.px)}px)
+        </span>
+        <span>
+          LOADS: <strong style={WHITE}>{loadCount}</strong>
+        </span>
+      </div>
+
+      <div style={{ position: 'relative' }}>
+        {flash ? (
+          <div
+            style={{
+              height: 72,
+              background: '#f2f2f5',
+              borderRadius: 0,
+            }}
+          />
+        ) : (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))',
+              gap: 10,
+              alignItems: 'start',
+            }}
+          >
+            {(skeletonMode || showText) &&
+              LOBBY_PLAYERS.map((p) => (
+                <PlayerCard
+                  key={p.name}
+                  p={p}
+                  skeleton={showSkeleton}
+                  showText={showText}
+                  showAvatar={showAvatar}
+                  showBars={showBars}
+                  fadeIn={skeletonMode && !showSkeleton}
+                  xray={xray}
+                />
+              ))}
+          </div>
+        )}
+        {xray && !skeletonMode && load !== null && (
+          <div style={{ ...LAB_STATS, marginTop: 8, color: '#f5b82e', borderColor: '#f5b82e' }}>
+            OFF TIMELINE · 0–160ms white flash · {Math.round(d * 0.55)}ms text pops in ·{' '}
+            {Math.round(d * 0.8)}ms avatars push content · {d}ms bars + bio land
+          </div>
+        )}
+      </div>
+
+      <div
+        ref={footerRef}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          padding: '12px 14px',
+          background: 'var(--surface-1)',
+          border: `1.5px solid ${xray ? '#f5b82e' : 'var(--line-strong)'}`,
+          borderRadius: 0,
+        }}
+      >
+        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--ink-muted)' }}>
+          QUEUE 4/4 · EU-WEST
+        </span>
+        <button
+          style={labBtnAccent(ACCENT)}
+          onClick={(e) => {
+            soundEngine.playJump(1.2, 0.9);
+            e.currentTarget.blur();
+          }}
+        >
+          READY CHECK
+        </button>
+      </div>
+
+      {xray &&
+        ghosts.map((g, i) => (
+          <div
+            key={`${i}-${g.y}`}
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              top: g.y,
+              height: 0,
+              borderTop: '1.5px dashed #f45b7a',
+              pointerEvents: 'none',
+            }}
+          >
+            <span
+              style={{
+                position: 'absolute',
+                right: 8,
+                top: -14,
+                fontFamily: 'var(--font-mono)',
+                fontSize: 10,
+                color: '#f45b7a',
+                background: '#09090c',
+                padding: '0 4px',
+              }}
+            >
+              READY WAS HERE · {g.dy > 0 ? '↓' : '↑'}
+              {Math.round(Math.abs(g.dy))}px
+            </span>
+          </div>
+        ))}
+    </div>
+  );
+};
+
+/* ============================================================================
    STAGE ROUTER
    ============================================================================ */
 export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
@@ -845,6 +2212,12 @@ export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
       return <FittsLawLab {...props} />;
     case 'hick-s-law':
       return <HicksLawLab {...props} />;
+    case 'debounce-throttle':
+      return <DebounceThrottleLab {...props} />;
+    case 'progressive-disclosure':
+      return <ProgressiveDisclosureLab {...props} />;
+    case 'skeleton-screens-placeholders':
+      return <SkeletonScreensLab {...props} />;
     default:
       return <ClientPredictionLab {...props} />;
   }

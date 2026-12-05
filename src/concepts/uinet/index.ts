@@ -155,6 +155,93 @@ export const BUILT_UINET_CONCEPTS: UiNetConceptModule[] = [
         'Apply Hick’s Law to player choices: limit simultaneous combat/upgrade options to 3–4 clearly distinct items and group secondary actions into progressive sub-menus.',
     },
   },
+  {
+    id: 'debounce-throttle',
+    shortName: 'Debounce & Throttle',
+    category: 'responsiveness',
+    color: '#84CC16',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'delay',
+        label: 'Delay',
+        min: 50,
+        max: 600,
+        step: 50,
+        defaultValue: 300,
+        unit: 'ms',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Sweeping the mouse or mashing Fire produces dozens of events per second, yet the guarded handler runs only a handful of times — the server load meter stays calm instead of redlining.',
+      whyItWorks:
+        'Debounce waits for a quiet gap of `delay` ms after the last event before firing once (ideal for search boxes and resize). Throttle guarantees at most one call per `delay` ms with a leading and trailing edge (ideal for scroll, aim updates and spam-clicks). Both cut redundant work without losing the final value.',
+      tryThis:
+        'Sweep the mouse across the pad with Raw (OFF) and watch the call bars carpet the timeline and overload the server. Flip ON, switch between Debounce and Throttle, mash Fire, and drag Delay from 50ms to 600ms. Enable X-Ray to see the silence window and cooldown brackets.',
+      examples: ['Search-as-you-type boxes', 'Window resize & scroll handlers', 'Fire-rate and ability spam limits', 'Telemetry & autosave batching'],
+      promptTip:
+        'Wrap high-frequency handlers: debounce text search and autosave (trailing edge, 250–400ms), throttle pointer-move, scroll and spam-prone buttons (leading + trailing edge, ~100ms), and always flush the pending call on unmount.',
+    },
+  },
+  {
+    id: 'progressive-disclosure',
+    shortName: 'Progressive Disclosure',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'controls',
+        label: 'Wall Size',
+        min: 12,
+        max: 28,
+        step: 4,
+        defaultValue: 20,
+        unit: 'ctrls',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The settings screen with three clear choices feels calm and inviting; the 20-control wall of jargon makes you hunt line by line for one setting.',
+      whyItWorks:
+        'Show the few choices nearly everyone needs up front and tuck the long tail behind an explicit, grouped “Advanced” drawer. You trade one deliberate click for a huge cut in visual search cost (Hick’s Law) and cognitive load.',
+      tryThis:
+        'Press START and find Shadow Quality to switch it to LOW — first with Progressive Disclosure OFF (the wall), then ON (open Advanced → Graphics). Compare your times, then raise Wall Size and enable X-Ray to see usage heat per control.',
+      examples: ['Overwatch / Valorant settings tabs', 'Skyrim character creation', 'Steam launch options', 'Dark Souls difficulty-free design'],
+      promptTip:
+        'Apply progressive disclosure: surface the 3 most-used controls, hide the long tail behind a labelled Advanced drawer organised into short categories, and remember the open/closed state between sessions.',
+    },
+  },
+  {
+    id: 'skeleton-screens-placeholders',
+    shortName: 'Skeleton Screens',
+    category: 'responsiveness',
+    color: '#84CC16',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'latency',
+        label: 'Server Delay',
+        min: 300,
+        max: 2500,
+        step: 100,
+        defaultValue: 1200,
+        unit: 'ms',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With skeletons the lobby appears to be there instantly and fills in place; without them you stare at a blank flash, then content pops in and shoves everything below it around.',
+      whyItWorks:
+        'A skeleton reserves the exact final dimensions of every block and shimmers to signal progress, so the structure paints at 0ms and data swaps in with zero layout shift (CLS 0.00). Without it, each late-arriving block changes the document height and pushes buttons out from under your cursor.',
+      tryThis:
+        'Hit Reload Data with Skeleton Screens OFF and watch the Ready button jump as avatar and stat blocks pop in — note the CLS score. Flip ON and reload: same data, zero shift. Raise Server Delay to 2500ms to feel the gap.',
+      examples: ['Steam library & store pages', 'Xbox / PlayStation dashboards', 'Discord server loading', 'Twitch channel grid'],
+      promptTip:
+        'Render skeleton placeholders with the same fixed dimensions as the loaded content (explicit heights, aspect-ratio boxes), shimmer them with a subtle gradient, and swap data in place so nothing reflows.',
+    },
+  },
 ];
 
 export const BUILT_UINET_MAP = new Map<string, UiNetConceptModule>(
