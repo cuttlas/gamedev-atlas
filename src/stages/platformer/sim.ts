@@ -8,15 +8,31 @@ import {
   CORE_MAX_TIER,
   CORE_SHARDS_PER_TIER,
   FOOT_DX,
+  HEFT_FLOOR_Y,
+  HEFT_KG,
+  HEFT_PX_PER_M,
   LOOT_COLORS,
   LOOT_VALUE,
   PLATFORMER_PHYSICS,
+  RACE_FINISH_X,
+  RACE_HURDLES,
+  RACE_RIVAL_BASE,
+  RACE_START_X,
+  SENT_ACTIVE_LASER,
+  SENT_CX,
+  SENT_FLOOR_Y,
+  SENT_PATTERN,
+  SENT_RECOVERY,
+  SENT_WAVE_SPEED,
+  SENT_WORLD_W,
   STICK,
   flowPace,
   flowStaticChallenge,
   flowZone,
   attackPhaseOf,
   droneAt,
+  rubberBandMult,
+  sentinelBeam,
   platformPhase,
   segmentHitsCircle,
   steerBolt,
@@ -46,6 +62,16 @@ import {
   createLoot,
   createRagdoll,
   FLOW_ELO_K,
+  createHeft,
+  createRace,
+  createSentinel,
+  createVault,
+  playChargeTone,
+  playFanfare,
+  playThump,
+  rivalHop,
+  stepAnvil,
+  createAnvil,
   createStick,
   filterStick,
   flowExpected,
@@ -231,6 +257,10 @@ export class PlatformerSim {
       loot: this.scene.lootCrates ? createLoot() : null,
       flow: this.scene.flowArena ? createFlow(100) : null,
       viewW: 960,
+      sentinel: this.scene.sentinelArena ? createSentinel() : null,
+      heft: this.scene.heftArena ? createHeft() : null,
+      vault: this.scene.riskVault ? createVault() : null,
+      race: this.scene.raceTrack ? createRace() : null,
       camera: {
         x: 0,
         y: 0,
@@ -562,6 +592,8 @@ export class PlatformerSim {
       }
       locked = anim.lockMovement && attackPhaseOf(p) !== 'idle';
     }
+    // Rubber-Banding: a tripped hero is rooted for the stumble
+    if (this.world.race && this.world.race.trip > 0) locked = true;
     const moveDir = (locked ? 0 : dir) as -1 | 0 | 1;
 
     if (moveDir !== 0) {
@@ -667,7 +699,7 @@ export class PlatformerSim {
       }
     }
 
-    const gravityMult = Math.max(0, this.runNumberPipeline('gravityMult', 1));
+    const gravityMult = Math.max(0, this.runNumberPipeline('gravityMult', this.scene.gravityBase ?? 1));
     if (!tangentLocked) p.vy = Math.min(MAX_FALL_SPEED, p.vy + GRAVITY * gravityMult * dt);
 
     // Move & collide X
@@ -926,6 +958,10 @@ export class PlatformerSim {
     this.updateRagdoll(dt);
     this.updateLoot(dt);
     this.updateFlow(dt);
+    this.updateSentinel(dt);
+    this.updateHeft(dt);
+    this.updateVault(dt);
+    this.updateRace(dt);
 
     for (const crate of this.world.crates) {
       if (crate.hitFlash > 0) crate.hitFlash = Math.max(0, crate.hitFlash - dt);
@@ -1258,6 +1294,313 @@ export class PlatformerSim {
       f.trailTimer = 0.12;
       f.trail.push({ x: f.skill, y: f.challenge });
       if (f.trail.length > 90) f.trail.shift();
+    }
+  }
+
+  // ───────────────────────── Wave 8 study scenes ─────────────────────────
+
+  /** Sentinel boss: IDLE → (TELEGRAPH when ON) → ACTIVE → RECOVERY. OFF skips the telegraph so every attack fires with zero warning. */
+  private updateSentinel(dt: number) {
+    const s = this.world.sentinel;
+    if (!s) return;
+    const params = this.sceneConceptParams('readability-telegraphing');
+    const win = params ? Math.max(0.15, Math.min(0.8, (params.window ?? 450) / 1000)) : 0;
+    const p = this.world.player;
+    s.invuln = Math.max(0, s.invuln - dt);
+    s.hitFlash = Math.max(0, s.hitFlash - dt);
+    s.fire = Math.max(0, s.fire - dt * 3.2);
+    s.t += dt;
+
+    const fire = () => {
+      s.phase = 'ACTIVE';
+      s.t = 0;
+      s.tele = 1;
+      s.fire = 1;
+      if (s.kind === 'SLAM') {
+        s.waves = [
+          { x: SENT_CX, dir: -1 },
+          { x: SENT_CX, dir: 1 },
+        ];
+        s.dur = SENT_WORLD_W / 2 / SENT_WAVE_SPEED + 0.15;
+        this.spawnParticles(SENT_CX, SENT_FLOOR_Y, '#FF3366', 14, 220);
+        if (this.playAudio) {
+          soundEngine.playLand(0.5, 1.3);
+          playThump(90, 0.5);
+        }
+      } else {
+        s.dur = SENT_ACTIVE_LASER;
+        if (this.playAudio) soundEngine.playHit(1.6, 0.55, true);
+      }
+    };
+
+    if (s.phase === 'IDLE') {
+      if (s.t >= s.dur) {
+        s.kind = SENT_PATTERN[s.index % SENT_PATTERN.length];
+        s.hitThis = false;
+        s.window = win;
+        s.waves = [];
+        if (win > 0) {
+          s.phase = 'TELEGRAPH';
+          s.t = 0;
+          s.dur = win;
+          s.tele = 0;
+          if (this.playAudio) playChargeTone(win);
+        } else {
+          fire();
+        }
+      }
+    } else if (s.phase === 'TELEGRAPH') {
+      s.tele = Math.min(1, s.t / s.dur);
+      if (s.t >= s.dur) fire();
+    } else if (s.phase === 'ACTIVE') {
+      const hit = (pushDir: number, x: number, y: number) => {
+        if (s.invuln > 0) return;
+        s.hits += 1;
+        s.hitThis = true;
+        s.invuln = 0.9;
+        s.hitFlash = 0.5;
+        p.vx = pushDir * 250;
+        p.vy = -300;
+        p.grounded = false;
+        this.spawnParticles(x, y, '#FF3366', 14, 240);
+        if (this.playAudio) soundEngine.playHit(0.8, 0.8, true);
+      };
+      const beam = sentinelBeam(s.kind);
+      if (beam) {
+        if (this.overlaps(p.x, p.y, p.w, p.h, beam.x, beam.y, beam.w, beam.h)) hit(p.x + p.w / 2 < SENT_CX ? -1 : 1, p.x + p.w / 2, p.y + p.h / 2);
+      } else {
+        for (const w of s.waves) {
+          w.x += w.dir * SENT_WAVE_SPEED * dt;
+          if (this.overlaps(p.x, p.y, p.w, p.h, w.x - 15, SENT_FLOOR_Y - 36, 30, 36)) hit(w.dir, w.x, SENT_FLOOR_Y - 18);
+        }
+      }
+      if (s.t >= s.dur) {
+        if (!s.hitThis) s.dodged += 1;
+        s.index += 1;
+        s.phase = 'RECOVERY';
+        s.t = 0;
+        s.dur = SENT_RECOVERY;
+        s.waves = [];
+      }
+    } else if (s.t >= s.dur) {
+      s.phase = 'IDLE';
+      s.t = 0;
+      s.dur = 1.2 + ((s.index * 37) % 7) / 10;
+    }
+  }
+
+  /** Weight & Heft: momentum bookkeeping, landing craters / thump / crouch (ON), and the anvil target (blasted by a heavy strike, only tapped when OFF). */
+  private updateHeft(dt: number) {
+    const h = this.world.heft;
+    if (!h) return;
+    const params = this.sceneConceptParams('weight-heft');
+    const on = params !== null;
+    const m = on ? Math.max(0.6, Math.min(2.4, params.mass ?? 1.5)) : 1;
+    h.mass = m;
+    const p = this.world.player;
+    const kgPerPx = (HEFT_KG * m) / HEFT_PX_PER_M;
+    h.px = kgPerPx * p.vx;
+    h.py = kgPerPx * p.vy;
+    h.inertia = Math.min(1, Math.abs(p.vx) / MOVE_SPEED);
+
+    if (!p.wasGrounded && p.grounded && h.prevVy > 120) {
+      const vy = h.prevVy;
+      h.lastImpulse = kgPerPx * vy;
+      h.landings += 1;
+      if (on && vy > 300) {
+        const sev = Math.min(1, vy / 900) * (0.45 + 0.55 * (m / 2.4));
+        h.crouch = Math.max(h.crouch, 0.35 + 0.65 * sev);
+        h.thud = Math.max(h.thud, sev);
+        const cx = p.x + p.w / 2;
+        h.craters.push({ x: cx, age: 0, size: 22 + 42 * sev });
+        if (h.craters.length > 5) h.craters.shift();
+        const n = 8 + Math.round(24 * sev);
+        for (let i = 0; i < n; i++) {
+          const dir = i % 2 === 0 ? 1 : -1;
+          this.world.particles.push({
+            x: cx + dir * (4 + this.rng() * 10),
+            y: p.y + p.h - 2,
+            vx: dir * (40 + this.rng() * 280 * (0.45 + sev)),
+            vy: -(12 + this.rng() * 150 * (0.4 + sev)),
+            size: 3 + this.rng() * (3 + sev * 6),
+            life: 0.45 + this.rng() * 0.45,
+            maxLife: 0.9,
+            color: i % 3 === 0 ? '#6B6256' : '#A89A86',
+          });
+        }
+        if (this.playAudio) {
+          playThump(135 / (0.55 + 0.45 * m), 0.35 + 0.5 * sev);
+          soundEngine.playLand(0.6, 0.6 + sev);
+        }
+      }
+    }
+    h.prevVy = p.vy;
+    h.crouch *= Math.exp(-9 * dt);
+    h.thud *= Math.exp(-12 * dt);
+    for (let i = h.craters.length - 1; i >= 0; i--) {
+      h.craters[i].age += dt;
+      if (h.craters[i].age > 2.6) h.craters.splice(i, 1);
+    }
+
+    const a = h.anvil;
+    if (p.attackTimer > 0 && !p.attackHitIds.has(4000)) {
+      const hx = p.facing === 1 ? p.x + p.w - 2 : p.x - 44;
+      if (this.overlaps(hx, p.y - 2, 46, p.h + 4, a.x, a.y, a.w, a.h)) {
+        p.attackHitIds.add(4000);
+        a.hits += 1;
+        a.hitFlash = 0.18;
+        h.strikes += 1;
+        const P = m * (Math.abs(p.vx) + 0.45 * Math.max(0, p.vy) + 90);
+        h.lastStrike = (HEFT_KG / HEFT_PX_PER_M) * P;
+        if (on) {
+          a.vx = p.facing * Math.min(1500, P * 1.6);
+          a.vy = -Math.min(760, 160 + P * 0.45);
+          a.y -= 3;
+          a.wobble = p.facing * 6;
+          h.thud = Math.max(h.thud, Math.min(1, P / 650));
+          this.spawnParticles(a.x + a.w / 2, a.y + a.h / 2, '#F2EADB', 10 + Math.round(P / 60), 160 + P * 0.4);
+          if (this.playAudio) {
+            soundEngine.playHit(0.55, 1, true);
+            playThump(100, 0.55);
+          }
+        } else {
+          // Weightless tap: a flash and a faint tick — no recoil, no knock-back
+          a.wobble = p.facing * 3;
+          if (this.playAudio) soundEngine.playSwing(2.4, 0.2);
+        }
+      }
+    }
+    const impact = stepAnvil(a, dt, HEFT_FLOOR_Y, this.scene.worldWidth);
+    if (impact > 0 && on) {
+      const sev = Math.min(1, impact / 900);
+      h.thud = Math.max(h.thud, sev * 0.7);
+      h.craters.push({ x: a.x + a.w / 2, age: 0, size: 18 + 30 * sev });
+      if (h.craters.length > 5) h.craters.shift();
+      this.spawnParticles(a.x + a.w / 2, a.y + a.h, '#A89A86', 8 + Math.round(10 * sev), 150);
+      if (this.playAudio) playThump(80, 0.3 + 0.4 * sev, 0.26);
+    }
+    const resting = a.vx === 0 && a.vy === 0;
+    a.rest = resting && Math.abs(a.x - a.homeX) > 12 ? a.rest + dt : 0;
+    if (a.rest > 2) {
+      this.spawnParticles(a.x + a.w / 2, a.y + a.h / 2, '#84CC16', 8, 110);
+      h.anvil = { ...createAnvil(), hits: a.hits };
+    }
+  }
+
+  /** Risk vs Reward: score the coin that was just picked up (relics pay 10×mult when ON, a flat 10 when OFF). */
+  private updateVault(dt: number) {
+    const v = this.world.vault;
+    if (!v) return;
+    const params = this.sceneConceptParams('risk-vs-reward');
+    const mult = params ? Math.max(2, Math.min(8, params.multiplier ?? 5)) : 1;
+    v.flash = Math.max(0, v.flash - dt * 1.8);
+    for (let i = v.popups.length - 1; i >= 0; i--) {
+      v.popups[i].age += dt;
+      if (v.popups[i].age > 1.6) v.popups.splice(i, 1);
+    }
+    const spikes = this.world.interactions.spikes;
+    if (spikes > v.prevSpikes) {
+      v.falls += spikes - v.prevSpikes;
+      v.prevSpikes = spikes;
+    }
+    for (const c of this.world.coins) {
+      if (!c.collected || c.respawn < 2.8 - 1e-6) continue;
+      const risky = !!c.relic;
+      const value = risky ? Math.round(10 * mult) : 10;
+      v.score += value;
+      if (risky) {
+        v.risky += 1;
+        v.riskPts += value;
+      } else {
+        v.safe += 1;
+        v.safePts += value;
+      }
+      v.popups.push({ x: c.x, y: c.y, value, risky, age: 0 });
+      if (risky && params) {
+        v.flash = 1;
+        this.fountain(c.x, c.y, '#FDE68A', 14 + Math.round(mult * 3), 0.7 + mult * 0.07);
+        this.fountain(c.x, c.y, '#FFFFFF', 4, 0.8);
+        if (this.playAudio) playFanfare(2 + Math.floor(mult / 2));
+      } else if (this.playAudio) {
+        soundEngine.playJump(risky ? 1.5 : 2.2, 0.14);
+      }
+    }
+  }
+
+  /** Rubber-Banding: rival pacing (constant OFF, rubber-banded ON), hurdle stumbles, and the looping finish line. */
+  private updateRace(dt: number) {
+    const r = this.world.race;
+    if (!r) return;
+    const params = this.sceneConceptParams('rubber-banding-difficulty');
+    const strength = params ? Math.max(0, Math.min(1, (params.catchup ?? 75) / 100)) : 0;
+    const p = this.world.player;
+    const cx = p.x + p.w / 2;
+    r.resultTimer = Math.max(0, r.resultTimer - dt);
+    r.fade = Math.max(0, r.fade - dt * 2.4);
+    r.grace = Math.max(0, r.grace - dt);
+
+    if (r.trip > 0) {
+      r.trip = Math.max(0, r.trip - dt);
+    } else if (r.grace <= 0) {
+      for (const hd of RACE_HURDLES) {
+        if (this.overlaps(p.x, p.y, p.w, p.h, hd.x, hd.y, hd.w, hd.h)) {
+          r.trip = 0.9;
+          r.grace = 1.5;
+          r.trips += 1;
+          p.vx = -140;
+          p.vy = -210;
+          p.grounded = false;
+          this.spawnParticles(hd.x + hd.w / 2, hd.y, '#FF3366', 12, 220);
+          if (this.playAudio) soundEngine.playHit(0.8, 0.8, true);
+          break;
+        }
+      }
+    }
+
+    if (Math.abs(p.vx) > 15) r.started = true;
+    const rv = r.rival;
+    const lead = cx - rv.x;
+    const target = params ? rubberBandMult(lead, strength) : 1;
+    rv.mult += (target - rv.mult) * (1 - Math.exp(-3 * dt));
+    const speed = MOVE_SPEED * RACE_RIVAL_BASE * rv.mult;
+    if (r.started && rv.x < RACE_FINISH_X) {
+      rv.x = Math.min(RACE_FINISH_X, rv.x + speed * dt);
+      rv.stride += speed * dt;
+      if (rv.x >= RACE_FINISH_X) r.shortBy = Math.max(0, RACE_FINISH_X - cx);
+    }
+    rv.hop = rivalHop(rv.x, RACE_HURDLES.map((hd) => hd.x));
+    r.gap = rv.x - cx;
+    r.maxGap = Math.max(r.maxGap, Math.abs(r.gap));
+
+    if (r.loop > 0) {
+      r.loop -= dt;
+      r.fade = Math.max(r.fade, 1 - Math.max(0, r.loop) / 0.35);
+      if (r.loop <= 0) {
+        // Smooth lap loop: both runners return to the start line while the screen is faded
+        p.x = this.scene.spawnX;
+        p.y = this.scene.spawnY;
+        p.vx = 0;
+        p.vy = 0;
+        p.grounded = false;
+        r.rival = { x: RACE_START_X, mult: 1, hop: 0, phase: 0, stride: 0 };
+        r.started = false;
+        r.shortBy = 0;
+        r.trip = 0;
+        r.grace = 0;
+        r.maxGap = 0;
+        r.fade = 1;
+      }
+    } else if (cx >= RACE_FINISH_X) {
+      r.laps += 1;
+      const rivalFirst = rv.x >= RACE_FINISH_X - 0.5;
+      r.lastResult = rivalFirst ? 'LOSS' : 'WIN';
+      r.lastMargin = rivalFirst ? r.shortBy : RACE_FINISH_X - rv.x;
+      if (rivalFirst) r.losses += 1;
+      else r.wins += 1;
+      r.resultTimer = 3.2;
+      r.loop = 0.35;
+      this.spawnParticles(RACE_FINISH_X, p.y + p.h / 2, '#FDE68A', 16, 240);
+      if (this.playAudio) soundEngine.playJump(rivalFirst ? 0.8 : 1.8, 0.4);
     }
   }
 

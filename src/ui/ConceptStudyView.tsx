@@ -59,14 +59,17 @@ export const ConceptStudyView: React.FC<ConceptStudyViewProps> = ({
   const category = CATEGORIES.find((c) => c.id === mod.category);
   const effectivelyOn = !bypassAll && config.enabled;
 
-  // Isolate ONLY this concept in the stage simulation
+  // Isolate ONLY this concept in the stage simulation (preserve default params for inactive concepts)
   const isolatedPedals = useMemo(() => {
     const map: Record<string, PedalConfig> = {};
     for (const c of BUILT_PLATFORMER_CONCEPTS) {
-      map[c.id] =
-        c.id === mod.id
-          ? config
-          : { enabled: false, params: {} };
+      if (c.id === mod.id) {
+        map[c.id] = config;
+      } else {
+        const defaults: Record<string, number> = {};
+        for (const p of c.params) defaults[p.id] = p.defaultValue;
+        map[c.id] = { enabled: false, params: defaults };
+      }
     }
     return map;
   }, [mod.id, config]);

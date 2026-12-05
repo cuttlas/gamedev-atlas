@@ -48,6 +48,10 @@ Status legend:
 | 118 | `input-dead-zones-response-curves` | Input Dead Zones & Curves | `Pending` | Added in Wave 7 |
 | 119 | `variable-reward` | Variable Reward | `Pending` | Added in Wave 7 |
 | 120 | `flow` | Flow Channel | `Pending` | Added in Wave 7 |
+| 133 | `readability-telegraphing` | Readability & Telegraphing | `Pending` | Added in Wave 8 |
+| 134 | `weight-heft` | Weight & Heft | `Pending` | Added in Wave 8 |
+| 135 | `risk-vs-reward` | Risk vs Reward | `Pending` | Added in Wave 8 |
+| 136 | `rubber-banding-difficulty` | Rubber-Banding Difficulty | `Pending` | Added in Wave 8 |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -84,6 +88,10 @@ Status legend:
 | 122 | `clock-synchronization` | Clock Synchronization | `Pending` | Added in Wave 7 |
 | 123 | `input-to-photon-latency` | Input-to-Photon Latency | `Pending` | Added in Wave 7 |
 | 124 | `contextual-prompts` | Contextual Prompts | `Pending` | Added in Wave 7 |
+| 137 | `waypoints-markers` | Waypoints & Markers | `Pending` | Added in Wave 8 |
+| 138 | `safe-area-overscan` | Safe Area & Overscan | `Pending` | Added in Wave 8 |
+| 139 | `deadlock-freedom` | Deadlock Freedom | `Pending` | Added in Wave 8 |
+| 140 | `race-conditions` | Race Conditions | `Pending` | Added in Wave 8 |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
@@ -118,6 +126,10 @@ Status legend:
 | 126 | `motion-blur` | Motion Blur | `Pending` | Added in Wave 7 |
 | 127 | `anisotropy` | Anisotropy | `Pending` | Added in Wave 7 |
 | 128 | `normal-mapping` | Normal Mapping | `Pending` | Added in Wave 7 |
+| 141 | `cascaded-shadow-maps` | Cascaded Shadow Maps | `Pending` | Added in Wave 8 |
+| 142 | `screen-space-reflections-ssr` | Screen-Space Reflections (SSR) | `Pending` | Added in Wave 8 |
+| 143 | `lens-flare` | Lens Flare | `Pending` | Added in Wave 8 |
+| 144 | `cloth-simulation` | Cloth Simulation | `Pending` | Added in Wave 8 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 
@@ -165,3 +177,7 @@ Status legend:
 | 130 | `dynamic-resolution-upscaling` | Dynamic Resolution Scaling | `Pending` | Added in Wave 7 |
 | 131 | `variable-rate-shading-vrs` | Variable Rate Shading (VRS) | `Pending` | Added in Wave 7 |
 | 132 | `visual-regression-testing` | Visual Regression Testing | `Pending` | Added in Wave 7 |
+| 145 | `indirect-draws` | Indirect Draws | `Pending` | Added in Wave 8 |
+| 146 | `async-compute` | Async Compute | `Pending` | Added in Wave 8 |
+| 147 | `profiling-gpu-timers` | Profiling & GPU Timers | `Pending` | Added in Wave 8 |
+| 148 | `thermal-throttling` | Thermal Throttling | `Pending` | Added in Wave 8 |

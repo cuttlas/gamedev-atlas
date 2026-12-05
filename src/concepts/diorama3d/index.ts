@@ -1110,6 +1110,166 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'Bake a high-poly detail heightfield into a tangent-space normal map (OpenGL +Y), keep it in linear (non-sRGB) colour space, and assign it as MeshStandardMaterial.normalMap with a normalScale you can tune; the low-poly mesh needs clean UVs for the tangent frame.',
     },
   },
+  {
+    id: 'cascaded-shadow-maps',
+    shortName: 'Shadow Cascades',
+    category: 'shadows',
+    color: '#8B5CF6',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'splitBias',
+        label: 'Split Bias',
+        min: 0.2,
+        max: 0.9,
+        step: 0.05,
+        defaultValue: 0.65,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'sunAngle',
+        label: 'Sun Angle',
+        min: 15,
+        max: 70,
+        step: 1,
+        defaultValue: 38,
+        unit: '°',
+        format: (v) => `${Math.round(v)}°`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With cascades OFF, one low-res shadow map is stretched over the entire 55 m bridge: the shadows of the crates and hairline bollards right in front of you break into blocky, crawling texels. ON, the same scene gets razor-sharp foreground shadows while the distant colonnade is still fully shadowed.',
+      whyItWorks:
+        'A single shadow map spends the same texel budget on a pebble at 3 m and a pillar at 50 m. Cascaded shadow maps slice the camera frustum by view depth (here 0–10 m, 10–25 m, 25–60 m), fit a tight orthographic light frustum around each slice and render one map per slice. The fragment shader picks the cascade from its view-space depth, so texel density follows the camera. Split Bias blends uniform and logarithmic split distances (practical split scheme).',
+      tryThis:
+        'Stand at the start of the bridge and compare the shadows beneath the nearest crates with CASCADES OFF and ON. Lower Sun Angle to stretch the shadows across the deck, drag Split Bias toward 0.9 to pull the first cascade tight against the camera, and turn X-Ray on to tint each depth zone red, green and blue.',
+      examples: ['Unreal Engine 5 (directional light CSM)', 'Unity HDRP / URP', 'Call of Duty', 'Forza Horizon', 'Red Dead Redemption 2'],
+      promptTip:
+        'Use three/addons CSM (or your own) with 3–4 cascades: set maxFar to the distance where shadows stop mattering, use a practical split scheme (lerp between uniform and logarithmic), give each cascade its own 1024² PCFShadowMap with a bias scaled by its texel size, and snap each light frustum to texel increments to prevent shimmering.',
+    },
+  },
+  {
+    id: 'screen-space-reflections-ssr',
+    shortName: 'SSR Reflections',
+    category: 'reflections',
+    color: '#38BDF8',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'rayMarchSteps',
+        label: 'Ray Steps',
+        min: 8,
+        max: 48,
+        step: 1,
+        defaultValue: 28,
+        unit: '',
+        format: (v) => `${Math.round(v)}`,
+      },
+      {
+        id: 'floorGloss',
+        label: 'Floor Gloss',
+        min: 0.1,
+        max: 1.0,
+        step: 0.05,
+        defaultValue: 0.85,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the corridor floor is dull dry asphalt and the neon signs seem to hover in the dark. ON, the wet ground comes alive: every sign, gantry and strip light smears into a glowing reflection that shifts as you look around.',
+      whyItWorks:
+        'The scene is rendered into a colour + depth buffer. For each floor pixel the shader rebuilds its view-space position from depth, reflects the view ray about the floor normal, then marches that ray across the screen, comparing the ray depth against the depth buffer each step. When the ray passes behind a surface it is refined by binary search and the colour at that pixel becomes the reflection, faded by Fresnel, roughness and distance to the screen edge. Anything not on screen cannot be reflected — the classic SSR limitation.',
+      tryThis:
+        'Drop Ray Steps to 8 to watch reflections break into gaps, then raise it to 48 for crisp results. Lower Floor Gloss to roughen the puddles. Turn X-Ray on for the hit heatmap: cyan = early hit, amber = deep march, dark = miss or edge fallback. Orbit low to see reflections vanish at the screen edges.',
+      examples: ['Cyberpunk 2077', 'Control', 'Watch Dogs: Legion', 'Alan Wake 2', 'Spider-Man'],
+      promptTip:
+        'Render the scene to a WebGLRenderTarget with a DepthTexture, then ray-march in screen space (perspective-correct depth interpolation, jittered start, binary refinement, thickness test) inside a full-screen ShaderMaterial; fade the result by Fresnel, roughness and screen-edge distance and fall back to a cube map or probe on a miss.',
+    },
+  },
+  {
+    id: 'lens-flare',
+    shortName: 'Lens Flare',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'flareIntensity',
+        label: 'Flare Intensity',
+        min: 0.2,
+        max: 2.0,
+        step: 0.05,
+        defaultValue: 1.1,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'anamorphicStreak',
+        label: 'Anamorphic Streak',
+        min: 0,
+        max: 2.0,
+        step: 0.05,
+        defaultValue: 1.1,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the sun is just a white disc and the spire a flat silhouette. ON, the sun drags a cinematic cyan-gold streak across the frame with hexagonal ghosts floating on the opposite side — and the whole effect fades smoothly the moment the spire swallows the sun.',
+      whyItWorks:
+        'Real lenses bounce a bright light between glass elements, producing ghost images of the aperture mirrored through the optical centre of the frame, a halo ring, diffraction starbursts and, with anamorphic lenses, a horizontal streak. The effect is rebuilt in screen space: the sun is projected to screen UV, ghosts are placed at centre + (centre − sunUV) × k, and the whole flare is scaled by a visibility factor from raycasts against the scene so it dies when the sun is blocked or leaves the frame.',
+      tryThis:
+        'Watch the sun orbit behind the spire: the flare gutters out as occlusion climbs towards 100%. Push Anamorphic Streak to 2.0 for a widescreen-film look, or 0 to keep only ghosts and halo. Toggle X-Ray to see the optical axis from sun through screen centre to the ghost positions.',
+      examples: ['Star Trek (2009) / J.J. Abrams flares', 'Halo', 'Battlefield', 'Horizon Zero Dawn', 'Gran Turismo 7'],
+      promptTip:
+        'Project the sun to screen UV, estimate visibility with several occlusion raycasts (or a depth-buffer query), and in a post-process shader draw ghosts at centre + (centre − sunUV) × k with hexagonal aperture shapes and per-channel chromatic offsets, plus a horizontal anamorphic streak and a starburst halo, all multiplied by the smoothed visibility.',
+    },
+  },
+  {
+    id: 'cloth-simulation',
+    shortName: 'Cloth Sim',
+    category: 'geometry',
+    color: '#A855F7',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'windForce',
+        label: 'Wind Force',
+        min: 0,
+        max: 2.5,
+        step: 0.1,
+        defaultValue: 1.3,
+        unit: '',
+        format: (v) => v.toFixed(1),
+      },
+      {
+        id: 'solverIters',
+        label: 'Solver Iterations',
+        min: 1,
+        max: 8,
+        step: 1,
+        defaultValue: 4,
+        unit: '',
+        format: (v) => `${Math.round(v)}`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the banner is a stiff flat plank and the metal sphere ghosts straight through it. ON, the fabric sways, ripples in gusts and wraps convincingly around the sphere as it pushes in.',
+      whyItWorks:
+        'The banner is a 18×14 grid of 252 point masses integrated with Verlet (x′ = x + (x − xprev)·damping + a·dt²) on a fixed 60 Hz step. Distance constraints between neighbours (structural), diagonals (shear) and two-apart vertices (bend) are relaxed several times per step; more iterations means stiffer cloth. Wind is an aerodynamic force along each vertex normal, and the sphere is an analytic push-out collision. Vertex normals are recomputed every frame so lighting follows the folds.',
+      tryThis:
+        'Drop Solver Iterations to 1 and watch the cloth stretch like rubber, then raise it to 8 for taut, crisp folds. Push Wind Force to 2.5 for violent flapping or 0 for a calm drape. Toggle X-Ray for the wireframe, the red pinned top row and live wind arrows.',
+      examples: ['Assassin’s Creed capes & banners', 'NVIDIA NvCloth', 'Unreal Chaos Cloth', 'Unity Cloth', 'Hitman flags & tarps'],
+      promptTip:
+        'Store positions in typed arrays, integrate with Verlet at a fixed timestep, relax structural + shear + bend distance constraints N times per step, pin the top row, apply wind along vertex normals, resolve sphere collisions after each relaxation pass, then update the BufferGeometry and recompute vertex normals each frame.',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

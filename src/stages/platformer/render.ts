@@ -1,6 +1,16 @@
 import {
   AIM,
   CORE_MAX_TIER,
+  RACE_FINISH_X,
+  RACE_FLOOR_Y,
+  RACE_HURDLES,
+  RACE_PADS,
+  RACE_START_X,
+  SENT_CX,
+  SENT_EYE_Y,
+  SENT_FLOOR_Y,
+  SENT_WORLD_W,
+  sentinelBeam,
   LOOT_COLORS,
   LOOT_TIER_NAMES,
   STICK,
@@ -1310,6 +1320,376 @@ function drawFlowBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
   ctx.fillText(`✕${f.hits}`, x + 100, y + 17);
 }
 
+// ───────────────────────── Wave 8 study scenes: base (ON + OFF) drawing ─────────────────────────
+
+/** Sentinel boss: gantry turret, beam emitter ports, and the attacks themselves (telegraph visuals belong to the concept). */
+function drawSentinelBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const s = world.sentinel;
+  if (!s) return;
+  const t = world.time;
+  const cx = SENT_CX;
+  // Gantry rail + cable
+  ctx.fillStyle = '#16161D';
+  ctx.fillRect(0, 36, SENT_WORLD_W, 10);
+  ctx.strokeStyle = '#050507';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(0, 36, SENT_WORLD_W, 10);
+  ctx.fillStyle = '#2A2A33';
+  ctx.fillRect(cx - 4, 46, 8, 24);
+  // Body
+  const bx = cx - 46;
+  const by = 68;
+  ctx.fillStyle = '#12121A';
+  ctx.fillRect(bx, by, 92, 70);
+  ctx.fillStyle = '#E85D3F';
+  ctx.fillRect(bx, by, 92, 7);
+  ctx.fillStyle = '#25252E';
+  ctx.fillRect(bx + 8, by + 52, 76, 10);
+  ctx.strokeStyle = '#050507';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(bx, by, 92, 70);
+  // Eye
+  const charging = s.phase === 'TELEGRAPH';
+  const active = s.phase === 'ACTIVE';
+  const pulse = 0.5 + 0.5 * Math.sin(t * (charging ? 10 + s.tele * 30 : 3));
+  const eye = active ? '#FFFFFF' : charging ? (pulse > 0.5 ? '#FF3366' : '#FF8FA8') : s.phase === 'RECOVERY' ? '#4B1D2A' : '#7F1D1D';
+  if (charging || active) {
+    const g = ctx.createRadialGradient(cx, SENT_EYE_Y, 4, cx, SENT_EYE_Y, 54 + s.tele * 24);
+    g.addColorStop(0, active ? 'rgba(255, 255, 255, 0.6)' : 'rgba(255, 51, 102, 0.55)');
+    g.addColorStop(1, 'rgba(255, 51, 102, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(cx - 90, SENT_EYE_Y - 90, 180, 180);
+  }
+  ctx.fillStyle = '#050507';
+  ctx.fillRect(cx - 17, SENT_EYE_Y - 17, 34, 34);
+  ctx.fillStyle = eye;
+  ctx.fillRect(cx - 13, SENT_EYE_Y - 13, 26, 26);
+  // Slam piston
+  ctx.fillStyle = '#2A2A33';
+  ctx.fillRect(cx - 9, by + 70, 18, 14 + (s.kind === 'SLAM' && active ? 10 : 0));
+  ctx.strokeRect(cx - 9, by + 70, 18, 14 + (s.kind === 'SLAM' && active ? 10 : 0));
+  // Emitter ports (both walls, one pair per beam lane)
+  for (const lane of [SENT_FLOOR_Y - 23, SENT_FLOOR_Y - 79]) {
+    for (const px of [0, SENT_WORLD_W - 14]) {
+      ctx.fillStyle = '#1B1B22';
+      ctx.fillRect(px, lane - 17, 14, 34);
+      ctx.strokeStyle = '#050507';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(px, lane - 17, 14, 34);
+      ctx.fillStyle = active && sentinelBeam(s.kind) && Math.abs(lane - ((sentinelBeam(s.kind)?.y ?? 0) + (sentinelBeam(s.kind)?.h ?? 0) / 2)) < 4 ? '#FFFFFF' : '#5B1A2A';
+      ctx.fillRect(px + (px === 0 ? 7 : 1), lane - 5, 6, 10);
+    }
+  }
+  // The attacks
+  const beam = sentinelBeam(s.kind);
+  if (active && beam) {
+    const flick = 0.82 + 0.18 * Math.sin(t * 90);
+    const glow = ctx.createLinearGradient(0, beam.y - 20, 0, beam.y + beam.h + 20);
+    glow.addColorStop(0, 'rgba(255, 51, 102, 0)');
+    glow.addColorStop(0.5, `rgba(255, 51, 102, ${0.55 * flick})`);
+    glow.addColorStop(1, 'rgba(255, 51, 102, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(beam.x, beam.y - 20, beam.w, beam.h + 40);
+    ctx.fillStyle = '#FF3366';
+    ctx.fillRect(beam.x, beam.y, beam.w, beam.h);
+    ctx.fillStyle = `rgba(255, 255, 255, ${flick})`;
+    ctx.fillRect(beam.x, beam.y + beam.h * 0.28, beam.w, beam.h * 0.44);
+  }
+  for (const w of s.waves) {
+    const g = ctx.createLinearGradient(w.x - w.dir * 70, 0, w.x, 0);
+    g.addColorStop(0, 'rgba(255, 51, 102, 0)');
+    g.addColorStop(1, 'rgba(255, 51, 102, 0.55)');
+    ctx.fillStyle = g;
+    ctx.fillRect(Math.min(w.x, w.x - w.dir * 70), SENT_FLOOR_Y - 24, 70, 24);
+    ctx.fillStyle = '#FF3366';
+    ctx.beginPath();
+    ctx.moveTo(w.x - 15, SENT_FLOOR_Y);
+    ctx.lineTo(w.x - 15 + (w.dir > 0 ? 0 : 6), SENT_FLOOR_Y - 20);
+    ctx.lineTo(w.x + (w.dir > 0 ? 6 : 0), SENT_FLOOR_Y - 36);
+    ctx.lineTo(w.x + 15, SENT_FLOOR_Y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(w.x - 5, SENT_FLOOR_Y - 20, 10, 20);
+    ctx.strokeStyle = '#050507';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(w.x - 15, SENT_FLOOR_Y - 36, 30, 36);
+  }
+  if (s.hitFlash > 0) {
+    ctx.fillStyle = `rgba(255, 51, 102, ${Math.min(0.3, s.hitFlash * 0.7)})`;
+    ctx.fillRect(world.camera.x, world.camera.y, world.viewW, WORLD_HEIGHT);
+  }
+}
+
+/** Armoured anvil target; OFF = tapped in place, ON = blasted across the arena. */
+function drawHeftBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const h = world.heft;
+  if (!h) return;
+  const a = h.anvil;
+  const flash = a.hitFlash > 0;
+  // Contact shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+  ctx.fillRect(a.x - 8, a.homeY + a.h - 3, a.w + 16, 5);
+  ctx.save();
+  ctx.translate(a.x + a.w / 2, a.y + a.h / 2);
+  ctx.rotate(a.rot + a.wobble * 0.02);
+  const hw = a.w / 2;
+  const hh = a.h / 2;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 3;
+  const body = flash ? '#FFFFFF' : '#4B5563';
+  // Base
+  ctx.fillStyle = flash ? '#FFFFFF' : '#374151';
+  ctx.fillRect(-hw, hh - 11, a.w, 11);
+  ctx.strokeRect(-hw, hh - 11, a.w, 11);
+  // Waist
+  ctx.fillStyle = body;
+  ctx.beginPath();
+  ctx.moveTo(-hw * 0.5, -hh + 15);
+  ctx.lineTo(hw * 0.5, -hh + 15);
+  ctx.lineTo(hw * 0.74, hh - 11);
+  ctx.lineTo(-hw * 0.74, hh - 11);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  // Face + horn
+  ctx.fillStyle = flash ? '#FFFFFF' : '#6B7280';
+  ctx.beginPath();
+  ctx.moveTo(-hw - 8, -hh);
+  ctx.lineTo(hw + 6, -hh);
+  ctx.lineTo(hw + 26, -hh + 8);
+  ctx.lineTo(hw + 6, -hh + 17);
+  ctx.lineTo(-hw - 8, -hh + 17);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = flash ? '#FFFFFF' : '#D1D5DB';
+  ctx.fillRect(-hw - 6, -hh + 2, a.w + 10, 3);
+  // Target roundel + rivets
+  ctx.fillStyle = '#E85D3F';
+  ctx.beginPath();
+  ctx.arc(0, 2, 7.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = CREAM;
+  ctx.beginPath();
+  ctx.arc(0, 2, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#9CA3AF';
+  for (const rx of [-hw * 0.62, hw * 0.62]) ctx.fillRect(rx - 1.5, hh - 8, 3, 3);
+  ctx.restore();
+}
+
+/** Spikes under the high wire + score chip and pickup popups. */
+function drawVaultBase(ctx: CanvasRenderingContext2D, scene: SceneDef, world: WorldSnapshot) {
+  const v = world.vault;
+  if (!v) return;
+  for (const dz of scene.dangerZones ?? []) {
+    if (dz.role === 'spikes') drawSpikes(ctx, dz.x, dz.y, dz.w, dz.h, world.time, 1);
+  }
+  ctx.textAlign = 'left';
+  for (const pop of v.popups) {
+    const u = Math.min(1, pop.age / 1.6);
+    ctx.globalAlpha = u < 0.65 ? 1 : 1 - (u - 0.65) / 0.35;
+    const y = pop.y - 16 - Math.min(1, pop.age / 0.3) * 24 - pop.age * 14;
+    const size = pop.risky && pop.value > 10 ? Math.min(30, 15 + pop.value * 0.28) : 12;
+    ctx.font = `700 ${size}px "JetBrains Mono", monospace`;
+    const label = `+${pop.value}`;
+    const w = ctx.measureText(label).width;
+    ctx.fillStyle = INK;
+    ctx.fillText(label, pop.x - w / 2 + 1.5, y + 1.5);
+    ctx.fillStyle = pop.risky && pop.value > 10 ? '#FDE68A' : '#9CA3AF';
+    ctx.fillText(label, pop.x - w / 2, y);
+  }
+  ctx.globalAlpha = 1;
+  if (v.flash > 0) {
+    ctx.fillStyle = `rgba(253, 230, 138, ${v.flash * 0.14})`;
+    ctx.fillRect(world.camera.x, world.camera.y, world.viewW, WORLD_HEIGHT);
+  }
+}
+
+/** Race track furniture (start/finish lines, hurdles, boost pads, distance ticks) and the AI rival runner. */
+function drawRaceTrack(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const r = world.race;
+  if (!r) return;
+  const t = world.time;
+  // Distance ticks
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+  for (let x = RACE_START_X; x <= RACE_FINISH_X; x += 100) ctx.fillRect(x - 1, RACE_FLOOR_Y + 14, 2, x % 500 === RACE_START_X % 500 ? 14 : 7);
+  // Boost pads
+  for (const pad of RACE_PADS) {
+    ctx.fillStyle = '#0E3B44';
+    ctx.fillRect(pad.x, pad.y, pad.w, pad.h);
+    ctx.fillStyle = '#38D9E8';
+    const shift = (t * 60) % 22;
+    for (let x = pad.x - 22 + shift; x < pad.x + pad.w; x += 22) {
+      if (x < pad.x) continue;
+      ctx.beginPath();
+      ctx.moveTo(x, pad.y + pad.h);
+      ctx.lineTo(x + 8, pad.y + pad.h);
+      ctx.lineTo(x + 14, pad.y + pad.h / 2);
+      ctx.lineTo(x + 8, pad.y);
+      ctx.lineTo(x, pad.y);
+      ctx.lineTo(x + 6, pad.y + pad.h / 2);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  // Start line
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+  ctx.fillRect(RACE_START_X - 1.5, RACE_FLOOR_Y - 90, 3, 90);
+  ctx.font = '700 9px "Silkscreen", monospace';
+  ctx.fillText('START', RACE_START_X - 16, RACE_FLOOR_Y - 96);
+  // Finish line (checker strip + banner)
+  for (let i = 0; i < 10; i++) {
+    for (let k = 0; k < 2; k++) {
+      ctx.fillStyle = (i + k) % 2 === 0 ? '#FAF6E8' : '#050507';
+      ctx.fillRect(RACE_FINISH_X - 8 + k * 8, RACE_FLOOR_Y - 120 + i * 12, 8, 12);
+    }
+  }
+  ctx.fillStyle = '#FDE68A';
+  ctx.fillRect(RACE_FINISH_X - 40, RACE_FLOOR_Y - 150, 80, 20);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(RACE_FINISH_X - 40, RACE_FLOOR_Y - 150, 80, 20);
+  ctx.fillStyle = INK;
+  ctx.font = '700 11px "Silkscreen", monospace';
+  ctx.fillText('FINISH', RACE_FINISH_X - 25, RACE_FLOOR_Y - 136);
+  // Hurdles
+  for (const hd of RACE_HURDLES) {
+    ctx.fillStyle = '#FAF6E8';
+    ctx.fillRect(hd.x, hd.y, hd.w, hd.h);
+    ctx.fillStyle = '#E85D3F';
+    for (let y = hd.y + 4; y < hd.y + hd.h - 4; y += 12) ctx.fillRect(hd.x, y, hd.w, 6);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(hd.x, hd.y, hd.w, hd.h);
+  }
+  // Rival runner
+  const rv = r.rival;
+  const fy = RACE_FLOOR_Y - rv.hop;
+  const stride = Math.sin(rv.stride * 0.085) * (rv.hop > 4 ? 0.3 : 1);
+  ctx.fillStyle = 'rgba(7, 9, 20, 0.5)';
+  ctx.beginPath();
+  ctx.ellipse(rv.x, RACE_FLOOR_Y + 1, 17 - rv.hop * 0.12, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.save();
+  ctx.translate(rv.x, fy);
+  ctx.lineCap = 'round';
+  // Legs
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.moveTo(-4, -12);
+  ctx.lineTo(-4 + stride * 9, -1);
+  ctx.moveTo(4, -12);
+  ctx.lineTo(4 - stride * 9, -1);
+  ctx.stroke();
+  ctx.strokeStyle = '#A78BFA';
+  ctx.lineWidth = 4.5;
+  ctx.beginPath();
+  ctx.moveTo(-4, -12);
+  ctx.lineTo(-4 + stride * 9, -1);
+  ctx.moveTo(4, -12);
+  ctx.lineTo(4 - stride * 9, -1);
+  ctx.stroke();
+  // Scarf
+  ctx.fillStyle = '#7C3AED';
+  ctx.fillRect(-26 - Math.abs(stride) * 4, -34, 14, 5);
+  // Body + visor
+  ctx.fillStyle = '#C084FC';
+  ctx.fillRect(-12, -40, 24, 30);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(-12, -40, 24, 30);
+  ctx.fillStyle = CREAM;
+  ctx.fillRect(2, -35, 10, 8);
+  ctx.fillStyle = '#7C3AED';
+  ctx.fillRect(-12, -16, 24, 6);
+  ctx.restore();
+  ctx.font = '700 9px "Silkscreen", monospace';
+  ctx.fillStyle = '#C084FC';
+  ctx.fillText('RIVAL', rv.x - 14, fy - 48);
+}
+
+/** Screen-pinned HUD chips for the Wave 8 scenes (always on, ON + OFF). */
+function drawWave8Hud(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const w = 150;
+  const x = world.camera.x + world.viewW - w - 14;
+  const y = world.camera.y + 14;
+  ctx.textAlign = 'left';
+  ctx.font = '700 11px "JetBrains Mono", monospace';
+  const s = world.sentinel;
+  if (s) {
+    hudPanel(ctx, x, y, w, 26, s.hitFlash > 0 ? '#FF3366' : 'rgba(255,255,255,0.22)');
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('DODGED', x + 10, y + 17);
+    ctx.fillStyle = '#34D399';
+    ctx.fillText(String(s.dodged), x + 66, y + 17);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('HIT', x + 92, y + 17);
+    ctx.fillStyle = s.hits > 0 ? '#FF3366' : 'rgba(255,255,255,0.8)';
+    ctx.fillText(String(s.hits), x + 120, y + 17);
+  }
+  const hf = world.heft;
+  if (hf) {
+    hudPanel(ctx, x, y, w, 26);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('STRIKES', x + 10, y + 17);
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillText(String(hf.strikes), x + 76, y + 17);
+  }
+  const v = world.vault;
+  if (v) {
+    hudPanel(ctx, x, y, w, 26, v.flash > 0 ? '#FDE68A' : 'rgba(255,255,255,0.22)');
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('SCORE', x + 10, y + 17);
+    ctx.fillStyle = v.flash > 0 ? '#FDE68A' : 'rgba(255,255,255,0.88)';
+    ctx.fillText(String(v.score), x + 66, y + 17);
+  }
+  const r = world.race;
+  if (r) {
+    const mw = 270;
+    const mx = world.camera.x + world.viewW - mw - 14;
+    hudPanel(ctx, mx, y, mw, 44);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.font = '700 9px "Silkscreen", monospace';
+    ctx.fillText(`LAP ${r.laps + 1}`, mx + 10, y + 14);
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+    ctx.fillText(`W ${r.wins} · L ${r.losses}`, mx + mw - 60, y + 14);
+    const tx0 = mx + 14;
+    const tx1 = mx + mw - 14;
+    const ty = y + 31;
+    const at = (px: number) => tx0 + ((px - RACE_START_X) / (RACE_FINISH_X - RACE_START_X)) * (tx1 - tx0);
+    ctx.fillStyle = 'rgba(255,255,255,0.25)';
+    ctx.fillRect(tx0, ty - 1, tx1 - tx0, 2);
+    ctx.fillStyle = '#FAF6E8';
+    ctx.fillRect(tx1 - 2, ty - 7, 3, 14);
+    const pcx = world.player.x + world.player.w / 2;
+    const rx = Math.max(tx0, Math.min(tx1, at(r.rival.x)));
+    const px = Math.max(tx0, Math.min(tx1, at(pcx)));
+    ctx.fillStyle = INK;
+    ctx.fillRect(rx - 6, ty - 6, 12, 12);
+    ctx.fillStyle = '#C084FC';
+    ctx.fillRect(rx - 4, ty - 4, 8, 8);
+    ctx.fillStyle = INK;
+    ctx.fillRect(px - 6, ty - 6, 12, 12);
+    ctx.fillStyle = '#FF6B4A';
+    ctx.fillRect(px - 4, ty - 4, 8, 8);
+    if (r.resultTimer > 0 && r.lastResult) {
+      const win = r.lastResult === 'WIN';
+      hudPanel(ctx, mx, y + 50, mw, 24, win ? '#34D399' : '#FF3366');
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillStyle = win ? '#34D399' : '#FF3366';
+      ctx.fillText(win ? `LAP ${r.laps} · WIN BY ${Math.round(r.lastMargin)} px` : `LAP ${r.laps} · RIVAL FIRST BY ${Math.round(r.lastMargin)} px`, mx + 10, y + 66);
+    }
+    if (r.fade > 0.01) {
+      ctx.fillStyle = `rgba(5, 5, 7, ${Math.min(0.92, r.fade * 0.92)})`;
+      ctx.fillRect(world.camera.x - 40, world.camera.y - 40, world.viewW + 80, WORLD_HEIGHT + 80);
+    }
+  }
+}
+
 export interface RenderOptions {
   width: number;
   height: number;
@@ -1621,6 +2001,10 @@ export function renderPlatformer(
   }
 
   if (world.ragdoll) drawRagdoll(ctx, world);
+  if (world.sentinel) drawSentinelBase(ctx, world);
+  if (world.heft) drawHeftBase(ctx, world);
+  if (world.vault) drawVaultBase(ctx, scene, world);
+  if (world.race) drawRaceTrack(ctx, world);
   if (world.coins.length > 0) drawCoins(ctx, world, sterile);
   if (world.flow) drawFlowBase(ctx, world);
 
@@ -1764,6 +2148,7 @@ export function renderPlatformer(
   // Wave 7 base overlays (ON + OFF): analog stick, loot popups & shard HUD
   if (world.stick) drawStickBase(ctx, world, !!sim.runtimes.get(scene.id)?.enabled);
   if (world.loot) drawLootBase(ctx, world);
+  drawWave8Hud(ctx, world);
 
   // Always-on world-space concept layers (popups, signifiers, beams) — independent of X-Ray
   for (const rt of sim.runtimes.values()) {

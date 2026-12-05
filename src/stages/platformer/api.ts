@@ -201,6 +201,8 @@ export interface Coin {
   respawn: number;
   /** Seconds since (re)spawn — drives the spin animation. */
   age: number;
+  /** High-risk relic on the upper route (Risk vs Reward scene). */
+  relic?: boolean;
 }
 
 /** Downward ground probes under each foot (Foot IK scene). Absolute world y of the surface hit. */
@@ -631,6 +633,198 @@ export function flowStaticChallenge(tempoPct: number): number {
   return Math.max(0.04, Math.min(1, 0.04 + (tempoPct / 100 - 0.5) * 1.7));
 }
 
+// ───────────────────────── Wave 8 study scenes ─────────────────────────
+
+// ── Readability / telegraphing: the sentinel boss arena ──
+
+export type SentinelPhase = 'IDLE' | 'TELEGRAPH' | 'ACTIVE' | 'RECOVERY';
+export type SentinelAttack = 'LASER_LOW' | 'LASER_HIGH' | 'SLAM';
+
+export const SENT_FLOOR_Y = 420;
+export const SENT_WORLD_W = 1000;
+/** Sentinel centre x and the eye height of its gantry turret. */
+export const SENT_CX = 500;
+export const SENT_EYE_Y = 104;
+/** Typical human visual reaction time (ms) — the telegraph must comfortably exceed it to be fair. */
+export const SENT_REACTION_MS = 220;
+export const SENT_ACTIVE_LASER = 0.4;
+export const SENT_RECOVERY = 0.55;
+export const SENT_WAVE_SPEED = 520;
+export const SENT_PATTERN: SentinelAttack[] = ['LASER_LOW', 'SLAM', 'LASER_HIGH', 'LASER_LOW', 'LASER_HIGH', 'SLAM', 'LASER_LOW', 'LASER_LOW'];
+
+/** World-space rectangle of each laser beam (full arena width). Low beams must be jumped, high beams must be ducked under (stay grounded). */
+export function sentinelBeam(kind: SentinelAttack): Rect | null {
+  if (kind === 'LASER_LOW') return { x: 0, y: SENT_FLOOR_Y - 34, w: SENT_WORLD_W, h: 22 };
+  if (kind === 'LASER_HIGH') return { x: 0, y: SENT_FLOOR_Y - 92, w: SENT_WORLD_W, h: 26 };
+  return null;
+}
+
+export interface SentinelWave {
+  x: number;
+  dir: -1 | 1;
+}
+
+export interface SentinelState {
+  phase: SentinelPhase;
+  kind: SentinelAttack;
+  /** Seconds elapsed in the current phase / its duration. */
+  t: number;
+  dur: number;
+  /** Telegraph window (s) the current attack was launched with (0 = no warning). */
+  window: number;
+  /** 0..1 progress through the telegraph. */
+  tele: number;
+  index: number;
+  dodged: number;
+  hits: number;
+  hitThis: boolean;
+  invuln: number;
+  hitFlash: number;
+  /** 0..1 muzzle flash when the attack fires. */
+  fire: number;
+  waves: SentinelWave[];
+}
+
+// ── Weight & heft: the smash arena ──
+
+export const HEFT_FLOOR_Y = 420;
+/** Mass of a 1.0× hero in kg, and px per metre — only used to put honest units on the X-Ray readouts (p = m·v, J = Δp). */
+export const HEFT_KG = 80;
+export const HEFT_PX_PER_M = 50;
+export const HEFT_ANVIL = { x: 640, w: 58, h: 44 } as const;
+
+export interface HeftCrater {
+  x: number;
+  age: number;
+  size: number;
+}
+
+export interface AnvilState {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  vx: number;
+  vy: number;
+  rot: number;
+  spin: number;
+  hitFlash: number;
+  wobble: number;
+  homeX: number;
+  homeY: number;
+  rest: number;
+  hits: number;
+}
+
+export interface HeftState {
+  anvil: AnvilState;
+  craters: HeftCrater[];
+  /** Effective mass multiplier this tick (1 = baseline hero; OFF reports 1 but the physics are floaty). */
+  mass: number;
+  /** Landing impulse of the last touchdown (N·s) and strike impulse of the last hit (N·s). */
+  lastImpulse: number;
+  lastStrike: number;
+  /** Live momentum components (N·s). */
+  px: number;
+  py: number;
+  /** 0..1: how much of full run speed the inertia has built up. */
+  inertia: number;
+  /** Landing crouch 0..1 (decays) and camera thud 0..1 (decays). */
+  crouch: number;
+  thud: number;
+  landings: number;
+  strikes: number;
+  /** Last tick's vy — the speed the hero carried into a touchdown. */
+  prevVy: number;
+}
+
+// ── Risk vs reward: the dual-route vault ──
+
+export const VAULT_FLOOR_Y = 430;
+export const VAULT_SAFE_VALUE = 10;
+export const VAULT_SAFE_COUNT = 13;
+export const VAULT_RELIC_COUNT = 6;
+
+export interface VaultPopup {
+  x: number;
+  y: number;
+  value: number;
+  risky: boolean;
+  age: number;
+}
+
+export interface VaultState {
+  score: number;
+  safePts: number;
+  riskPts: number;
+  safe: number;
+  risky: number;
+  falls: number;
+  popups: VaultPopup[];
+  flash: number;
+  prevSpikes: number;
+}
+
+// ── Rubber-banding difficulty: the sprint-and-hurdle race ──
+
+export const RACE_FLOOR_Y = 420;
+export const RACE_START_X = 164;
+export const RACE_FINISH_X = 2300;
+export const RACE_WORLD_W = 2440;
+/** Distance (px) at which the catch-up effect reaches full strength. */
+export const RACE_BAND_FULL = 300;
+/** Rival cruising speed relative to the hero's top speed (constant when Catch-Up is OFF). */
+export const RACE_RIVAL_BASE = 0.97;
+export const RACE_MULT_MIN = 0.75;
+export const RACE_MULT_MAX = 1.35;
+export const RACE_HURDLES: Rect[] = [440, 730, 1010, 1290, 1560, 1850, 2090].map((x) => ({ x, y: RACE_FLOOR_Y - 34, w: 16, h: 34 }));
+export const RACE_PADS: Rect[] = [
+  { x: 600, y: RACE_FLOOR_Y - 6, w: 110, h: 6 },
+  { x: 1150, y: RACE_FLOOR_Y - 6, w: 110, h: 6 },
+  { x: 1700, y: RACE_FLOOR_Y - 6, w: 110, h: 6 },
+];
+
+/** Rival catch-up speed multiplier for a lead (px, + = hero ahead) and strength 0..1 (before smoothing). */
+export function rubberBandMult(lead: number, strength: number): number {
+  const u = Math.max(0, Math.min(1, Math.abs(lead) / RACE_BAND_FULL));
+  const f = u * u * (3 - 2 * u);
+  return lead > 0 ? 1 + (RACE_MULT_MAX - 1) * strength * f : 1 - (1 - RACE_MULT_MIN) * strength * f;
+}
+
+export interface RivalState {
+  /** Foot-centre x (px). */
+  x: number;
+  mult: number;
+  hop: number;
+  phase: number;
+  stride: number;
+}
+
+export interface RaceState {
+  rival: RivalState;
+  /** Rival x minus hero centre x: positive = rival ahead. */
+  gap: number;
+  laps: number;
+  wins: number;
+  losses: number;
+  trips: number;
+  /** Seconds the hero is stumbling (movement locked) and the post-trip grace. */
+  trip: number;
+  grace: number;
+  lastResult: '' | 'WIN' | 'LOSS';
+  lastMargin: number;
+  resultTimer: number;
+  /** 0..1 fade used for the smooth lap loop; `loop` > 0 counts down the 0.35s run-out before the lap restarts. */
+  fade: number;
+  loop: number;
+  /** Rival holds the start line until the hero first moves. */
+  started: boolean;
+  /** How far (px) the hero was short of the line when the rival crossed it (0 until then). */
+  shortBy: number;
+  /** Peak |gap| this lap. */
+  maxGap: number;
+}
+
 export interface Dummy {
   x: number;
   y: number;
@@ -750,6 +944,14 @@ export interface WorldSnapshot {
   flow: FlowState | null;
   /** Visible world width (px) this frame — lets concepts pin HUD panels to the right edge. */
   viewW: number;
+  /** Sentinel boss-arena state (Telegraphing scene), else null. */
+  sentinel: SentinelState | null;
+  /** Smash-arena state (Weight & Heft scene), else null. */
+  heft: HeftState | null;
+  /** Dual-route vault score state (Risk vs Reward scene), else null. */
+  vault: VaultState | null;
+  /** Race-track state (Rubber-Banding scene), else null. */
+  race: RaceState | null;
 }
 
 /** Everything a concept needs to re-integrate horizontal velocity for one fixed tick. */

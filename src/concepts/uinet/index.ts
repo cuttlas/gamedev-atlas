@@ -965,6 +965,122 @@ export const BUILT_UINET_CONCEPTS: UiNetConceptModule[] = [
         'Add context-sensitive interaction prompts: every frame find the nearest interactable within a trigger radius, show exactly one world-anchored prompt with its key and verb (e.g. "[E] HACK TERMINAL"), fade it in/out, bind every interaction to one shared interact key, and hide the prompt the moment the player leaves range.',
     },
   },
+  {
+    id: 'waypoints-markers',
+    shortName: 'Waypoints',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'margin',
+        label: 'Edge Margin',
+        min: 16,
+        max: 64,
+        step: 4,
+        defaultValue: 28,
+        unit: 'px',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: the objectives are somewhere out in a huge field and you have zero directional cues — you wander blindly until one happens to scroll into view. ON: crisp chevrons ride the edge of the screen pointing straight at every hidden objective, with a live distance readout, and each one melts into an in-world marker as it comes into view.',
+      whyItWorks:
+        'An off-screen target is projected onto the viewport boundary: cast a ray from the player through the objective and clamp it to a rectangle inset by the margin, using t = min((Xedge − Sx)/dx, (Yedge − Sy)/dy). Where t ≥ 1 the objective is already inside the rectangle, so the same formula places the marker on the objective itself — the edge chevron and the in-world diamond are one continuous mapping. Colour and icon encode priority, distance (in metres) tells you how far to commit.',
+      tryThis:
+        'Walk with WASD / Arrows or click to move, hunting the 3 objectives with Waypoints OFF, then turn it ON and follow the chevrons. Drag Edge Margin from 16 to 64 px and watch the clamp rectangle shrink. Enable X-Ray to see the full rays from the player to each hidden objective, the viewport-edge intersections and the clamping math.',
+      examples: ['The Witcher 3 quest markers', 'Destiny 2 waypoints', 'Assassin\'s Creed objective pins', 'Ghost of Tsushima', 'Fortnite ping markers'],
+      promptTip:
+        'Add off-screen waypoint markers: each frame project the objective into screen space, and if it is outside the viewport cast a ray from the player to it and clamp the intersection to the screen rectangle inset by a margin. Draw a rotated chevron + priority icon + distance label at the clamped point, and crossfade to a normal in-world marker as the target enters view.',
+    },
+  },
+  {
+    id: 'safe-area-overscan',
+    shortName: 'Safe Area',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'safeInset',
+        label: 'Safe Inset',
+        min: 0,
+        max: 12,
+        step: 1,
+        defaultValue: 6,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: with every HUD widget glued to the 0% edge, a TV\'s overscan, a phone\'s rounded corners, notch and home bar visibly slice off your health bar, minimap and hotbar. ON: everything pulls inward and stays fully readable on every screen.',
+      whyItWorks:
+        'Displays do not show every pixel: TVs crop up to 5% per side (overscan), phones round the corners and cut notches and gesture bars. Broadcast standards define an Action-Safe area (95% of the frame) and a Title-Safe area (90%). Anchoring each HUD widget to the frame edge plus a safe inset — expressed as a percentage of width and height, so it scales with the display — keeps text and critical info inside the region that is guaranteed to be visible.',
+      tryThis:
+        'Switch between TV OVERSCAN 90%, PHONE NOTCH + BAR and DESKTOP 100% with Safe Area OFF and count the clipped widgets in the HUD audit. Turn it ON, then drag Safe Inset down from 6% to 0% to find the smallest margin that is safe on each display. Enable X-Ray for the Action-Safe (95%) and Title-Safe (90%) guides and the clipped pixels highlighted in red.',
+      examples: ['Xbox / PlayStation TRC safe-zone rules', 'iOS safe area insets', 'Android display cutouts', 'Call of Duty HUD Safe Area slider', 'Halo HUD margins'],
+      promptTip:
+        'Respect the safe area: anchor every HUD widget to the screen edge plus a configurable inset (percentage of width/height), default to Title-Safe 90% on TV, read platform safe-area insets (notch, rounded corners, home indicator) at runtime, and expose a "HUD Margin" slider in settings.',
+    },
+  },
+  {
+    id: 'deadlock-freedom',
+    shortName: 'Deadlock Free',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'contention',
+        label: 'Contention Rate',
+        min: 20,
+        max: 100,
+        step: 10,
+        defaultValue: 70,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: two server workers hum along for a few seconds, then both freeze at 0 ops/sec with a flashing DEADLOCKED alert — each waiting forever for a lock the other holds. ON: throughput hums along smoothly for as long as you watch, no matter how hard you hammer contention.',
+      whyItWorks:
+        'A deadlock needs four conditions at once: mutual exclusion, hold-and-wait, no preemption, and a circular wait. Thread A holds α and wants β while thread B holds β and wants α — a cycle in the wait-for graph. Imposing one global lock order (always α before β) makes a cycle impossible: whichever thread gets α first simply finishes, and the other waits its turn. You lose a little parallelism, never liveness.',
+      tryThis:
+        'With Lock Ordering OFF press TRIGGER CONTENTION until the threads deadlock, then Force Reset. Raise Contention Rate to 100% to hit it faster, or drop it to 20% to see how rare-but-certain it is. Switch Lock Ordering ON and spam contention — it never freezes. Enable X-Ray to watch the wait-for graph turn red the instant a cycle forms.',
+      examples: ['Database row-lock ordering', 'Linux kernel lockdep', 'MMO trade/auction servers', 'Java synchronized + ordered locks'],
+      promptTip:
+        'Prevent deadlocks in the game server: assign every mutex a global rank, always acquire multiple locks in ascending rank order (e.g. sort by entity id), never call out to unknown code while holding a lock, and add a lock-wait watchdog that logs the wait-for cycle in debug builds.',
+    },
+  },
+  {
+    id: 'race-conditions',
+    shortName: 'Race Conditions',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'jitter',
+        label: 'Interleaving Jitter',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 75,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: two players withdraw 100g at the same instant and the guild bank only drops by 100 — the other 100g is created from thin air, and the unique relic can be claimed twice. ON: every single withdrawal and claim is accounted for, with zero integrity errors, even under auto-stress.',
+      whyItWorks:
+        'A withdrawal is a read-modify-write: read the balance, compute balance − 100, write it back. If both threads read before either writes, both write 900 and one update is lost — a classic double-spend. Compare-And-Swap makes the write conditional on the value still being what you read; the loser detects the conflict, re-reads and retries, so updates serialize without a lock. A mutex gives the same guarantee by letting only one thread into the critical section.',
+      tryThis:
+        'With Atomic Sync OFF press CONCURRENT WITHDRAW and compare Expected vs Actual gold, then hit CLAIM RELIC. Turn on AUTO-STRESS and watch duped gold pile up. Switch Atomic Sync ON and repeat — the counters stay clean. Drag Interleaving Jitter to 0% for a perfect collision, and enable X-Ray to see the red overlapping critical sections.',
+      examples: ['Duplication exploits in MMOs and auction houses', 'Diablo II / Path of Exile item dupes', 'Database transactions (CAS / optimistic locking)', 'std::atomic compare_exchange'],
+      promptTip:
+        'Make shared game state race-free: never read-modify-write balances or unique items across threads without synchronization — use atomic compare-and-swap with a retry loop, a mutex, or (best) route all mutations through one authoritative server thread / transaction, and add invariant checks that flag any gold or item count that does not reconcile.',
+    },
+  },
 ];
 
 export const BUILT_UINET_MAP = new Map<string, UiNetConceptModule>(

@@ -177,6 +177,7 @@ export const cameraDampingConcept = definePlatformerConcept<DampState>({
   getReadout({ state, world, params }) {
     const lagX = world.camera.x - world.camera.baseX;
     const lagY = world.camera.y - world.camera.baseY;
-    return `LAG ${Math.round(lagX)}px · ${Math.round(lagY)}px · jolt ${Math.round(state.jolt)}px/s · k=${params.k.toFixed(1)}`;
+    const k = params.k ?? 6.5;
+    return `LAG ${Math.round(lagX)}px · ${Math.round(lagY)}px · jolt ${Math.round(state.jolt)}px/s · k=${k.toFixed(1)}`;
   },
 });

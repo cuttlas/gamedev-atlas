@@ -1532,6 +1532,160 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           ))}
         </svg>
       )}
+
+      {/* Wave 8 · World 01 */}
+      {conceptId === 'readability-telegraphing' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="24" width="24" height="24" fill="#23222b" stroke={accent} strokeWidth="1.8" />
+          <line x1="54" y1="36" x2="188" y2="36" stroke="#ef4444" strokeWidth="1.8" strokeDasharray="6 3" />
+          <rect x="54" y="28" width="134" height="16" fill="#ef4444" opacity="0.16" />
+          <polygon points="154,18 164,34 144,34" fill={accent} />
+        </svg>
+      )}
+
+      {conceptId === 'weight-heft' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="88" y="18" width="44" height="34" fill="#f4f2ee" stroke={accent} strokeWidth="2" />
+          <line x1="34" y1="54" x2="186" y2="54" stroke="#3a3a4a" strokeWidth="2" />
+          <path d="M 88 54 L 68 46 M 132 54 L 152 46 M 78 58 L 58 58 M 142 58 L 162 58" stroke={accent} strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'risk-vs-reward' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="28" y1="54" x2="192" y2="54" stroke="#3a3a4a" strokeWidth="2" />
+          <circle cx="96" cy="46" r="4" fill="#9896a0" />
+          <circle cx="124" cy="46" r="4" fill="#9896a0" />
+          <line x1="60" y1="26" x2="160" y2="26" stroke={accent} strokeWidth="1.8" strokeDasharray="4 2" />
+          <polygon points="110,8 118,18 110,24 102,18" fill="#facc15" />
+          <polygon points="68,36 74,26 80,36" fill="#ef4444" />
+          <polygon points="140,36 146,26 152,36" fill="#ef4444" />
+        </svg>
+      )}
+
+      {conceptId === 'rubber-banding-difficulty' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="24" y1="54" x2="196" y2="54" stroke="#3a3a4a" strokeWidth="2" />
+          <rect x="64" y="34" width="16" height="18" fill="#f4f2ee" />
+          <rect x="142" y="34" width="16" height="18" fill={accent} />
+          <path d="M 82 42 Q 110 24 140 42" fill="none" stroke={accent} strokeWidth="2" strokeDasharray="4 2" />
+        </svg>
+      )}
+
+      {/* Wave 8 · World 02 */}
+      {conceptId === 'waypoints-markers' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="12" width="152" height="48" fill="#131318" stroke="#3a3a4a" strokeWidth="1.4" />
+          <circle cx="110" cy="36" r="5" fill="#f4f2ee" />
+          <polygon points="182,36 172,30 172,42" fill={accent} />
+          <polygon points="38,24 48,18 48,30" fill="#f59e0b" />
+          <line x1="115" y1="36" x2="170" y2="36" stroke={accent} strokeWidth="1.2" strokeDasharray="3 3" />
+        </svg>
+      )}
+
+      {conceptId === 'safe-area-overscan' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="10" width="168" height="52" fill="#131318" stroke="#ef4444" strokeWidth="1.2" strokeDasharray="3 2" />
+          <rect x="40" y="18" width="140" height="36" fill="none" stroke={accent} strokeWidth="1.8" />
+          <rect x="46" y="24" width="26" height="8" fill={accent} opacity="0.85" />
+          <rect x="148" y="24" width="26" height="8" fill={accent} opacity="0.85" />
+        </svg>
+      )}
+
+      {conceptId === 'deadlock-freedom' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="62" cy="36" r="14" fill="#1c1c24" stroke={accent} strokeWidth="2" />
+          <circle cx="158" cy="36" r="14" fill="#1c1c24" stroke={accent} strokeWidth="2" />
+          <path d="M 78 28 Q 110 12 142 28" fill="none" stroke="#ef4444" strokeWidth="2" />
+          <path d="M 142 44 Q 110 60 78 44" fill="none" stroke="#22c55e" strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'race-conditions' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="30" y="18" width="66" height="12" fill={accent} opacity="0.8" />
+          <rect x="74" y="42" width="66" height="12" fill="#f59e0b" opacity="0.8" />
+          <rect x="74" y="14" width="22" height="44" fill="#ef4444" opacity="0.28" stroke="#ef4444" strokeWidth="1.4" strokeDasharray="3 2" />
+        </svg>
+      )}
+
+      {/* Wave 8 · World 03 */}
+      {conceptId === 'cascaded-shadow-maps' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="28,58 76,58 76,20 28,32" fill="#ef4444" opacity="0.35" stroke="#ef4444" strokeWidth="1.4" />
+          <polygon points="78,58 134,58 134,14 78,20" fill="#22c55e" opacity="0.32" stroke="#22c55e" strokeWidth="1.4" />
+          <polygon points="136,58 194,58 194,10 136,14" fill={accent} opacity="0.35" stroke={accent} strokeWidth="1.4" />
+        </svg>
+      )}
+
+      {conceptId === 'screen-space-reflections-ssr' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="58" y="10" width="14" height="24" fill="#ec4899" />
+          <rect x="148" y="10" width="14" height="24" fill={accent} />
+          <line x1="24" y1="38" x2="196" y2="38" stroke="#ffffff" strokeWidth="1.2" opacity="0.6" />
+          <rect x="58" y="42" width="14" height="22" fill="#ec4899" opacity="0.38" />
+          <rect x="148" y="42" width="14" height="22" fill={accent} opacity="0.38" />
+        </svg>
+      )}
+
+      {conceptId === 'lens-flare' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="24" y1="36" x2="196" y2="36" stroke={accent} strokeWidth="2.4" opacity="0.7" />
+          <circle cx="66" cy="36" r="10" fill="#ffffff" />
+          <circle cx="116" cy="36" r="7" fill={accent} opacity="0.45" />
+          <circle cx="148" cy="36" r="11" fill="#ec4899" opacity="0.32" stroke="#ec4899" strokeWidth="1.2" />
+          <circle cx="174" cy="36" r="5" fill="#22c55e" opacity="0.55" />
+        </svg>
+      )}
+
+      {conceptId === 'cloth-simulation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="56" y1="14" x2="164" y2="14" stroke="#f4f2ee" strokeWidth="2.4" />
+          <path d="M 56 14 Q 68 38 60 58 Q 110 50 156 58 Q 170 36 164 14 Z" fill={accent} opacity="0.35" stroke={accent} strokeWidth="1.8" />
+          <line x1="84" y1="14" x2="88" y2="55" stroke={accent} strokeWidth="1" opacity="0.7" />
+          <line x1="112" y1="14" x2="116" y2="54" stroke={accent} strokeWidth="1" opacity="0.7" />
+          <line x1="140" y1="14" x2="138" y2="56" stroke={accent} strokeWidth="1" opacity="0.7" />
+        </svg>
+      )}
+
+      {/* Wave 8 · World 05 */}
+      {conceptId === 'indirect-draws' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="24" width="38" height="24" fill={accent} />
+          <path d="M 66 36 L 90 36 M 84 31 L 90 36 L 84 41" stroke="#ffffff" strokeWidth="2" fill="none" />
+          {[0, 1, 2, 3].map((i) => (
+            <rect key={i} x="96" y={12 + i * 13} width="96" height="9" fill="#1c1c24" stroke={accent} strokeWidth="1.2" />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'async-compute' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="16" width="52" height="14" fill={accent} />
+          <rect x="84" y="16" width="46" height="14" fill="#38bdf8" />
+          <rect x="134" y="16" width="56" height="14" fill="#22c55e" />
+          <rect x="44" y="42" width="66" height="14" fill="#f59e0b" />
+          <rect x="114" y="42" width="52" height="14" fill="#ec4899" />
+          <line x1="110" y1="42" x2="134" y2="30" stroke="#ffffff" strokeWidth="1.4" strokeDasharray="2 2" />
+        </svg>
+      )}
+
+      {conceptId === 'profiling-gpu-timers' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="24" width="32" height="24" fill="#22c55e" />
+          <rect x="64" y="24" width="76" height="24" fill="#ef4444" />
+          <rect x="144" y="24" width="24" height="24" fill={accent} />
+          <rect x="172" y="24" width="20" height="24" fill="#f59e0b" />
+        </svg>
+      )}
+
+      {conceptId === 'thermal-throttling' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="26" y1="24" x2="194" y2="24" stroke="#ef4444" strokeWidth="1.2" strokeDasharray="4 2" />
+          <path d="M 28 54 Q 88 26 126 22 L 192 22" fill="none" stroke="#ef4444" strokeWidth="2.2" />
+          <path d="M 28 20 L 112 20 L 126 48 L 192 48" fill="none" stroke={accent} strokeWidth="2.2" />
+        </svg>
+      )}
     </div>
   );
 };

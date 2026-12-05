@@ -1,5 +1,14 @@
+import { soundEngine } from '../../engine/audio';
 import {
+  HEFT_ANVIL,
+  HEFT_FLOOR_Y,
   LOOT_BASE_ODDS,
+  RACE_START_X,
+  type AnvilState,
+  type HeftState,
+  type RaceState,
+  type SentinelState,
+  type VaultState,
   LOOT_NOMINAL_VARIANCE,
   RAG_BONES,
   RAG_BRACE,
@@ -354,3 +363,204 @@ export function flowExpected(skill: number, challenge: number): number {
 }
 /** Skill-estimate learning rate per scored event (coin / clean dodge = success, orb hit = failure). */
 export const FLOW_ELO_K = 0.12;
+
+
+// ───────────────────────── Wave 8 ─────────────────────────
+
+/**
+ * Tiny WebAudio helpers that reuse the shared SoundEngine context (so the page never opens a second one).
+ * Every helper no-ops when the engine is muted or the browser has no audio.
+ */
+function audioCtx(): AudioContext | null {
+  return (soundEngine as unknown as { ensureContext(): AudioContext | null }).ensureContext();
+}
+
+/** Telegraph charge: a tone whose pitch rises exponentially across the whole window, then a crisp tick as the flash frame lands. */
+export function playChargeTone(windowSec: number) {
+  const ctx = audioCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(180, now);
+  osc.frequency.exponentialRampToValueAtTime(1100, now + windowSec);
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.exponentialRampToValueAtTime(0.07, now + windowSec * 0.85);
+  gain.gain.linearRampToValueAtTime(0.0001, now + windowSec + 0.02);
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(900, now);
+  lp.frequency.exponentialRampToValueAtTime(3600, now + windowSec);
+  osc.connect(lp);
+  lp.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + windowSec + 0.04);
+  // Crisp lock tick right before firing
+  const tick = ctx.createOscillator();
+  const tg = ctx.createGain();
+  tick.type = 'square';
+  tick.frequency.setValueAtTime(2400, now + Math.max(0, windowSec - 0.06));
+  tg.gain.setValueAtTime(0.0001, now);
+  tg.gain.setValueAtTime(0.09, now + Math.max(0, windowSec - 0.06));
+  tg.gain.exponentialRampToValueAtTime(0.0001, now + windowSec - 0.02);
+  tick.connect(tg);
+  tg.connect(ctx.destination);
+  tick.start(now);
+  tick.stop(now + windowSec);
+}
+
+/** Low-frequency body thump: a sine dropping from `hz` toward ~28 Hz plus a short noise-free sub tail. */
+export function playThump(hz: number, volume: number, lengthSec = 0.32) {
+  const ctx = audioCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(hz, now);
+  osc.frequency.exponentialRampToValueAtTime(28, now + lengthSec * 0.8);
+  gain.gain.setValueAtTime(Math.min(0.9, volume), now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + lengthSec);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + lengthSec + 0.02);
+}
+
+/** Fanfare arpeggio (semitone-free major pentatonic) — risky pickups. */
+export function playFanfare(steps: number) {
+  const ctx = audioCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5, 1568.0];
+  for (let i = 0; i < Math.min(notes.length, steps); i++) {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(notes[i], now + i * 0.07);
+    gain.gain.setValueAtTime(0.0001, now + i * 0.07);
+    gain.gain.exponentialRampToValueAtTime(0.07, now + i * 0.07 + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.07 + 0.2);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now + i * 0.07);
+    osc.stop(now + i * 0.07 + 0.22);
+  }
+}
+
+export function createSentinel(): SentinelState {
+  return {
+    phase: 'IDLE',
+    kind: 'LASER_LOW',
+    t: 0,
+    dur: 1.7,
+    window: 0,
+    tele: 0,
+    index: 0,
+    dodged: 0,
+    hits: 0,
+    hitThis: false,
+    invuln: 0,
+    hitFlash: 0,
+    fire: 0,
+    waves: [],
+  };
+}
+
+export function createAnvil(): AnvilState {
+  const y = HEFT_FLOOR_Y - HEFT_ANVIL.h;
+  return { x: HEFT_ANVIL.x, y, w: HEFT_ANVIL.w, h: HEFT_ANVIL.h, vx: 0, vy: 0, rot: 0, spin: 0, hitFlash: 0, wobble: 0, homeX: HEFT_ANVIL.x, homeY: y, rest: 0, hits: 0 };
+}
+
+export function createHeft(): HeftState {
+  return {
+    anvil: createAnvil(),
+    craters: [],
+    mass: 1,
+    lastImpulse: 0,
+    lastStrike: 0,
+    px: 0,
+    py: 0,
+    inertia: 0,
+    crouch: 0,
+    thud: 0,
+    landings: 0,
+    strikes: 0,
+    prevVy: 0,
+  };
+}
+
+/** Free-flight + bounce of the anvil target (gravity 1780 px/s², floor and side walls). Returns the impact speed of a floor bounce (0 if none). */
+export function stepAnvil(a: AnvilState, dt: number, floorY: number, worldW: number): number {
+  a.hitFlash = Math.max(0, a.hitFlash - dt);
+  a.wobble *= Math.exp(-7 * dt);
+  const grounded = a.y + a.h >= floorY - 0.5 && Math.abs(a.vy) < 1;
+  let impact = 0;
+  if (!grounded) {
+    a.vy += 1780 * dt;
+    a.y += a.vy * dt;
+    a.x += a.vx * dt;
+    if (a.y + a.h >= floorY) {
+      a.y = floorY - a.h;
+      if (a.vy > 220) {
+        impact = a.vy;
+        a.vy = -a.vy * 0.26;
+        a.vx *= 0.72;
+      } else {
+        a.vy = 0;
+      }
+    }
+  } else {
+    a.x += a.vx * dt;
+    a.vx *= Math.exp(-4.2 * dt);
+    if (Math.abs(a.vx) < 6) a.vx = 0;
+  }
+  if (a.x < 26) {
+    a.x = 26;
+    a.vx = Math.abs(a.vx) * 0.45;
+  } else if (a.x + a.w > worldW - 26) {
+    a.x = worldW - 26 - a.w;
+    a.vx = -Math.abs(a.vx) * 0.45;
+  }
+  a.spin += (a.vx * 0.012 - a.spin) * (1 - Math.exp(-6 * dt));
+  a.rot += a.spin * dt * 6;
+  if (grounded || a.y + a.h >= floorY - 0.5) a.rot *= Math.exp(-3 * dt);
+  return impact;
+}
+
+export function createVault(): VaultState {
+  return { score: 0, safePts: 0, riskPts: 0, safe: 0, risky: 0, falls: 0, popups: [], flash: 0, prevSpikes: 0 };
+}
+
+export function createRace(): RaceState {
+  return {
+    rival: { x: RACE_START_X, mult: 1, hop: 0, phase: 0, stride: 0 },
+    gap: 0,
+    laps: 0,
+    wins: 0,
+    losses: 0,
+    trips: 0,
+    trip: 0,
+    grace: 0,
+    lastResult: '',
+    lastMargin: 0,
+    resultTimer: 0,
+    fade: 0,
+    loop: 0,
+    started: false,
+    shortBy: 0,
+    maxGap: 0,
+  };
+}
+
+/** Rival hop height (px above the track) for a rival at x — a half-cosine arch centred on every hurdle. */
+export function rivalHop(x: number, hurdleXs: number[]): number {
+  let h = 0;
+  for (const hx of hurdleXs) {
+    const d = x - (hx + 8);
+    if (Math.abs(d) < 58) h = Math.max(h, 64 * Math.cos((d / 58) * (Math.PI / 2)));
+  }
+  return h;
+}

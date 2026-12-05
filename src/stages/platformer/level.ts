@@ -1,3 +1,4 @@
+import { HEFT_FLOOR_Y, RACE_FLOOR_Y, RACE_PADS, RACE_START_X, RACE_WORLD_W, SENT_FLOOR_Y, SENT_WORLD_W, VAULT_FLOOR_Y } from './api';
 import type { AttackAnim, Coin, CoreLoopDef, CounterPulseDef, Crate, Dummy, Platform, Rect, SecretDef, SlopeSolver, Vec2 } from './api';
 
 export interface ZoneLabel {
@@ -89,6 +90,16 @@ export interface SceneDef {
   lootCrates?: { respawn: number };
   /** Dodge-and-collect gauntlet driven by the Flow Director (Flow). */
   flowArena?: boolean;
+  /** Sentinel boss arena: a gantry turret fires lasers and ground shockwaves on a timer (Telegraphing). */
+  sentinelArena?: boolean;
+  /** Smash arena with an armoured anvil target; OFF is weightless, ON is heavy (Weight & Heft). */
+  heftArena?: boolean;
+  /** Dual-route vault: steady safe coins below, high-risk relics above the spikes (Risk vs Reward). */
+  riskVault?: boolean;
+  /** Looping sprint-and-hurdle race against an AI rival (Rubber-Banding). */
+  raceTrack?: boolean;
+  /** Baseline gravity multiplier for the scene's OFF state (1 = normal; concepts' gravityMult pipelines run on top of it). */
+  gravityBase?: number;
 }
 
 export const WORLD_HEIGHT = 540;
@@ -1466,6 +1477,152 @@ export const SCENES_WAVE7: Record<string, SceneDef> = {
 };
 
 Object.assign(SCENES, SCENES_WAVE7);
+
+// ───────────────────────── Wave 8 scene geometry ─────────────────────────
+
+/** Risk vs Reward vault: wide safe floor below, a spiked slab in the middle, and a high-wire route of small platforms above it. */
+export const VAULT_SLAB: Rect = { x: 380, y: 332, w: 760, h: 24 };
+export const VAULT_SPIKES: Rect = { x: 380, y: 314, w: 760, h: 18 };
+export const VAULT_UPPER: Rect[] = [
+  { x: 340, y: 240, w: 70, h: 14 },
+  { x: 470, y: 240, w: 56, h: 14 },
+  { x: 600, y: 222, w: 48, h: 14 },
+  { x: 740, y: 240, w: 48, h: 14 },
+  { x: 890, y: 222, w: 48, h: 14 },
+  { x: 1030, y: 240, w: 56, h: 14 },
+];
+export const VAULT_STAIRS: Rect[] = [
+  { x: 60, y: 376, w: 80, h: 14 },
+  { x: 150, y: 322, w: 80, h: 14 },
+  { x: 240, y: 268, w: 80, h: 14 },
+];
+
+const makeRelic = (id: number, x: number, y: number): Coin => ({ ...makeCoin(id, x, y), r: 13, relic: true });
+
+export const SCENES_WAVE8: Record<string, SceneDef> = {
+  'readability-telegraphing': {
+    id: 'readability-telegraphing',
+    worldWidth: SENT_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 170,
+    spawnY: 360,
+    sentinelArena: true,
+    platforms: [
+      { x: 0, y: SENT_FLOOR_Y, w: SENT_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: SENT_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · TELEGRAPHING',
+        title: 'THE SENTINEL ARENA',
+        hint: 'Low beam: jump · High beam: stay grounded · Shockwave: hop it — can you read the attack in time?',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'weight-heft': {
+    id: 'weight-heft',
+    worldWidth: 1000,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 200,
+    spawnY: 196,
+    heftArena: true,
+    gravityBase: 0.55,
+    sterileUnless: 'weight-heft',
+    moveBaseline: { groundAccel: Infinity, groundDecel: Infinity, airAccel: Infinity, airDecel: Infinity },
+    platforms: [
+      { x: 0, y: HEFT_FLOOR_Y, w: 1000, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1000, y: 0, w: 40, h: 540, kind: 'solid' },
+      { x: 140, y: 252, w: 210, h: 16, kind: 'solid' },
+      { x: 20, y: 372, w: 70, h: 14, kind: 'ledge' },
+      { x: 70, y: 314, w: 70, h: 14, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · WEIGHT & HEFT',
+        title: 'THE SMASH ARENA',
+        hint: 'Step off the platform, then run in and strike (J / Z / Click) the armoured anvil',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'risk-vs-reward': {
+    id: 'risk-vs-reward',
+    worldWidth: 1500,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 120,
+    spawnY: 380,
+    riskVault: true,
+    lethalDanger: true,
+    platforms: [
+      { x: 0, y: VAULT_FLOOR_Y, w: 1500, h: 110, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1500, y: 0, w: 40, h: 540, kind: 'solid' },
+      { ...VAULT_SLAB, kind: 'solid' },
+      ...VAULT_STAIRS.map((r): Platform => ({ ...r, kind: 'ledge' })),
+      ...VAULT_UPPER.map((r): Platform => ({ ...r, kind: 'solid' })),
+    ],
+    dangerZones: [{ ...VAULT_SPIKES, role: 'spikes' }],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · RISK VS REWARD',
+        title: 'THE TWO-ROUTE VAULT',
+        hint: 'Walk the safe floor for steady coins — or climb the high wire over the spikes for relics',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+    createCoins: () => [
+      ...Array.from({ length: 13 }, (_, i) => makeCoin(1 + i, 230 + i * 80, 402)),
+      makeRelic(101, 498, 206),
+      makeRelic(102, 624, 188),
+      makeRelic(103, 694, 150),
+      makeRelic(104, 764, 206),
+      makeRelic(105, 914, 188),
+      makeRelic(106, 1058, 206),
+    ],
+  },
+
+  'rubber-banding-difficulty': {
+    id: 'rubber-banding-difficulty',
+    worldWidth: RACE_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: RACE_START_X - 14,
+    spawnY: 360,
+    raceTrack: true,
+    speedPads: RACE_PADS,
+    platforms: [
+      { x: 0, y: RACE_FLOOR_Y, w: RACE_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: RACE_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · RUBBER-BANDING',
+        title: 'THE HURDLE SPRINT',
+        hint: 'Hold D to run, jump the hurdles, hit the boost pads — beat your rival to the finish line',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+};
+
+Object.assign(SCENES, SCENES_WAVE8);
 
 export function getScene(sceneId: string): SceneDef {
   return SCENES[sceneId] ?? SCENES.sandbox;

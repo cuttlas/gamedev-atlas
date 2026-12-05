@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { CSM } from 'three/examples/jsm/csm/CSM.js';
 
 export interface Diorama3DStageProps {
   conceptId: string;
@@ -187,6 +188,30 @@ const SCENE_META: Record<string, { code: string; title: string; hint: string; ac
     hint: 'Toggle OFF to expose the bare flat triangles — ON chisels bricks & rivets with light only (X-Ray: raw #8080FF normal map + wireframe)',
     accent: '#EC4899',
   },
+  'cascaded-shadow-maps': {
+    code: 'SCENE · CASCADED SHADOW MAPS',
+    title: '55 m COLONNADE BRIDGE',
+    hint: 'Drag to look around & sweep Sun Angle — OFF is one 512² map over the whole bridge (chunky texels up front), ON is 3 × 1024² cascades (X-Ray: red / green / blue zones + split lines)',
+    accent: '#8B5CF6',
+  },
+  'screen-space-reflections-ssr': {
+    code: 'SCENE · SCREEN-SPACE REFLECTIONS',
+    title: 'RAIN-SLICKED NEON CORRIDOR',
+    hint: 'Toggle OFF for dry matte asphalt — ON ray-marches the depth buffer for wet neon reflections (X-Ray: hit heatmap, cyan early · amber deep · dark miss)',
+    accent: '#38BDF8',
+  },
+  'lens-flare': {
+    code: 'SCENE · LENS FLARE',
+    title: 'SUN BEHIND THE SPIRE',
+    hint: 'Watch the sun peek out and vanish behind the spire — ON adds anamorphic streak, hex ghosts & starburst that die with the occlusion (X-Ray: optical axis)',
+    accent: '#6366F1',
+  },
+  'cloth-simulation': {
+    code: 'SCENE · CLOTH SIMULATION',
+    title: 'WIND-SWEPT STUDIO BANNER',
+    hint: 'Drag to orbit — ON runs Verlet mass-spring cloth with gusting wind and a sphere pushing in; OFF is a rigid flat sheet (X-Ray: mesh, pins, wind arrows)',
+    accent: '#A855F7',
+  },
 };
 
 const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
@@ -214,6 +239,10 @@ const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
   'motion-blur': { radius: 12.5, targetY: 3.2 },
   anisotropy: { radius: 10.5, targetY: 1.2 },
   'normal-mapping': { radius: 11.5, targetY: 2.4 },
+  'cascaded-shadow-maps': { radius: 10, targetY: 2 },
+  'screen-space-reflections-ssr': { radius: 10, targetY: 2 },
+  'lens-flare': { radius: 12, targetY: 9 },
+  'cloth-simulation': { radius: 10.5, targetY: 2.9 },
 };
 
 const FSQ_VERT = `
@@ -6520,6 +6549,1378 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         }
         rawLabel.mesh.visible = xOn;
         return `Triangle Count ${TRI_COUNT} · Normal Scale ${ns.toFixed(2)} · Perturbed Normals ${on ? 'ON' : 'OFF'}`;
+      };
+    } else if (conceptId === 'cascaded-shadow-maps') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x0b0c12);
+      floorGrid.visible = false;
+      hemi.color.set(0xb8c4ff);
+      hemi.groundColor.set(0x1a1a22);
+      hemi.intensity = 0.5;
+      autoOrbit = false;
+      camera.near = 1;
+      camera.far = 120;
+      camera.updateProjectionMatrix();
+
+      const CAM_Z = 6.5;
+      const SHADOW_FAR = 60;
+      const SINGLE_RES = 512;
+      const CASCADE_RES = 1024;
+      const SUN_AZ = 1.15;
+      const bridgeCenter = new THREE.Vector3(0, 3, -25);
+      const sunTo = new THREE.Vector3(); // unit vector pointing from the scene toward the sun
+      let splitBias = 0.65;
+
+      // OFF: one 512² directional shadow map stretched over the whole 55 m bridge (re-uses the base key light)
+      keyLight.castShadow = true;
+      keyLight.intensity = 3.0;
+      keyLight.shadow.mapSize.set(SINGLE_RES, SINGLE_RES);
+      keyLight.shadow.bias = -0.0004;
+      scene.add(keyLight.target);
+      keyLight.target.position.copy(bridgeCenter);
+
+      // ON: three real cascades (three/addons CSM) — one 1024² directional light per view-depth slice
+      const csm = new CSM({
+        camera,
+        parent: scene,
+        cascades: 3,
+        maxFar: SHADOW_FAR,
+        mode: 'custom',
+        customSplitsCallback: (n: number, near: number, far: number, target: number[]) => {
+          // Practical split scheme: lerp(uniform, logarithmic, splitBias)
+          for (let i = 1; i < n; i++) {
+            const lg = near * Math.pow(far / near, i / n);
+            const un = near + ((far - near) * i) / n;
+            target.push((splitBias * lg + (1 - splitBias) * un) / far);
+          }
+          target.push(1);
+        },
+        shadowMapSize: CASCADE_RES,
+        shadowBias: -0.0002,
+        lightDirection: new THREE.Vector3(-1, -1, -1).normalize(),
+        lightIntensity: 3.0,
+        lightNear: 1,
+        lightFar: 260,
+        lightMargin: 90,
+      });
+      csm.lights.forEach((l) => l.color.set(0xfff1dc));
+
+      // Shared X-Ray tint uniforms (cascade zone colouring in the fragment shader)
+      const xu = {
+        uXray: { value: 0 },
+        uMode: { value: 1 },
+        uBrk: { value: new THREE.Vector2(0.16, 0.4) },
+        uDepthScale: { value: 1 / (SHADOW_FAR - 1) },
+      };
+      const patchTint = (m: THREE.MeshStandardMaterial) => {
+        const prev = m.onBeforeCompile;
+        m.onBeforeCompile = (shader, r) => {
+          prev.call(m, shader, r);
+          shader.uniforms.uXray = xu.uXray;
+          shader.uniforms.uMode = xu.uMode;
+          shader.uniforms.uBrk = xu.uBrk;
+          shader.uniforms.uDepthScale = xu.uDepthScale;
+          shader.fragmentShader =
+            'uniform float uXray, uMode, uDepthScale;\nuniform vec2 uBrk;\n' +
+            shader.fragmentShader.replace(
+              '#include <dithering_fragment>',
+              `#include <dithering_fragment>
+              if (uXray > 0.5) {
+                float ld = vViewPosition.z * uDepthScale;
+                vec3 tc = vec3(1.0, 0.72, 0.15);
+                if (uMode > 0.5) tc = ld < uBrk.x ? vec3(1.0, 0.16, 0.2) : (ld < uBrk.y ? vec3(0.15, 1.0, 0.3) : vec3(0.22, 0.42, 1.0));
+                gl_FragColor.rgb = mix(gl_FragColor.rgb, tc, 0.5);
+              }`
+            );
+        };
+      };
+
+      type Pair = { on: THREE.MeshStandardMaterial; off: THREE.MeshStandardMaterial };
+      const pairs: Pair[] = [];
+      const entries: Array<{ mesh: THREE.Mesh; pair: Pair }> = [];
+      const geos: THREE.BufferGeometry[] = [];
+      const makePair = (color: number, rough: number, metal = 0.05): Pair => {
+        const off = new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal });
+        const on = new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal });
+        csm.setupMaterial(on);
+        patchTint(on);
+        patchTint(off);
+        const pair = { on, off };
+        pairs.push(pair);
+        return pair;
+      };
+      const addMesh = (geo: THREE.BufferGeometry, pair: Pair, x: number, y: number, z: number) => {
+        const mesh = new THREE.Mesh(geo, pair.off);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        scene.add(mesh);
+        entries.push({ mesh, pair });
+        return mesh;
+      };
+      const box = (w: number, h: number, d: number) => {
+        const g = new THREE.BoxGeometry(w, h, d);
+        geos.push(g);
+        return g;
+      };
+
+      const deckPair = makePair(0x9b958a, 0.85);
+      const stonePair = makePair(0xd2cabb, 0.7);
+      const cratePair = makePair(0x9a6a3a, 0.8);
+      const polePair = makePair(0xece6d6, 0.5);
+
+      // 55 m deck (z = +2.5 … −52.5) with parapets
+      addMesh(box(9, 0.6, 55), deckPair, 0, -0.3, -25);
+      for (const sx of [-1, 1]) addMesh(box(0.4, 0.7, 55), stonePair, sx * 4.3, 0.35, -25);
+
+      // Colonnade: 11 pillar pairs + capitals + semicircular arches
+      const pillarGeo = new THREE.CylinderGeometry(0.5, 0.55, 5.5, 14);
+      const capGeo = box(1.4, 0.35, 1.4);
+      const archGeo = new THREE.TorusGeometry(3.9, 0.22, 10, 32, Math.PI);
+      geos.push(pillarGeo, archGeo);
+      for (let k = 0; k < 11; k++) {
+        const z = -5 * k;
+        for (const sx of [-1, 1]) {
+          addMesh(pillarGeo, stonePair, sx * 4.0, 2.75, z);
+          addMesh(capGeo, stonePair, sx * 4.0, 5.65, z);
+        }
+        addMesh(archGeo, stonePair, 0, 5.8, z);
+      }
+
+      // Hairline bollards: razor-thin shadows that expose texel size
+      const poleGeo = new THREE.CylinderGeometry(0.07, 0.07, 1.2, 8);
+      geos.push(poleGeo);
+      for (let k = 0; k < 36; k++) {
+        const z = 1.8 - k * 1.5;
+        for (const sx of [-1, 1]) addMesh(poleGeo, polePair, sx * 3.1, 0.6, z);
+      }
+
+      // Crates receding down the deck
+      for (let k = 0; k < 22; k++) {
+        const s = 0.7 + hash21(k, 3) * 0.7;
+        const h = s * (0.8 + hash21(k, 5) * 0.6);
+        const crate = addMesh(box(s, h, s), cratePair, (hash21(k, 7) - 0.5) * 5.2, h / 2, -2 - k * 2.35);
+        crate.rotation.y = hash21(k, 11) * Math.PI;
+      }
+      scene.updateMatrixWorld(true);
+
+      // X-Ray: cascade boundary strips lying across the deck + legend labels
+      const lineGroup = new THREE.Group();
+      lineGroup.visible = false;
+      scene.add(lineGroup);
+      const lineGeo = new THREE.PlaneGeometry(9.6, 0.3);
+      lineGeo.rotateX(-Math.PI / 2);
+      const lineCols = [0xff2a3a, 0x22ff55, 0x3a6bff];
+      const lineGroups = lineCols.map((c) => {
+        const g = new THREE.Group();
+        const m = new THREE.Mesh(
+          lineGeo,
+          new THREE.MeshBasicMaterial({ color: c, toneMapped: false, transparent: true, opacity: 0.95, depthWrite: false })
+        );
+        m.position.y = 0.05;
+        g.add(m);
+        lineGroup.add(g);
+        return g;
+      });
+
+      overlayScene = new THREE.Scene();
+      const legends = [
+        { label: createLabelSprite(1.28, 0.13), col: '#ff5a66' },
+        { label: createLabelSprite(1.28, 0.13), col: '#4dff7a' },
+        { label: createLabelSprite(1.28, 0.13), col: '#6f93ff' },
+      ];
+      legends.forEach((l) => overlayScene!.add(l.label.mesh));
+      layoutOverlay = (aspect) => {
+        legends.forEach((l, i) => l.label.mesh.position.set(-aspect + 0.7, 0.86 - i * 0.15, 0));
+      };
+
+      // Light-space fit of the single map around the whole bridge (CPU, 8 corners)
+      const bMin = new THREE.Vector3(-4.7, -0.6, -52.7);
+      const bMax = new THREE.Vector3(4.7, 9.9, 2.7);
+      const tmpM = new THREE.Matrix4();
+      const tmpInv = new THREE.Matrix4();
+      const tmpV = new THREE.Vector3();
+      const UP = new THREE.Vector3(0, 1, 0);
+      let lastOn: boolean | null = null;
+
+      disposeExtra = () => {
+        csm.remove();
+        csm.dispose();
+        csm.lights.forEach((l) => l.shadow.dispose());
+        pairs.forEach((p) => {
+          p.on.dispose();
+          p.off.dispose();
+        });
+        geos.forEach((g) => g.dispose());
+        lineGeo.dispose();
+        lineGroups.forEach((g) => (g.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.Material>).material.dispose());
+      };
+
+      placeCamera = () => {
+        const yaw = THREE.MathUtils.clamp((orbit.theta - 0.65) * 0.6, -0.55, 0.55);
+        const camX = Math.sin(yaw) * 3.5;
+        camera.position.set(camX, 2.4, CAM_Z);
+        camera.lookAt(camX + Math.sin(yaw) * 30, 1.2 + (1.08 - orbit.phi) * 10, CAM_Z - Math.cos(yaw) * 30);
+      };
+
+      updateScene = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const deg = p.sunAngle ?? 38;
+        splitBias = p.splitBias ?? 0.65;
+        const e = (deg * Math.PI) / 180;
+        sunTo.set(Math.cos(e) * Math.sin(SUN_AZ), Math.sin(e), Math.cos(e) * Math.cos(SUN_AZ));
+
+        if (on !== lastOn) {
+          lastOn = on;
+          for (const { mesh, pair } of entries) mesh.material = on ? pair.on : pair.off;
+          keyLight.visible = !on;
+          csm.lights.forEach((l) => (l.visible = on));
+        }
+
+        camera.updateMatrixWorld();
+        let nearTexelCm: number;
+        let m0 = 0;
+        let m1 = 0;
+        if (on) {
+          csm.lightDirection.copy(sunTo).negate();
+          csm.updateFrustums();
+          csm.update();
+          csm.lights.forEach((l) => {
+            const sc = l.shadow.camera;
+            l.shadow.normalBias = ((sc.right - sc.left) / CASCADE_RES) * 1.1;
+          });
+          const c0 = csm.lights[0].shadow.camera;
+          nearTexelCm = ((c0.right - c0.left) / CASCADE_RES) * 100;
+          const ds = SHADOW_FAR - camera.near;
+          m0 = csm.breaks[0] * ds;
+          m1 = csm.breaks[1] * ds;
+          xu.uBrk.value.set(csm.breaks[0], csm.breaks[1]);
+          xu.uDepthScale.value = 1 / ds;
+        } else {
+          keyLight.position.copy(bridgeCenter).addScaledVector(sunTo, 130);
+          keyLight.target.updateMatrixWorld();
+          tmpM.lookAt(keyLight.position, bridgeCenter, UP);
+          tmpM.setPosition(keyLight.position);
+          tmpInv.copy(tmpM).invert();
+          let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+          for (let i = 0; i < 8; i++) {
+            tmpV.set(i & 1 ? bMax.x : bMin.x, i & 2 ? bMax.y : bMin.y, i & 4 ? bMax.z : bMin.z).applyMatrix4(tmpInv);
+            x0 = Math.min(x0, tmpV.x); x1 = Math.max(x1, tmpV.x);
+            y0 = Math.min(y0, tmpV.y); y1 = Math.max(y1, tmpV.y);
+            z0 = Math.min(z0, tmpV.z); z1 = Math.max(z1, tmpV.z);
+          }
+          const sc = keyLight.shadow.camera;
+          sc.left = x0; sc.right = x1; sc.bottom = y0; sc.top = y1;
+          sc.near = Math.max(0.5, -z1 - 1); sc.far = -z0 + 1;
+          sc.updateProjectionMatrix();
+          nearTexelCm = ((x1 - x0) / SINGLE_RES) * 100;
+          keyLight.shadow.normalBias = (x1 - x0) / SINGLE_RES;
+        }
+
+        // X-Ray: zone tint + boundary strips (strips are perpendicular to the view axis, laid on the deck)
+        xu.uXray.value = xOn ? 1 : 0;
+        xu.uMode.value = on ? 1 : 0;
+        lineGroup.visible = xOn && on;
+        if (xOn && on) {
+          const fwd = tmpV.set(0, 0, -1).applyQuaternion(camera.quaternion);
+          const hl = Math.max(1e-3, Math.hypot(fwd.x, fwd.z));
+          const hx = fwd.x / hl;
+          const hz = fwd.z / hl;
+          const dists = [m0, m1, SHADOW_FAR];
+          lineGroups.forEach((g, i) => {
+            const u = (dists[i] + fwd.y * camera.position.y) / hl;
+            g.position.set(camera.position.x + hx * u, 0, camera.position.z + hz * u);
+            g.rotation.y = Math.atan2(-hx, -hz);
+          });
+        }
+        legends.forEach((l, i) => {
+          l.label.mesh.visible = xOn;
+          if (!xOn) return;
+          if (on) {
+            const lo = i === 0 ? 0 : i === 1 ? m0 : m1;
+            const hi = i === 0 ? m0 : i === 1 ? m1 : SHADOW_FAR;
+            l.label.setText([`CASCADE ${i}`, `${lo.toFixed(1)}–${hi.toFixed(1)} m · ${CASCADE_RES}² PCF`], l.col);
+          } else {
+            l.label.setText(i === 0 ? ['SINGLE MAP', `0–${SHADOW_FAR} m · ${SINGLE_RES}² PCF`] : ['CASCADES OFF', i === 1 ? 'amber = one map' : 'covers whole bridge'], i === 0 ? '#ffb829' : '#8a8aa0');
+          }
+        });
+
+        return on
+          ? `Active Cascades 3 · Near Texel Size ${nearTexelCm.toFixed(1)} cm · Shadow Map Res 3 × ${CASCADE_RES}² · splits ${m0.toFixed(1)} / ${m1.toFixed(1)} m`
+          : `Active Cascades 1 · Near Texel Size ${nearTexelCm.toFixed(1)} cm · Shadow Map Res 1 × ${SINGLE_RES}² (spans the whole 55 m bridge)`;
+      };
+    } else if (conceptId === 'screen-space-reflections-ssr') {
+      scene.environment = null;
+      scene.background = new THREE.Color(0x03040a);
+      floorGrid.visible = false;
+      hemi.intensity = 0.28;
+      keyLight.visible = false;
+      keyLight.castShadow = false;
+      autoOrbit = false;
+      camera.near = 0.5;
+      camera.far = 100;
+      camera.updateProjectionMatrix();
+
+      // ---- Rain-slicked neon corridor (floor at y = 0) ----
+      const floorMat = new THREE.MeshStandardMaterial({ color: 0x0b0c11, roughness: 0.92, metalness: 0 });
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 100), floorMat);
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.set(0, 0, -40);
+      scene.add(floor);
+
+      const darkMat = new THREE.MeshStandardMaterial({ color: 0x0d0f17, roughness: 0.75, metalness: 0.1 });
+      const pillarMat = new THREE.MeshStandardMaterial({ color: 0x1b1e2a, roughness: 0.45, metalness: 0.4 });
+      const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+      const addBox = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material) => {
+        const m = new THREE.Mesh(boxGeo, mat);
+        m.scale.set(w, h, d);
+        m.position.set(x, y, z);
+        scene.add(m);
+        return m;
+      };
+      for (const sx of [-1, 1]) addBox(0.6, 12, 100, sx * 7.6, 6, -40, darkMat);
+
+      // Emissive neon (HDR > 1 so the half-float scene buffer carries real radiance)
+      const neonCols: Array<[number, number, number]> = [
+        [0.3, 3.6, 4.6], // cyan
+        [4.8, 0.35, 3.4], // magenta
+        [5.0, 2.7, 0.35], // amber
+      ];
+      const neon: Array<{ mat: THREE.MeshBasicMaterial; base: [number, number, number]; phase: number }> = [];
+      const neonMat = (ci: number) => {
+        const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(...neonCols[ci]), toneMapped: false });
+        neon.push({ mat, base: neonCols[ci], phase: Math.random() * 6 });
+        return mat;
+      };
+      const neonMats = [neonMat(0), neonMat(1), neonMat(2)];
+
+      // Vertical signs alternating sides, each backed by a dark plate
+      for (let k = 0; k < 14; k++) {
+        const side = k % 2 ? 1 : -1;
+        const h = 3.4 + (k % 3) * 1.0;
+        const z = -4 - k * 5.5;
+        const x = side * 5.9;
+        addBox(1.5, h + 0.5, 0.12, x, h / 2 + 0.55, z - 0.12, darkMat);
+        addBox(0.62, h, 0.22, x, h / 2 + 0.6, z, neonMats[k % 3]);
+        addBox(0.14, h * 0.6, 0.2, x + side * -0.5, h * 0.5 + 0.6, z, neonMats[(k + 1) % 3]);
+      }
+      // Wall light strips (long streaks in the floor)
+      addBox(0.12, 0.14, 100, -7.2, 0.3, -40, neonMats[0]);
+      addBox(0.12, 0.14, 100, 7.2, 0.3, -40, neonMats[1]);
+      addBox(0.12, 0.1, 100, -7.2, 4.4, -40, neonMats[2]);
+      addBox(0.12, 0.1, 100, 7.2, 4.4, -40, neonMats[2]);
+      // Overhead gantries with neon underlines
+      for (let k = 0; k < 3; k++) {
+        const z = -14 - k * 16;
+        for (const sx of [-1, 1]) addBox(0.4, 7, 0.4, sx * 6.6, 3.5, z, pillarMat);
+        addBox(13.6, 0.4, 0.4, 0, 7.0, z, pillarMat);
+        addBox(12.4, 0.2, 0.2, 0, 6.65, z + 0.05, neonMats[(k + 1) % 3]);
+      }
+      // Geometric pillars along the aisle
+      const hexGeo = new THREE.CylinderGeometry(0.5, 0.56, 6.5, 6);
+      for (let k = 0; k < 6; k++) {
+        for (const sx of [-1, 1]) {
+          if ((k + (sx > 0 ? 1 : 0)) % 2) continue;
+          const m = new THREE.Mesh(hexGeo, pillarMat);
+          m.position.set(sx * 3.4, 3.25, -9 - k * 11);
+          scene.add(m);
+        }
+      }
+      // Dashed lane markings
+      const laneMat = new THREE.MeshBasicMaterial({ color: 0x20242e, toneMapped: false });
+      for (let k = 0; k < 24; k++) addBox(0.16, 0.01, 1.6, 0, 0.006, 4 - k * 3.6, laneMat);
+
+      const ptCols = [0x22d3ee, 0xec4899, 0xfbbf24, 0x22d3ee];
+      ptCols.forEach((c, i) => {
+        const pl = new THREE.PointLight(c, 40, 0, 2);
+        pl.position.set(i % 2 ? 4 : -4, 3.4, -8 - i * 12);
+        scene.add(pl);
+      });
+
+      // ---- Render targets + SSR post-process ----
+      const fsq = createFullscreenPass(renderer);
+      const buildRT = (w: number, h: number) =>
+        makePostRT(w, h, { samples: 4, depth: true, depthTexture: new THREE.DepthTexture(Math.max(1, w), Math.max(1, h)) });
+      let sceneRT = buildRT(2, 2);
+      const viewRot = new THREE.Matrix3();
+
+      const ssrMat = makePostMaterial(
+        {
+          tColor: { value: sceneRT.texture },
+          tDepth: { value: sceneRT.depthTexture },
+          uProj: { value: camera.projectionMatrix },
+          uProjInv: { value: camera.projectionMatrixInverse },
+          uCamWorld: { value: camera.matrixWorld },
+          uViewRot: { value: viewRot },
+          uSteps: { value: 28 },
+          uGloss: { value: 0.85 },
+          uOn: { value: 1 },
+          uXray: { value: 0 },
+          uTime: { value: 0 },
+        },
+        `
+          uniform sampler2D tColor, tDepth;
+          uniform mat4 uProj, uProjInv, uCamWorld;
+          uniform mat3 uViewRot;
+          uniform float uSteps, uGloss, uOn, uXray, uTime;
+          varying vec2 vUv;
+
+          float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+          float vnoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+                       mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+          }
+          // View-space position reconstructed from the depth texture
+          vec3 viewPos(vec2 uv) {
+            float d = texture2D(tDepth, uv).x;
+            vec4 v = uProjInv * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+            return v.xyz / v.w;
+          }
+
+          void main() {
+            vec3 base = texture2D(tColor, vUv).rgb;
+            float depth = texture2D(tDepth, vUv).x;
+            vec3 outC = base;
+            vec3 heat = base * 0.12;
+            if (uOn > 0.5 && depth < 0.99999) {
+              vec3 P = viewPos(vUv);
+              vec3 Pw = (uCamWorld * vec4(P, 1.0)).xyz;
+              if (Pw.y < 0.04 + 0.004 * length(P)) {
+                // Wet asphalt: dark matte base, glossy puddles
+                vec2 q = Pw.xz;
+                float puddle = smoothstep(0.34, 0.62, vnoise(q * 0.32) * 0.65 + vnoise(q * 1.05 + 7.0) * 0.35);
+                float wet = mix(0.5, 1.0, puddle) * uGloss;
+                float rough = 1.0 - uGloss;
+                float rip = sin(length(q - vec2(2.0, -12.0)) * 5.0 - uTime * 2.0) * 0.012 * puddle;
+                vec3 Nw = normalize(vec3((vnoise(q * 3.0 + 3.0) - 0.5) * rough * 0.3 + rip,
+                                         1.0,
+                                         (vnoise(q * vec2(3.0, 0.9) + 11.0) - 0.5) * rough * 0.9));
+                vec3 N = normalize(uViewRot * Nw);
+                vec3 V = normalize(P);
+                vec3 R = normalize(reflect(V, N));
+                float ndv = clamp(dot(N, -V), 0.0, 1.0);
+
+                vec2 hitUV = vec2(0.0);
+                float hit = 0.0;
+                float stepFrac = 1.0;
+                if (R.z < -0.01) {
+                  // Ray segment in view space, clipped to the near plane
+                  vec3 P0 = P + N * 0.05;
+                  float tmax = 45.0;
+                  if (P0.z + R.z * tmax > -0.6) tmax = (-0.6 - P0.z) / R.z;
+                  vec3 P1 = P0 + R * tmax;
+                  vec4 c0 = uProj * vec4(P0, 1.0);
+                  vec4 c1 = uProj * vec4(P1, 1.0);
+                  float k0 = 1.0 / c0.w;
+                  float k1 = 1.0 / c1.w;
+                  vec2 s0 = c0.xy * k0 * 0.5 + 0.5;
+                  vec2 s1 = c1.xy * k1 * 0.5 + 0.5;
+                  float q0z = P0.z * k0;
+                  float q1z = P1.z * k1;
+                  // Clip the screen-space segment to the viewport so every step lands on-screen
+                  vec2 dir = s1 - s0;
+                  float tEnd = 1.0;
+                  if (dir.x > 1e-5) tEnd = min(tEnd, (1.0 - s0.x) / dir.x); else if (dir.x < -1e-5) tEnd = min(tEnd, (0.0 - s0.x) / dir.x);
+                  if (dir.y > 1e-5) tEnd = min(tEnd, (1.0 - s0.y) / dir.y); else if (dir.y < -1e-5) tEnd = min(tEnd, (0.0 - s0.y) / dir.y);
+                  float jitter = hash(gl_FragCoord.xy + uTime);
+                  float prevF = 0.0;
+                  for (int i = 0; i < 48; i++) {
+                    if (float(i) >= uSteps) break;
+                    float f = (float(i) + 0.5 + jitter * 0.9) / uSteps * tEnd;
+                    vec2 uv = s0 + dir * f;
+                    float k = mix(k0, k1, f);
+                    float rayZ = mix(q0z, q1z, f) / k;
+                    float sd = texture2D(tDepth, uv).x;
+                    if (sd < 0.99999) {
+                      float sceneZ = viewPos(uv).z;
+                      float diff = sceneZ - rayZ; // > 0: ray has gone behind the surface
+                      float thick = 0.45 + (tEnd * 45.0 / uSteps) * 0.12;
+                      if (diff > 0.0 && diff < thick + abs(rayZ) * 0.05) {
+                        // Binary refinement between the last in-front sample and this one
+                        float a = prevF;
+                        float b = f;
+                        for (int j = 0; j < 6; j++) {
+                          float m = 0.5 * (a + b);
+                          vec2 muv = s0 + dir * m;
+                          float mz = mix(q0z, q1z, m) / mix(k0, k1, m);
+                          if (viewPos(muv).z - mz > 0.0) b = m; else a = m;
+                        }
+                        hitUV = s0 + dir * b;
+                        hit = 1.0;
+                        stepFrac = (float(i) + 1.0) / uSteps;
+                        break;
+                      }
+                    }
+                    prevF = f;
+                  }
+                }
+
+                float reflectivity = wet * (0.12 + 0.88 * pow(1.0 - ndv, 2.2));
+                vec3 refl = vec3(0.0);
+                float conf = 0.0;
+                if (hit > 0.5) {
+                  vec2 e = min(hitUV, 1.0 - hitUV);
+                  float edge = smoothstep(0.0, 0.1, min(e.x, e.y));
+                  conf = edge * (1.0 - 0.45 * stepFrac);
+                  // Roughness smears the reflection mostly vertically (like real wet-road streaks)
+                  float rad = rough * 0.03;
+                  for (int j = -3; j <= 3; j++) {
+                    float fj = float(j) / 3.0;
+                    refl += texture2D(tColor, hitUV + vec2(fj * rad * 0.25, fj * rad)).rgb;
+                  }
+                  refl /= 7.0;
+                }
+                outC = base * (1.0 - 0.45 * wet) + refl * reflectivity * conf;
+                heat = hit > 0.5 ? mix(vec3(0.1, 1.0, 1.0), vec3(1.0, 0.62, 0.05), stepFrac) * (0.3 + 0.7 * conf) : vec3(0.015, 0.015, 0.03);
+              }
+            }
+            if (uXray > 0.5) {
+              gl_FragColor = vec4(heat, 1.0);
+            } else {
+              gl_FragColor = vec4(outC, 1.0);
+              #include <tonemapping_fragment>
+            }
+            #include <colorspace_fragment>
+          }
+        `,
+        true
+      );
+
+      resizePost = (pw, ph) => {
+        sceneRT.dispose();
+        sceneRT.depthTexture?.dispose();
+        sceneRT = buildRT(pw, ph);
+        ssrMat.uniforms.tColor.value = sceneRT.texture;
+        ssrMat.uniforms.tDepth.value = sceneRT.depthTexture;
+      };
+      disposePost = () => {
+        sceneRT.dispose();
+        sceneRT.depthTexture?.dispose();
+        ssrMat.dispose();
+        fsq.dispose();
+      };
+      disposeExtra = () => {
+        boxGeo.dispose();
+        hexGeo.dispose();
+        floorMat.dispose();
+        darkMat.dispose();
+        pillarMat.dispose();
+        laneMat.dispose();
+        neon.forEach((n) => n.mat.dispose());
+      };
+
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        viewRot.setFromMatrix4(camera.matrixWorldInverse);
+        ssrMat.uniforms.uSteps.value = Math.round(p.rayMarchSteps ?? 28);
+        ssrMat.uniforms.uGloss.value = p.floorGloss ?? 0.85;
+        ssrMat.uniforms.uOn.value = on ? 1 : 0;
+        ssrMat.uniforms.uXray.value = xOn ? 1 : 0;
+        fsq.run(ssrMat, null);
+      };
+
+      placeCamera = () => {
+        const yaw = THREE.MathUtils.clamp((orbit.theta - 0.65) * 0.6, -0.6, 0.6);
+        const camX = Math.sin(yaw) * 2.6;
+        camera.position.set(camX, 1.7, 9);
+        camera.lookAt(camX + Math.sin(yaw) * 30, 1.1 + (1.08 - orbit.phi) * 8, 9 - Math.cos(yaw) * 30);
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p } = propsRef.current;
+        const steps = Math.round(p.rayMarchSteps ?? 28);
+        const gloss = p.floorGloss ?? 0.85;
+        ssrMat.uniforms.uTime.value = t;
+        neon.forEach((n, i) => {
+          const f = 0.88 + 0.12 * Math.sin(t * (1.7 + (i % 3) * 0.6) + n.phase) + (Math.sin(t * 9 + n.phase * 3) > 0.985 ? -0.3 : 0);
+          n.mat.color.setRGB(n.base[0] * f, n.base[1] * f, n.base[2] * f);
+        });
+        return on
+          ? `Ray March Steps ${steps} · Floor Gloss ${(gloss * 100).toFixed(0)}% · Pass SSR Screen-Space`
+          : `Ray March Steps 0 · Floor Gloss 0% (matte asphalt) · Pass OFF`;
+      };
+    } else if (conceptId === 'lens-flare') {
+      scene.environment = null;
+      scene.background = new THREE.Color(0x0a0814);
+      floorGrid.visible = false;
+      hemi.color.set(0x8a7aa8);
+      hemi.groundColor.set(0x1a120e);
+      hemi.intensity = 0.35;
+      keyLight.visible = false;
+      keyLight.castShadow = false;
+      autoOrbit = false;
+      camera.near = 0.5;
+      camera.far = 300;
+      camera.updateProjectionMatrix();
+
+      const SUN_R = 2.3;
+      const SUN_CENTER = new THREE.Vector3(0, 13, -55);
+      const SUN_RX = 18;
+      const SUN_RY = 7;
+      const GHOST_COUNT = 5;
+      const GHOST_SCALES = [1.0, 0.62, 1.55, 0.3, 2.05]; // positions along the optical axis, 1.0 = exactly (1 − sunUV)
+
+      // ---- Dusk sky dome (vertex-coloured gradient) ----
+      const skyGeo = new THREE.SphereGeometry(200, 32, 16);
+      {
+        const pos = skyGeo.getAttribute('position');
+        const cols = new Float32Array(pos.count * 3);
+        const stops: Array<[number, [number, number, number]]> = [
+          [-1, [0.02, 0.015, 0.03]],
+          [0.0, [0.9, 0.34, 0.12]],
+          [0.18, [0.38, 0.12, 0.28]],
+          [0.55, [0.06, 0.045, 0.16]],
+          [1, [0.015, 0.015, 0.07]],
+        ];
+        for (let i = 0; i < pos.count; i++) {
+          const y = pos.getY(i) / 200;
+          let k = 0;
+          while (k < stops.length - 2 && y > stops[k + 1][0]) k++;
+          const [y0, c0] = stops[k];
+          const [y1, c1] = stops[k + 1];
+          const f = Math.max(0, Math.min(1, (y - y0) / (y1 - y0)));
+          for (let c = 0; c < 3; c++) cols[i * 3 + c] = c0[c] + (c1[c] - c0[c]) * f;
+        }
+        skyGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      }
+      const skyMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false });
+      scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+      // ---- Desert dunes ----
+      const duneGeo = new THREE.PlaneGeometry(420, 420, 90, 90);
+      duneGeo.rotateX(-Math.PI / 2);
+      {
+        const pos = duneGeo.getAttribute('position');
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i);
+          const z = pos.getZ(i);
+          const h = Math.sin(x * 0.045 + z * 0.02) * 1.6 + Math.sin(x * 0.11 - z * 0.07) * 0.6 + Math.sin(z * 0.035) * 1.2;
+          const flat = THREE.MathUtils.smoothstep(Math.hypot(x, z + 10), 14, 40);
+          pos.setY(i, h * flat - 0.4);
+        }
+        duneGeo.computeVertexNormals();
+      }
+      const duneMat = new THREE.MeshStandardMaterial({ color: 0x3a2619, roughness: 1, metalness: 0 });
+      scene.add(new THREE.Mesh(duneGeo, duneMat));
+
+      // ---- Silhouetted spire / monolith (also the raycast occluder) ----
+      const spireMat = new THREE.MeshStandardMaterial({ color: 0x050507, roughness: 0.65, metalness: 0.25 });
+      const spireMeshes: THREE.Mesh[] = [];
+      const addSpire = (geo: THREE.BufferGeometry, x: number, y: number, z: number, rz = 0) => {
+        const m = new THREE.Mesh(geo, spireMat);
+        m.position.set(x, y, z);
+        m.rotation.z = rz;
+        scene.add(m);
+        spireMeshes.push(m);
+        return m;
+      };
+      addSpire(new THREE.CylinderGeometry(0.4, 3.4, 24, 6, 1), 0, 12, -28);
+      addSpire(new THREE.BoxGeometry(0.5, 14, 2.6), 2.6, 7, -28.5, -0.16);
+      addSpire(new THREE.BoxGeometry(0.5, 11, 2.2), -2.5, 5.5, -27.5, 0.2);
+      addSpire(new THREE.CylinderGeometry(0.2, 0.9, 7, 5, 1), 0, 27, -28);
+      // Distant mesas that can also swallow the sun at the extremes of its path
+      addSpire(new THREE.ConeGeometry(6, 7, 5), -24, 3.5, -40);
+      addSpire(new THREE.ConeGeometry(7, 8, 5), 25, 4, -42);
+      scene.updateMatrixWorld(true);
+
+      // ---- Blazing sun orb orbiting behind the spire ----
+      const sunMat = new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(30, 22, 10), toneMapped: false });
+      const sunMesh = new THREE.Mesh(new THREE.SphereGeometry(SUN_R, 32, 16), sunMat);
+      scene.add(sunMesh);
+      const sunLight = new THREE.DirectionalLight(0xffb066, 1.4);
+      scene.add(sunLight);
+      scene.add(sunLight.target);
+
+      // ---- Lens-flare composite (screen-space optics) ----
+      const fsq = createFullscreenPass(renderer);
+      let sceneRT = makePostRT(2, 2, { samples: 4, depth: true });
+      const flareMat = makePostMaterial(
+        {
+          tScene: { value: sceneRT.texture },
+          uSun: { value: new THREE.Vector2(0.5, 0.5) },
+          uVis: { value: 0 },
+          uIntensity: { value: 1.1 },
+          uStreak: { value: 1.1 },
+          uAspect: { value: 1.7 },
+          uOn: { value: 1 },
+        },
+        `
+          uniform sampler2D tScene;
+          uniform vec2 uSun;
+          uniform float uVis, uIntensity, uStreak, uAspect, uOn;
+          varying vec2 vUv;
+
+          float hexD(vec2 p) { p = abs(p); return max(p.x * 0.8660254 + p.y * 0.5, p.y); }
+          // Hexagonal aperture ghost with per-channel radius (lateral chromatic dispersion)
+          vec3 ghost(vec2 p, vec2 c, float r, vec3 tint) {
+            vec2 d = p - c;
+            float h = hexD(d);
+            vec3 g;
+            for (int k = 0; k < 3; k++) {
+              float rr = r * (1.0 + (float(k) - 1.0) * 0.14);
+              float disk = 1.0 - smoothstep(rr * 0.86, rr, h);
+              float rim = smoothstep(rr * 0.5, rr * 0.94, h);
+              g[k] = disk * (0.22 + 0.78 * rim);
+            }
+            return g * tint;
+          }
+
+          void main() {
+            vec3 col = texture2D(tScene, vUv).rgb;
+            if (uOn > 0.5 && uVis > 0.002) {
+              vec2 asp = vec2(uAspect, 1.0);
+              vec2 p = vUv * asp;
+              vec2 sun = uSun * asp;
+              vec2 ctr = vec2(0.5) * asp;
+              vec2 d = p - sun;
+              float r = length(d);
+              float ang = atan(d.y, d.x);
+              vec3 fl = vec3(0.0);
+
+              // Anamorphic streak: thin horizontal line, gold core fading to cyan tips
+              float sx = exp(-abs(d.x) * 1.35);
+              float sy = exp(-abs(d.y) * 230.0);
+              vec3 streakCol = mix(vec3(0.1, 0.72, 1.0), vec3(1.0, 0.8, 0.38), exp(-abs(d.x) * 4.2));
+              fl += streakCol * sx * (sy * 1.7 + exp(-abs(d.y) * 38.0) * 0.1) * uStreak;
+
+              // Core glow, halo ring (with slight dispersion) and starburst
+              float glow = exp(-r * 8.0) * 0.55 + exp(-r * 30.0) * 1.6;
+              vec3 ring = vec3(exp(-pow((r - 0.205) / 0.012, 2.0)),
+                               exp(-pow((r - 0.215) / 0.012, 2.0)),
+                               exp(-pow((r - 0.225) / 0.012, 2.0)));
+              float star = pow(0.5 + 0.5 * cos(ang * 12.0 + 0.4), 14.0) * exp(-r * 6.5) * 0.55
+                         + pow(0.5 + 0.5 * cos(ang * 4.0 + 0.4), 48.0) * exp(-r * 4.0) * 0.3;
+              fl += vec3(1.0, 0.84, 0.58) * (glow + star) + ring * vec3(0.55, 0.8, 1.0) * 0.45;
+
+              // Ghosts: reflections across the optical axis, mirrored through the screen centre
+              float farK = smoothstep(0.04, 0.55, length(uSun - 0.5));
+              float gf = 0.3 + 0.7 * farK;
+              vec2 axis = ctr - sun;
+              fl += ghost(p, ctr + axis * 1.0, 0.115, vec3(0.45, 0.8, 1.0)) * 0.34 * gf;
+              fl += ghost(p, ctr + axis * 0.62, 0.065, vec3(1.0, 0.7, 0.3)) * 0.4 * gf;
+              fl += ghost(p, ctr + axis * 1.55, 0.17, vec3(0.7, 0.45, 1.0)) * 0.2 * gf;
+              fl += ghost(p, ctr + axis * 0.3, 0.045, vec3(1.0, 0.95, 0.7)) * 0.5 * gf;
+              fl += ghost(p, ctr + axis * 2.05, 0.125, vec3(0.3, 1.0, 0.8)) * 0.22 * gf;
+
+              col += fl * uVis * uIntensity;
+            }
+            gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `,
+        true
+      );
+
+      resizePost = (pw, ph) => {
+        sceneRT.dispose();
+        sceneRT = makePostRT(pw, ph, { samples: 4, depth: true });
+        flareMat.uniforms.tScene.value = sceneRT.texture;
+        flareMat.uniforms.uAspect.value = pw / ph;
+      };
+      disposePost = () => {
+        sceneRT.dispose();
+        flareMat.dispose();
+        fsq.dispose();
+      };
+      renderFrame = () => {
+        const { enabled: on } = propsRef.current;
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        flareMat.uniforms.uOn.value = on ? 1 : 0;
+        fsq.run(flareMat, null);
+      };
+
+      // ---- X-Ray overlay: optical axis + ghost markers (drawn in screen space) ----
+      overlayScene = new THREE.Scene();
+      let aspectNow = 1.7;
+      const axisGeo = new THREE.BufferGeometry();
+      const axisPos = new Float32Array(6);
+      axisGeo.setAttribute('position', new THREE.BufferAttribute(axisPos, 3));
+      const axisMat = new THREE.LineBasicMaterial({ color: 0x7dd3fc, toneMapped: false, transparent: true, opacity: 0.9 });
+      const axisLine = new THREE.Line(axisGeo, axisMat);
+      axisLine.frustumCulled = false;
+      overlayScene.add(axisLine);
+      const ringGeo = new THREE.RingGeometry(0.9, 1, 28);
+      const crossGeo = new THREE.RingGeometry(0.4, 1, 4);
+      const markerMats: THREE.MeshBasicMaterial[] = [];
+      const mkMarker = (geo: THREE.BufferGeometry, color: number, scale: number) => {
+        const mat = new THREE.MeshBasicMaterial({ color, toneMapped: false, depthTest: false, transparent: true, opacity: 0.95 });
+        markerMats.push(mat);
+        const m = new THREE.Mesh(geo, mat);
+        m.scale.setScalar(scale);
+        overlayScene!.add(m);
+        return m;
+      };
+      const sunMarker = mkMarker(ringGeo, 0xfacc15, 0.06);
+      const centerMarker = mkMarker(crossGeo, 0xffffff, 0.035);
+      const ghostMarkers = GHOST_SCALES.map((_, i) => mkMarker(ringGeo, i % 2 ? 0xa78bfa : 0x38bdf8, 0.05));
+      const label = createLabelSprite(1.3, 0.2);
+      overlayScene.add(label.mesh);
+      layoutOverlay = (aspect) => {
+        aspectNow = aspect;
+        label.mesh.position.set(-aspect + 0.75, 0.86, 0);
+      };
+      const toOverlay = (u: number, v: number, out: THREE.Vector3) => out.set((u * 2 - 1) * aspectNow, v * 2 - 1, 0);
+      const tmpO = new THREE.Vector3();
+      const xrayAll: THREE.Object3D[] = [axisLine, sunMarker, centerMarker, ...ghostMarkers, label.mesh];
+
+      disposeExtra = () => {
+        skyGeo.dispose();
+        skyMat.dispose();
+        duneGeo.dispose();
+        duneMat.dispose();
+        spireMeshes.forEach((m) => m.geometry.dispose());
+        spireMat.dispose();
+        sunMesh.geometry.dispose();
+        sunMat.dispose();
+        axisGeo.dispose();
+        axisMat.dispose();
+        ringGeo.dispose();
+        crossGeo.dispose();
+        markerMats.forEach((m) => m.dispose());
+      };
+
+      placeCamera = () => {
+        const yaw = THREE.MathUtils.clamp((orbit.theta - 0.65) * 0.5, -0.45, 0.45);
+        camera.position.set(Math.sin(yaw) * 3, 2.6, 12);
+        camera.lookAt(Math.sin(yaw) * 3 + Math.sin(yaw) * 40, 9 + (1.08 - orbit.phi) * 12, 12 - Math.cos(yaw) * 52);
+      };
+
+      // ---- Per-frame: sun path, projection, raycast occlusion ----
+      const raycaster = new THREE.Raycaster();
+      const sunWorld = new THREE.Vector3();
+      const sunNdc = new THREE.Vector3();
+      const camRight = new THREE.Vector3();
+      const camUp = new THREE.Vector3();
+      const samplePt = new THREE.Vector3();
+      const rayDir = new THREE.Vector3();
+      const SAMPLES = 32;
+      const sampleOffsets: Array<[number, number]> = [];
+      for (let i = 0; i < SAMPLES; i++) {
+        const rr = Math.sqrt((i + 0.5) / SAMPLES) * 0.95;
+        const a = i * 2.39996323;
+        sampleOffsets.push([Math.cos(a) * rr, Math.sin(a) * rr]);
+      }
+      let sunAngle = 0.4;
+      let visSmooth = 0;
+
+      updateScene = (_t, dt) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        sunAngle += dt * 0.42;
+        sunWorld.set(
+          SUN_CENTER.x + Math.sin(sunAngle) * SUN_RX,
+          SUN_CENTER.y + Math.cos(sunAngle) * SUN_RY,
+          SUN_CENTER.z
+        );
+        sunMesh.position.copy(sunWorld);
+        sunLight.position.copy(sunWorld);
+        sunLight.target.position.set(0, 4, -28);
+        sunLight.target.updateMatrixWorld();
+
+        camera.updateMatrixWorld();
+        // Screen-space sun position
+        sunNdc.copy(sunWorld).project(camera);
+        const behind = sunNdc.z > 1;
+        const sunU = sunNdc.x * 0.5 + 0.5;
+        const sunV = sunNdc.y * 0.5 + 0.5;
+
+        // Real raycast occlusion: fraction of sun-disc sample rays blocked by the silhouettes
+        camRight.setFromMatrixColumn(camera.matrixWorld, 0);
+        camUp.setFromMatrixColumn(camera.matrixWorld, 1);
+        let blocked = 0;
+        for (const [ox, oy] of sampleOffsets) {
+          samplePt.copy(sunWorld).addScaledVector(camRight, ox * SUN_R).addScaledVector(camUp, oy * SUN_R);
+          rayDir.subVectors(samplePt, camera.position);
+          const dist = rayDir.length();
+          rayDir.divideScalar(dist);
+          raycaster.set(camera.position, rayDir);
+          raycaster.far = dist - 0.01;
+          if (raycaster.intersectObjects(spireMeshes, false).length > 0) blocked++;
+        }
+        const occ = blocked / SAMPLES;
+        const ex = Math.min(sunU, 1 - sunU, sunV, 1 - sunV);
+        const edge = behind ? 0 : THREE.MathUtils.smoothstep(ex, -0.25, 0.08);
+        const visTarget = (1 - occ) * edge;
+        visSmooth += (visTarget - visSmooth) * (1 - Math.exp(-18 * dt));
+
+        const intensity = p.flareIntensity ?? 1.1;
+        const streak = p.anamorphicStreak ?? 1.1;
+        flareMat.uniforms.uSun.value.set(sunU, sunV);
+        flareMat.uniforms.uVis.value = visSmooth;
+        flareMat.uniforms.uIntensity.value = intensity;
+        flareMat.uniforms.uStreak.value = streak;
+
+        xrayAll.forEach((o) => (o.visible = xOn));
+        if (xOn) {
+          toOverlay(sunU, sunV, tmpO);
+          const sx = tmpO.x;
+          const sy = tmpO.y;
+          sunMarker.position.set(sx, sy, 0);
+          axisPos[0] = sx;
+          axisPos[1] = sy;
+          axisPos[2] = 0;
+          centerMarker.position.set(0, 0, 0);
+          const dxv = -sx;
+          const dyv = -sy;
+          GHOST_SCALES.forEach((s, i) => ghostMarkers[i].position.set(dxv * s, dyv * s, 0));
+          const far = GHOST_SCALES[GHOST_SCALES.length - 1];
+          axisPos[3] = dxv * far;
+          axisPos[4] = dyv * far;
+          axisPos[5] = 0;
+          axisGeo.getAttribute('position').needsUpdate = true;
+          label.setText(
+            [`SUN OCCLUSION ${(occ * 100).toFixed(0)}%`, 'axis: SUN → CENTRE → GHOSTS (mirror 1 − sunUV)'],
+            occ > 0.5 ? '#fb7185' : '#7dd3fc'
+          );
+        }
+
+        return on
+          ? `Sun Occlusion ${(occ * 100).toFixed(0)}% · Optical Ghosts ${GHOST_COUNT} · Streak Gain ${streak.toFixed(2)}× · Flare ${(intensity * visSmooth * 100).toFixed(0)}%`
+          : `Sun Occlusion ${(occ * 100).toFixed(0)}% · Optical Ghosts 0 (flare pass OFF) · Streak Gain 0`;
+      };
+    } else if (conceptId === 'cloth-simulation') {
+      autoOrbit = false;
+      orbit.theta = 1.1;
+      orbit.phi = 1.25;
+      floorGrid.visible = false;
+      keyLight.position.set(5, 8, 6);
+
+      // ---- Studio stage: floor, crossbar + stand ----
+      const floorMat = new THREE.MeshStandardMaterial({ color: 0x15151d, roughness: 0.85, metalness: 0.05 });
+      const stage = new THREE.Mesh(new THREE.CircleGeometry(9, 48), floorMat);
+      stage.rotation.x = -Math.PI / 2;
+      stage.receiveShadow = true;
+      scene.add(stage);
+
+      const COLS = 18;
+      const ROWS = 14;
+      const N = COLS * ROWS; // 252
+      const DX = 0.22;
+      const DY = 0.34;
+      const BAR_Y = 5.4;
+      const BAR_W = (COLS - 1) * DX + 0.9;
+
+      const metalMat = new THREE.MeshStandardMaterial({ color: 0x9a9aa8, roughness: 0.3, metalness: 0.9 });
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, BAR_W, 16), metalMat);
+      bar.rotation.z = Math.PI / 2;
+      bar.position.set(0, BAR_Y + 0.05, 0);
+      bar.castShadow = true;
+      scene.add(bar);
+      const postGeo = new THREE.CylinderGeometry(0.05, 0.05, BAR_Y + 0.2, 12);
+      const knobGeo = new THREE.SphereGeometry(0.12, 16, 12);
+      const baseGeo = new THREE.CylinderGeometry(0.4, 0.46, 0.12, 24);
+      for (const sx of [-1, 1]) {
+        const post = new THREE.Mesh(postGeo, metalMat);
+        post.position.set(sx * (BAR_W / 2 + 0.05), (BAR_Y + 0.2) / 2, 0);
+        post.castShadow = true;
+        scene.add(post);
+        const knob = new THREE.Mesh(knobGeo, metalMat);
+        knob.position.set(sx * (BAR_W / 2 + 0.05), BAR_Y + 0.2, 0);
+        scene.add(knob);
+        const base = new THREE.Mesh(baseGeo, metalMat);
+        base.position.set(sx * (BAR_W / 2 + 0.05), 0.06, 0);
+        base.receiveShadow = true;
+        scene.add(base);
+      }
+
+      // ---- Banner texture ----
+      const tcv = document.createElement('canvas');
+      tcv.width = 256;
+      tcv.height = 384;
+      {
+        const g = tcv.getContext('2d');
+        if (g) {
+          const grad = g.createLinearGradient(0, 0, 0, 384);
+          grad.addColorStop(0, '#7e22ce');
+          grad.addColorStop(1, '#3b0764');
+          g.fillStyle = grad;
+          g.fillRect(0, 0, 256, 384);
+          g.fillStyle = 'rgba(255,255,255,0.1)';
+          for (let i = 0; i < 8; i++) g.fillRect(i * 32 + 4, 0, 12, 384);
+          g.strokeStyle = '#facc15';
+          g.lineWidth = 10;
+          g.strokeRect(10, 10, 236, 364);
+          g.fillStyle = '#facc15';
+          g.beginPath();
+          g.moveTo(128, 90);
+          g.lineTo(190, 190);
+          g.lineTo(128, 290);
+          g.lineTo(66, 190);
+          g.closePath();
+          g.fill();
+          g.fillStyle = '#3b0764';
+          g.beginPath();
+          g.arc(128, 190, 28, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+      const bannerTex = new THREE.CanvasTexture(tcv);
+      bannerTex.colorSpace = THREE.SRGBColorSpace;
+      bannerTex.anisotropy = 8;
+
+      // ---- Cloth state (Verlet) ----
+      const pos = new Float32Array(N * 3);
+      const prev = new Float32Array(N * 3);
+      const rest = new Float32Array(N * 3);
+      const nrm = new Float32Array(N * 3);
+      const pinned = new Uint8Array(N);
+      const idx = (c: number, r: number) => r * COLS + c;
+      const x0 = -((COLS - 1) * DX) / 2;
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          const i = idx(c, r) * 3;
+          rest[i] = x0 + c * DX;
+          rest[i + 1] = BAR_Y - 0.12 - r * DY;
+          rest[i + 2] = 0;
+          if (r === 0) pinned[idx(c, r)] = 1;
+        }
+      }
+      pos.set(rest);
+      prev.set(rest);
+
+      // Constraints: structural + shear + bend
+      const cA: number[] = [];
+      const cB: number[] = [];
+      const cK: number[] = [];
+      const counts = { structural: 0, shear: 0, bend: 0 };
+      const addC = (a: number, b: number, stiff: number, kind: 'structural' | 'shear' | 'bend') => {
+        cA.push(a);
+        cB.push(b);
+        cK.push(stiff);
+        counts[kind]++;
+      };
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          if (c + 1 < COLS) addC(idx(c, r), idx(c + 1, r), 1.0, 'structural');
+          if (r + 1 < ROWS) addC(idx(c, r), idx(c, r + 1), 1.0, 'structural');
+          if (c + 1 < COLS && r + 1 < ROWS) {
+            addC(idx(c, r), idx(c + 1, r + 1), 0.9, 'shear');
+            addC(idx(c + 1, r), idx(c, r + 1), 0.9, 'shear');
+          }
+          if (c + 2 < COLS) addC(idx(c, r), idx(c + 2, r), 0.35, 'bend');
+          if (r + 2 < ROWS) addC(idx(c, r), idx(c, r + 2), 0.35, 'bend');
+        }
+      }
+      const NC = cA.length;
+      const cRest = new Float32Array(NC);
+      for (let k = 0; k < NC; k++) {
+        const a = cA[k] * 3;
+        const b = cB[k] * 3;
+        cRest[k] = Math.hypot(rest[a] - rest[b], rest[a + 1] - rest[b + 1], rest[a + 2] - rest[b + 2]);
+      }
+      const STRUCT_N = counts.structural;
+
+      // Geometry
+      const clothGeo = new THREE.BufferGeometry();
+      const posAttr = new THREE.BufferAttribute(pos, 3);
+      posAttr.setUsage(THREE.DynamicDrawUsage);
+      clothGeo.setAttribute('position', posAttr);
+      const uvs = new Float32Array(N * 2);
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          uvs[idx(c, r) * 2] = c / (COLS - 1);
+          uvs[idx(c, r) * 2 + 1] = 1 - r / (ROWS - 1);
+        }
+      }
+      clothGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      const triIdx: number[] = [];
+      for (let r = 0; r < ROWS - 1; r++) {
+        for (let c = 0; c < COLS - 1; c++) {
+          const a = idx(c, r);
+          const b = idx(c + 1, r);
+          const d = idx(c, r + 1);
+          const e = idx(c + 1, r + 1);
+          triIdx.push(a, d, b, b, d, e);
+        }
+      }
+      clothGeo.setIndex(triIdx);
+      clothGeo.computeVertexNormals();
+      const clothMat = new THREE.MeshStandardMaterial({
+        map: bannerTex,
+        roughness: 0.62,
+        metalness: 0.05,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
+      });
+      const cloth = new THREE.Mesh(clothGeo, clothMat);
+      cloth.castShadow = true;
+      cloth.receiveShadow = true;
+      cloth.frustumCulled = false;
+      scene.add(cloth);
+
+      // Metallic collision sphere
+      const SPH_R = 0.85;
+      const sphereMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(SPH_R, 48, 32),
+        new THREE.MeshStandardMaterial({ color: 0xd8dbe6, roughness: 0.14, metalness: 1, envMapIntensity: 1.5 })
+      );
+      sphereMesh.castShadow = true;
+      scene.add(sphereMesh);
+      const sphereC = new THREE.Vector3(0, 2.6, 2);
+
+      // ---- X-Ray: wireframe, pinned vertices, wind arrows, label ----
+      const wireMat = new THREE.MeshBasicMaterial({ color: 0xe9d5ff, wireframe: true, transparent: true, opacity: 0.85, toneMapped: false });
+      const wire = new THREE.Mesh(clothGeo, wireMat);
+      wire.frustumCulled = false;
+      wire.visible = false;
+      scene.add(wire);
+      const pinPos = new Float32Array(COLS * 3);
+      for (let c = 0; c < COLS; c++) {
+        pinPos[c * 3] = rest[idx(c, 0) * 3];
+        pinPos[c * 3 + 1] = rest[idx(c, 0) * 3 + 1];
+        pinPos[c * 3 + 2] = 0.02;
+      }
+      const pinGeo = new THREE.BufferGeometry();
+      pinGeo.setAttribute('position', new THREE.BufferAttribute(pinPos, 3));
+      const pinMat = new THREE.PointsMaterial({ color: 0xff2a3a, size: 11, sizeAttenuation: false, toneMapped: false, depthTest: false });
+      const pins = new THREE.Points(pinGeo, pinMat);
+      pins.visible = false;
+      pins.renderOrder = 5;
+      scene.add(pins);
+
+      const arrows: THREE.ArrowHelper[] = [];
+      const arrowOrigins: THREE.Vector3[] = [];
+      for (let ar = 0; ar < 3; ar++) {
+        for (let ac = 0; ac < 3; ac++) {
+          const o = new THREE.Vector3(-1.5 + ac * 1.5, 4.4 - ar * 1.5, -1.6);
+          arrowOrigins.push(o);
+          const a = new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), o, 1, 0x38bdf8, 0.28, 0.16);
+          a.visible = false;
+          scene.add(a);
+          arrows.push(a);
+        }
+      }
+
+      overlayScene = new THREE.Scene();
+      const label = createLabelSprite(1.45, 0.2);
+      overlayScene.add(label.mesh);
+      layoutOverlay = (aspect) => {
+        label.mesh.position.set(-aspect + 0.85, 0.86, 0);
+      };
+
+      // ---- Wind: directional gusts with travelling sine/Perlin-like turbulence ----
+      const windDir = new THREE.Vector3(0.28, 0.04, 1).normalize();
+      const windTmp = new THREE.Vector3();
+      const windAt = (x: number, y: number, z: number, t: number, force: number, out: THREE.Vector3) => {
+        const g =
+          0.5 +
+          0.28 * Math.sin(1.3 * t + 0.9 * x + 0.6 * y) +
+          0.2 * Math.sin(2.7 * t - 1.7 * y + 0.4 * z) +
+          0.22 * Math.sin(0.55 * t + 0.3 * x);
+        const gust = Math.max(0, g);
+        out.copy(windDir).multiplyScalar(force * 7 * gust);
+        out.x += Math.sin(3.1 * t + 2.0 * y) * force * 0.9;
+        out.y += Math.sin(2.3 * t + 1.4 * x) * force * 0.5;
+        return out;
+      };
+
+      const computeNormals = () => {
+        nrm.fill(0);
+        for (let r = 0; r < ROWS - 1; r++) {
+          for (let c = 0; c < COLS - 1; c++) {
+            const a = idx(c, r) * 3;
+            const b = idx(c + 1, r) * 3;
+            const d = idx(c, r + 1) * 3;
+            const e = idx(c + 1, r + 1) * 3;
+            for (const tri of [[a, d, b], [b, d, e]]) {
+              const [p0, p1, p2] = tri;
+              const ux = pos[p1] - pos[p0];
+              const uy = pos[p1 + 1] - pos[p0 + 1];
+              const uz = pos[p1 + 2] - pos[p0 + 2];
+              const vx = pos[p2] - pos[p0];
+              const vy = pos[p2 + 1] - pos[p0 + 1];
+              const vz = pos[p2 + 2] - pos[p0 + 2];
+              const nx = uy * vz - uz * vy;
+              const ny = uz * vx - ux * vz;
+              const nz = ux * vy - uy * vx;
+              for (const q of tri) {
+                nrm[q] += nx;
+                nrm[q + 1] += ny;
+                nrm[q + 2] += nz;
+              }
+            }
+          }
+        }
+        for (let i = 0; i < N; i++) {
+          const l = Math.hypot(nrm[i * 3], nrm[i * 3 + 1], nrm[i * 3 + 2]) || 1;
+          nrm[i * 3] /= l;
+          nrm[i * 3 + 1] /= l;
+          nrm[i * 3 + 2] /= l;
+        }
+      };
+
+      const H = 1 / 60;
+      const GRAVITY = -9.8;
+      const DAMP = 0.992;
+      let acc = 0;
+      let simT = 0;
+      let wasOn = true;
+      let maxStretch = 0;
+
+      const stepCloth = (force: number, iters: number) => {
+        computeNormals();
+        for (let i = 0; i < N; i++) {
+          if (pinned[i]) continue;
+          const o = i * 3;
+          const vx = (pos[o] - prev[o]) / H;
+          const vy = (pos[o + 1] - prev[o + 1]) / H;
+          const vz = (pos[o + 2] - prev[o + 2]) / H;
+          // Aerodynamic drag: force along the surface normal ∝ (wind − v)·n
+          windAt(pos[o], pos[o + 1], pos[o + 2], simT, force, windTmp);
+          const rx = windTmp.x - vx;
+          const ry = windTmp.y - vy;
+          const rz = windTmp.z - vz;
+          const dn = (rx * nrm[o] + ry * nrm[o + 1] + rz * nrm[o + 2]) * 1.8;
+          const ax = nrm[o] * dn;
+          const ay = nrm[o + 1] * dn + GRAVITY;
+          const az = nrm[o + 2] * dn;
+          const px = pos[o];
+          const py = pos[o + 1];
+          const pz = pos[o + 2];
+          pos[o] += (px - prev[o]) * DAMP + ax * H * H;
+          pos[o + 1] += (py - prev[o + 1]) * DAMP + ay * H * H;
+          pos[o + 2] += (pz - prev[o + 2]) * DAMP + az * H * H;
+          prev[o] = px;
+          prev[o + 1] = py;
+          prev[o + 2] = pz;
+        }
+        for (let it = 0; it < iters; it++) {
+          for (let k = 0; k < NC; k++) {
+            const a = cA[k];
+            const b = cB[k];
+            const ia = pinned[a] ? 0 : 1;
+            const ib = pinned[b] ? 0 : 1;
+            const w = ia + ib;
+            if (w === 0) continue;
+            const ao = a * 3;
+            const bo = b * 3;
+            const dx = pos[bo] - pos[ao];
+            const dy = pos[bo + 1] - pos[ao + 1];
+            const dz = pos[bo + 2] - pos[ao + 2];
+            const len = Math.hypot(dx, dy, dz) || 1e-6;
+            const diff = ((len - cRest[k]) / len) * cK[k];
+            const fa = (ia / w) * diff;
+            const fb = (ib / w) * diff;
+            pos[ao] += dx * fa;
+            pos[ao + 1] += dy * fa;
+            pos[ao + 2] += dz * fa;
+            pos[bo] -= dx * fb;
+            pos[bo + 1] -= dy * fb;
+            pos[bo + 2] -= dz * fb;
+          }
+          // Analytic sphere collision (+ floor) after each relaxation pass
+          const rr = SPH_R + 0.04;
+          for (let i = 0; i < N; i++) {
+            if (pinned[i]) continue;
+            const o = i * 3;
+            const dx = pos[o] - sphereC.x;
+            const dy = pos[o + 1] - sphereC.y;
+            const dz = pos[o + 2] - sphereC.z;
+            const d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < rr * rr) {
+              const d = Math.sqrt(d2) || 1e-6;
+              const s = rr / d;
+              pos[o] = sphereC.x + dx * s;
+              pos[o + 1] = sphereC.y + dy * s;
+              pos[o + 2] = sphereC.z + dz * s;
+            }
+            if (pos[o + 1] < 0.03) pos[o + 1] = 0.03;
+          }
+        }
+      };
+
+      disposeExtra = () => {
+        bannerTex.dispose();
+        clothGeo.dispose();
+        clothMat.dispose();
+        wireMat.dispose();
+        pinGeo.dispose();
+        pinMat.dispose();
+        metalMat.dispose();
+        floorMat.dispose();
+        postGeo.dispose();
+        knobGeo.dispose();
+        baseGeo.dispose();
+        arrows.forEach((a) => a.dispose());
+      };
+
+      updateScene = (t, dt) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const force = p.windForce ?? 1.3;
+        const iters = Math.max(1, Math.round(p.solverIters ?? 4));
+
+        // Oscillating sphere pressing into the fabric from the front
+        sphereC.set(Math.sin(t * 0.31) * 0.9, 2.5 + Math.sin(t * 0.47) * 0.6, 0.95 + 0.95 * Math.sin(t * 0.85 + Math.PI / 2));
+        sphereMesh.position.copy(sphereC);
+
+        if (on) {
+          if (!wasOn) {
+            pos.set(rest);
+            prev.set(rest);
+          }
+          acc = Math.min(acc + dt, 4 * H);
+          while (acc >= H) {
+            simT += H;
+            stepCloth(force, iters);
+            acc -= H;
+          }
+        } else {
+          // Frozen stiff flat sheet — no wind, no collision (sphere clips straight through)
+          pos.set(rest);
+          prev.set(rest);
+          acc = 0;
+        }
+        wasOn = on;
+        posAttr.needsUpdate = true;
+        clothGeo.computeVertexNormals();
+
+        maxStretch = 0;
+        for (let k = 0; k < STRUCT_N; k++) {
+          const a = cA[k] * 3;
+          const b = cB[k] * 3;
+          const len = Math.hypot(pos[a] - pos[b], pos[a + 1] - pos[b + 1], pos[a + 2] - pos[b + 2]);
+          maxStretch = Math.max(maxStretch, len / cRest[k] - 1);
+        }
+
+        wire.visible = xOn;
+        pins.visible = xOn;
+        label.mesh.visible = xOn;
+        arrows.forEach((a, i) => {
+          a.visible = xOn && on;
+          if (!(xOn && on)) return;
+          const o = arrowOrigins[i];
+          windAt(o.x, o.y, o.z, simT, force, windTmp);
+          const mag = windTmp.length();
+          if (mag < 1e-3) {
+            a.visible = false;
+            return;
+          }
+          a.setDirection(windTmp.clone().divideScalar(mag));
+          a.setLength(Math.max(0.2, mag * 0.18), 0.28, 0.16);
+        });
+        if (xOn) {
+          label.setText(
+            ['CLOTH · 18×14 = 252 VERTS', `constraints ${NC}: ${counts.structural} struct · ${counts.shear} shear · ${counts.bend} bend`],
+            '#d8b4fe'
+          );
+        }
+
+        return on
+          ? `Cloth Vertices ${N} · Constraints ${NC} · Solver Iters ${iters} · Wind Force ${force.toFixed(1)} · Max Stretch ${(maxStretch * 100).toFixed(1)}%`
+          : `Cloth Vertices ${N} · Constraints ${NC} (frozen) · Solver Iters 0 · Wind Force 0 (stiff flat sheet)`;
       };
     }
 

@@ -11206,6 +11206,1728 @@ const ContextualPromptsLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 };
 
 /* ============================================================================
+   WAVE 8 LABS: Waypoints & Markers, Safe Area / Overscan, Deadlock Freedom, Race Conditions
+   ============================================================================ */
+
+/* ----------------------------------------------------------------------------
+   LAB 30: WAYPOINTS & MARKERS (screen-edge clamped chevrons for off-screen objectives)
+   ---------------------------------------------------------------------------- */
+const WP_W = 3200;
+const WP_H = 2000;
+const WP_PR = 12;
+const WP_SPEED = 300;
+const WP_M_PER_PX = 0.1; // 10 px = 1 m
+const WP_CHEV = 26; // badge + chevron half-extent that must stay inside the margin
+const WP_PRIO = [
+  { name: 'MAIN', color: '#F5B82E' },
+  { name: 'SIDE', color: '#14B8A6' },
+  { name: 'URGENT', color: '#F45B7A' },
+];
+
+interface WpObj {
+  x: number;
+  y: number;
+  prio: number;
+  seed: number;
+}
+
+const wpDrawIcon = (ctx: CanvasRenderingContext2D, prio: number, x: number, y: number, s: number, color: string) => {
+  ctx.fillStyle = color;
+  if (prio === 0) {
+    ctx.beginPath();
+    for (let i = 0; i < 10; i += 1) {
+      const r = i % 2 === 0 ? s : s * 0.45;
+      const a = -Math.PI / 2 + (i * Math.PI) / 5;
+      const px = x + Math.cos(a) * r;
+      const py = y + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+  } else if (prio === 1) {
+    ctx.beginPath();
+    ctx.moveTo(x, y - s);
+    ctx.lineTo(x + s * 0.8, y);
+    ctx.lineTo(x, y + s);
+    ctx.lineTo(x - s * 0.8, y);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.fillRect(x - s * 0.18, y - s * 0.9, s * 0.36, s * 1.1);
+    ctx.fillRect(x - s * 0.18, y + s * 0.42, s * 0.36, s * 0.36);
+  }
+};
+
+const WaypointsLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const margin = params.margin ?? 28;
+  const propsRef = useRef({ enabled, margin, xray, onReadout });
+  propsRef.current = { enabled, margin, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const keys = attachNetKeys();
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = 'crosshair';
+
+    const player = { x: WP_W / 2, y: WP_H / 2 };
+    let target: { x: number; y: number } | null = null;
+    let view = { x: 14, y: 98, w: 400, h: 300 };
+    const cam = { x: 0, y: 0 };
+    let objs: WpObj[] = [];
+    let spawnN = 0;
+    let collected = 0;
+    let toast = { text: '', t: -9999, color: '#ffffff' };
+    const pops: { x: number; y: number; t: number; color: string }[] = [];
+
+    const offscreen = (x: number, y: number) => {
+      const sx = x - cam.x;
+      const sy = y - cam.y;
+      return sx < -40 || sx > view.w + 40 || sy < -40 || sy > view.h + 40;
+    };
+    const spawn = (prio: number): WpObj => {
+      const minR = Math.hypot(view.w, view.h) / 2 + 40;
+      for (let i = 0; i < 60; i += 1) {
+        spawnN += 1;
+        const a = netHash01(spawnN * 7919 + 13) * Math.PI * 2;
+        const r = minR + netHash01(spawnN * 104729 + 5) * 700;
+        const x = player.x + Math.cos(a) * r;
+        const y = player.y + Math.sin(a) * r;
+        if (x < 80 || x > WP_W - 80 || y < 80 || y > WP_H - 80) continue;
+        if (!offscreen(x, y)) continue;
+        return { x, y, prio, seed: spawnN };
+      }
+      spawnN += 1;
+      return {
+        x: player.x < WP_W / 2 ? WP_W - 120 : 120,
+        y: player.y < WP_H / 2 ? WP_H - 120 : 120,
+        prio,
+        seed: spawnN,
+      };
+    };
+
+    const onDown = (e: PointerEvent) => {
+      const pt = netPointerLocal(canvas, e);
+      if (pt.x < view.x || pt.x > view.x + view.w || pt.y < view.y || pt.y > view.y + view.h) return;
+      target = {
+        x: w7Clamp(pt.x - view.x + cam.x, WP_PR, WP_W - WP_PR),
+        y: w7Clamp(pt.y - view.y + cam.y, WP_PR, WP_H - WP_PR),
+      };
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+
+    const loop = (now: number) => {
+      const { enabled: on, margin: mg, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+
+      const vx = 14;
+      const vy = 98;
+      const vw = Math.max(200, w - 28);
+      const vh = Math.max(160, h - vy - 36);
+      view = { x: vx, y: vy, w: vw, h: vh };
+
+      // movement
+      const ax = keys.axis();
+      let mx = ax.dx;
+      let my = ax.dy;
+      if (mx !== 0 || my !== 0) target = null;
+      else if (target) {
+        const dx = target.x - player.x;
+        const dy = target.y - player.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 4) target = null;
+        else {
+          mx = dx / d;
+          my = dy / d;
+        }
+      }
+      const mm = Math.hypot(mx, my);
+      if (mm > 0) {
+        player.x = w7Clamp(player.x + (mx / mm) * WP_SPEED * dt, WP_PR, WP_W - WP_PR);
+        player.y = w7Clamp(player.y + (my / mm) * WP_SPEED * dt, WP_PR, WP_H - WP_PR);
+      }
+      cam.x = w7Clamp(player.x - vw / 2, 0, Math.max(0, WP_W - vw));
+      cam.y = w7Clamp(player.y - vh / 2, 0, Math.max(0, WP_H - vh));
+      if (objs.length === 0) objs = [spawn(0), spawn(1), spawn(2)];
+
+      // collect
+      for (let i = 0; i < objs.length; i += 1) {
+        const o = objs[i];
+        if (Math.hypot(o.x - player.x, o.y - player.y) < 22 + WP_PR) {
+          collected += 1;
+          pops.push({ x: o.x, y: o.y, t: now, color: WP_PRIO[o.prio].color });
+          toast = { text: `+1 ${WP_PRIO[o.prio].name} OBJECTIVE`, t: now, color: WP_PRIO[o.prio].color };
+          soundEngine.playKnobTick(1);
+          const np = Math.floor(netHash01(spawnN * 31 + collected * 17) * 3) % 3;
+          objs[i] = spawn(np);
+        }
+      }
+
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · WAYPOINTS & MARKERS',
+        'OPEN FIELD',
+        'WASD / Arrows or click-to-move — 3 objectives are hidden off-screen. Collect them to spawn more!'
+      );
+
+      // ---- world (clipped to viewport)
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(vx, vy, vw, vh);
+      ctx.clip();
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(vx, vy, vw, vh);
+      ctx.translate(vx - cam.x, vy - cam.y);
+      const gx0 = Math.floor(cam.x / 100) * 100;
+      const gy0 = Math.floor(cam.y / 100) * 100;
+      for (let gx = gx0; gx <= cam.x + vw; gx += 100) {
+        ctx.strokeStyle = gx % 500 === 0 ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.04)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(gx, cam.y);
+        ctx.lineTo(gx, cam.y + vh);
+        ctx.stroke();
+        if (gx % 500 === 0) w7Text(ctx, `${Math.round(gx * WP_M_PER_PX)}m`, gx + 4, cam.y + vh - 6, `600 9px ${W7_MONO}`, 'rgba(220,218,226,0.35)');
+      }
+      for (let gy = gy0; gy <= cam.y + vh; gy += 100) {
+        ctx.strokeStyle = gy % 500 === 0 ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.04)';
+        ctx.beginPath();
+        ctx.moveTo(cam.x, gy);
+        ctx.lineTo(cam.x + vw, gy);
+        ctx.stroke();
+        if (gy % 500 === 0) w7Text(ctx, `${Math.round(gy * WP_M_PER_PX)}m`, cam.x + 4, gy - 4, `600 9px ${W7_MONO}`, 'rgba(220,218,226,0.35)');
+      }
+      // ruins / landmarks
+      const ci0 = Math.floor(cam.x / 180) - 1;
+      const cj0 = Math.floor(cam.y / 180) - 1;
+      for (let ci = ci0; ci <= ci0 + Math.ceil(vw / 180) + 2; ci += 1) {
+        for (let cj = cj0; cj <= cj0 + Math.ceil(vh / 180) + 2; cj += 1) {
+          if (ci < 0 || cj < 0 || ci * 180 > WP_W || cj * 180 > WP_H) continue;
+          const n = ci * 1000 + cj + 7;
+          const hv = netHash01(n);
+          if (hv < 0.55) continue;
+          const px = ci * 180 + 90 + (netHash01(n + 1) - 0.5) * 100;
+          const py = cj * 180 + 90 + (netHash01(n + 2) - 0.5) * 100;
+          ctx.strokeStyle = 'rgba(160,158,175,0.28)';
+          ctx.lineWidth = 2;
+          if (hv > 0.8) {
+            ctx.beginPath();
+            ctx.moveTo(px, py - 14);
+            ctx.lineTo(px + 14, py + 10);
+            ctx.lineTo(px - 14, py + 10);
+            ctx.closePath();
+            ctx.stroke();
+          } else {
+            ctx.strokeRect(px - 10, py - 10, 20, 20);
+            ctx.beginPath();
+            ctx.moveTo(px - 10, py - 10);
+            ctx.lineTo(px + 10, py + 10);
+            ctx.stroke();
+          }
+        }
+      }
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(0, 0, WP_W, WP_H);
+      // collect pops
+      for (let i = pops.length - 1; i >= 0; i -= 1) {
+        const k = (now - pops[i].t) / 600;
+        if (k >= 1) {
+          pops.splice(i, 1);
+          continue;
+        }
+        ctx.globalAlpha = 1 - k;
+        ctx.strokeStyle = pops[i].color;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(pops[i].x, pops[i].y, 12 + k * 50, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      if (target) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(target.x - 6, target.y - 6);
+        ctx.lineTo(target.x + 6, target.y + 6);
+        ctx.moveTo(target.x + 6, target.y - 6);
+        ctx.lineTo(target.x - 6, target.y + 6);
+        ctx.stroke();
+      }
+      // player
+      ctx.fillStyle = '#E8E8F0';
+      ctx.strokeStyle = NET_CYAN;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(player.x, player.y, WP_PR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // ---- markers (screen space, viewport-local)
+      const inset = Math.min(mg + WP_CHEV, Math.min(vw, vh) / 2 - 12);
+      const minX = inset;
+      const maxX = vw - inset;
+      const minY = inset;
+      const maxY = vh - inset;
+      const psx = player.x - cam.x;
+      const psy = player.y - cam.y;
+      const sx0 = w7Clamp(psx, minX, maxX);
+      const sy0 = w7Clamp(psy, minY, maxY);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(vx, vy, vw, vh);
+      ctx.clip();
+      ctx.translate(vx, vy);
+
+      if (on && xOn) {
+        ctx.strokeStyle = 'rgba(245,184,46,0.5)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([6, 5]);
+        ctx.strokeRect(minX + 0.5, minY + 0.5, maxX - minX, maxY - minY);
+        ctx.setLineDash([]);
+        w7Text(ctx, `CLAMP RECT · margin ${Math.round(mg)}px + ${WP_CHEV}px marker`, minX + 6, minY + 14, `600 10px ${W7_MONO}`, 'rgba(245,184,46,0.85)');
+      }
+
+      let offCount = 0;
+      let nearestM = Infinity;
+      let visibleCount = 0;
+      const t = now / 1000;
+      objs.forEach((o) => {
+        const col = WP_PRIO[o.prio].color;
+        const osx = o.x - cam.x;
+        const osy = o.y - cam.y;
+        const dpx = Math.hypot(o.x - player.x, o.y - player.y);
+        const distM = dpx * WP_M_PER_PX;
+        nearestM = Math.min(nearestM, distM);
+        const inView = osx >= 0 && osx <= vw && osy >= 0 && osy <= vh;
+        if (inView) visibleCount += 1;
+        else offCount += 1;
+
+        const ddx = osx - sx0;
+        const ddy = osy - sy0;
+        const tx = ddx > 0 ? (maxX - sx0) / ddx : ddx < 0 ? (minX - sx0) / ddx : Infinity;
+        const ty = ddy > 0 ? (maxY - sy0) / ddy : ddy < 0 ? (minY - sy0) / ddy : Infinity;
+        const tEdge = Math.min(tx, ty);
+        const tc = Math.min(1, tEdge);
+        const mxp = sx0 + ddx * tc;
+        const myp = sy0 + ddy * tc;
+        const ang = Math.atan2(ddy, ddx);
+
+        if (!on) {
+          if (inView) {
+            ctx.fillStyle = '#d4d0dc';
+            ctx.beginPath();
+            ctx.moveTo(osx, osy - 8);
+            ctx.lineTo(osx + 7, osy);
+            ctx.lineTo(osx, osy + 8);
+            ctx.lineTo(osx - 7, osy);
+            ctx.closePath();
+            ctx.fill();
+          }
+          return;
+        }
+
+        // X-Ray ray + intersections
+        if (xOn && (!inView || tEdge < 1)) {
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.5;
+          ctx.globalAlpha = 0.8;
+          ctx.beginPath();
+          ctx.moveTo(psx, psy);
+          ctx.lineTo(mxp, myp);
+          ctx.stroke();
+          ctx.globalAlpha = 0.35;
+          ctx.setLineDash([4, 6]);
+          ctx.beginPath();
+          ctx.moveTo(mxp, myp);
+          ctx.lineTo(osx, osy);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 1;
+          // true viewport-edge intersection
+          const vtx = ddx > 0 ? (vw - sx0) / ddx : ddx < 0 ? (0 - sx0) / ddx : Infinity;
+          const vty = ddy > 0 ? (vh - sy0) / ddy : ddy < 0 ? (0 - sy0) / ddy : Infinity;
+          const vt = Math.min(vtx, vty);
+          if (isFinite(vt) && vt < 1) {
+            const ex = sx0 + ddx * vt;
+            const ey = sy0 + ddy * vt;
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(ex - 5, ey - 5);
+            ctx.lineTo(ex + 5, ey + 5);
+            ctx.moveTo(ex + 5, ey - 5);
+            ctx.lineTo(ex - 5, ey + 5);
+            ctx.stroke();
+          }
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.arc(mxp, myp, 4, 0, Math.PI * 2);
+          ctx.fill();
+          const deg = Math.round(((ang * 180) / Math.PI + 360) % 360);
+          w7Text(
+            ctx,
+            `t=${tEdge.toFixed(2)} θ=${deg}°`,
+            w7Clamp(mxp - Math.cos(ang) * 74, 6, vw - 100),
+            w7Clamp(myp - Math.sin(ang) * 46 + 4, 14, vh - 6),
+            `600 10px ${W7_MONO}`,
+            col
+          );
+        }
+
+        // chevron (off-screen / near-edge)
+        const chevA = tEdge < 1 ? w7Clamp(1 - (tEdge - 0.85) / 0.15, 0, 1) : 0;
+        if (chevA > 0.02) {
+          ctx.save();
+          ctx.globalAlpha = chevA;
+          ctx.translate(mxp, myp);
+          ctx.fillStyle = 'rgba(19,19,24,0.95)';
+          ctx.fillRect(-14, -14, 28, 28);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(-13, -13, 26, 26);
+          wpDrawIcon(ctx, o.prio, 0, 0, 8, col);
+          ctx.rotate(ang);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(18, -8);
+          ctx.lineTo(26, 0);
+          ctx.lineTo(18, 8);
+          ctx.stroke();
+          ctx.restore();
+          ctx.globalAlpha = chevA;
+          const lbl = `${Math.round(distM)}m`;
+          ctx.font = `700 12px ${W7_MONO}`;
+          const tw = ctx.measureText(lbl).width + 12;
+          const lx = mxp - Math.cos(ang) * 34;
+          const ly = myp - Math.sin(ang) * 34;
+          ctx.fillStyle = 'rgba(9,9,12,0.9)';
+          ctx.fillRect(lx - tw / 2, ly - 10, tw, 20);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(lx - tw / 2 + 0.5, ly - 9.5, tw - 1, 19);
+          w7Text(ctx, lbl, lx, ly + 4, `700 12px ${W7_MONO}`, '#ffffff', 'center');
+          ctx.globalAlpha = 1;
+        }
+
+        // in-world diamond marker
+        if (inView) {
+          const bob = Math.sin(t * 3 + o.seed) * 3;
+          const pulse = 0.5 + 0.5 * Math.sin(t * 4 + o.seed);
+          ctx.strokeStyle = col;
+          ctx.globalAlpha = 0.35 + 0.35 * pulse;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(osx, osy, 14 + pulse * 6, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = col;
+          ctx.strokeStyle = '#050507';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(osx, osy - 11);
+          ctx.lineTo(osx + 9, osy);
+          ctx.lineTo(osx, osy + 11);
+          ctx.lineTo(osx - 9, osy);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          const lbl = `${Math.round(distM)}m`;
+          ctx.font = `700 12px ${W7_MONO}`;
+          const tw = ctx.measureText(lbl).width + 30;
+          const by = osy - 40 + bob;
+          ctx.fillStyle = 'rgba(9,9,12,0.92)';
+          ctx.fillRect(osx - tw / 2, by, tw, 22);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(osx - tw / 2 + 0.5, by + 0.5, tw - 1, 21);
+          wpDrawIcon(ctx, o.prio, osx - tw / 2 + 11, by + 11, 5, col);
+          w7Text(ctx, lbl, osx + 8, by + 15, `700 12px ${W7_MONO}`, '#ffffff', 'center');
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.moveTo(osx - 5, by + 22);
+          ctx.lineTo(osx + 5, by + 22);
+          ctx.lineTo(osx, by + 29);
+          ctx.closePath();
+          ctx.fill();
+        }
+      });
+
+      if (!on && visibleCount === 0) {
+        w7Text(ctx, 'NO SIGNAL — 0 DIRECTIONAL CUES, WANDERING BLIND', vw / 2, 24, `700 11px ${W7_PIX}`, W7_RED, 'center');
+      } else if (on) {
+        w7Text(ctx, 'EDGE WAYPOINTS ACTIVE', vw / 2, 24, `700 11px ${W7_PIX}`, W7_TEAL, 'center');
+      }
+      if (xOn && on) {
+        w7Text(ctx, 'P = S + d · min(tx, ty)   ·   tx=(Xedge−Sx)/dx   ty=(Yedge−Sy)/dy', 10, vh - 12, `600 10px ${W7_MONO}`, 'rgba(220,218,226,0.7)');
+      }
+      ctx.restore();
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(vx + 0.5, vy + 0.5, vw - 1, vh - 1);
+
+      if (now - toast.t < 1200) {
+        const k = 1 - (now - toast.t) / 1200;
+        ctx.globalAlpha = Math.min(1, k * 2);
+        w7Text(ctx, toast.text, vx + vw / 2, vy + vh / 2 - 40 - (1 - k) * 16, `700 18px ${W7_HEAD}`, toast.color, 'center');
+        ctx.globalAlpha = 1;
+      }
+
+      const nearTxt = isFinite(nearestM) ? `${Math.round(nearestM)}m` : '—';
+      ctx.font = `600 12px ${W7_MONO}`;
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(`ACTIVE WAYPOINTS ${objs.length}   OFF-SCREEN ${offCount}   NEAREST ${nearTxt}   COLLECTED ${collected}`, 18, h - 14);
+      frame += 1;
+      if (frame % 6 === 0) report(`WAYPOINTS ${objs.length} · OFF-SCREEN ${offCount} · NEAREST ${nearTxt}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+      keys.detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 31: SAFE AREA / OVERSCAN (HUD anchors vs. bezel, notch and rounded corners)
+   ---------------------------------------------------------------------------- */
+type SaProfileId = 'tv' | 'phone' | 'desktop';
+const SA_PROFILES: { id: SaProfileId; label: string; short: string; aspect: number }[] = [
+  { id: 'tv', label: 'TV OVERSCAN 90%', short: 'TV OVERSCAN 90%', aspect: 16 / 9 },
+  { id: 'phone', label: 'PHONE NOTCH + BAR', short: 'PHONE NOTCH + BAR', aspect: 9 / 19.5 },
+  { id: 'desktop', label: 'DESKTOP 100%', short: 'DESKTOP 100%', aspect: 16 / 9 },
+];
+
+/** True when the pixel (x, y) inside a fw × fh frame is physically hidden by the display. */
+const saMasked = (profile: SaProfileId, x: number, y: number, fw: number, fh: number): boolean => {
+  if (profile === 'desktop') return false;
+  if (profile === 'tv') return x < 0.05 * fw || x > 0.95 * fw || y < 0.05 * fh || y > 0.95 * fh;
+  const r = 0.13 * fw;
+  if (x < r && y < r) {
+    if (Math.hypot(x - r, y - r) > r) return true;
+  } else if (x > fw - r && y < r) {
+    if (Math.hypot(x - (fw - r), y - r) > r) return true;
+  } else if (x < r && y > fh - r) {
+    if (Math.hypot(x - r, y - (fh - r)) > r) return true;
+  } else if (x > fw - r && y > fh - r) {
+    if (Math.hypot(x - (fw - r), y - (fh - r)) > r) return true;
+  }
+  if (y < 0.042 * fh && Math.abs(x - fw / 2) < 0.19 * fw) return true; // notch
+  if (y > 0.958 * fh) return true; // home-indicator bar
+  return false;
+};
+
+interface SaWidget {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const saLayout = (fw: number, fh: number, insetPct: number): SaWidget[] => {
+  const portrait = fh > fw;
+  const u = portrait ? fw / 10 : fh / 10;
+  const ix = (fw * insetPct) / 100;
+  const iy = (fh * insetPct) / 100;
+  const hp = portrait ? { w: 3.4 * u, h: 0.9 * u } : { w: 4.4 * u, h: 1.0 * u };
+  const mm = portrait ? 2.4 * u : 2.6 * u;
+  const ob = portrait ? { w: 3.0 * u, h: 0.95 * u } : { w: 5.2 * u, h: 0.95 * u };
+  const hb = portrait ? { w: 4.02 * u, h: 0.74 * u } : { w: 5.6 * u, h: 1.0 * u };
+  const am = portrait ? { w: 1.8 * u, h: 0.9 * u } : { w: 2.6 * u, h: 1.1 * u };
+  return [
+    { id: 'health', name: 'HEALTH BAR', x: ix, y: iy, w: hp.w, h: hp.h },
+    { id: 'minimap', name: 'MINIMAP', x: fw - ix - mm, y: iy, w: mm, h: mm },
+    { id: 'objective', name: 'OBJECTIVE', x: (fw - ob.w) / 2, y: iy, w: ob.w, h: ob.h },
+    { id: 'hotbar', name: 'ABILITY HOTBAR', x: (fw - hb.w) / 2, y: fh - iy - hb.h, w: hb.w, h: hb.h },
+    { id: 'ammo', name: 'AMMO', x: fw - ix - am.w, y: fh - iy - am.h, w: am.w, h: am.h },
+  ];
+};
+
+const saRoundRect = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) => {
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.arcTo(x + w, y, x + w, y + r, r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+  ctx.lineTo(x + r, y + h);
+  ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.lineTo(x, y + r);
+  ctx.arcTo(x, y, x + r, y, r);
+  ctx.closePath();
+};
+
+const SafeAreaLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const safeInset = params.safeInset ?? 6;
+  const propsRef = useRef({ enabled, safeInset, xray, onReadout });
+  propsRef.current = { enabled, safeInset, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = 'default';
+
+    let profile: SaProfileId = 'tv';
+    let btns: NetBtn[] = [];
+    let cacheKey = '';
+    let clipInfo: Record<string, { cells: number[]; pct: number; step: number }> = {};
+
+    const onDown = (e: PointerEvent) => {
+      const pt = netPointerLocal(canvas, e);
+      const b = netBtnAt(btns, pt.x, pt.y);
+      if (b && b.id.startsWith('prof-')) {
+        profile = b.id.slice(5) as SaProfileId;
+        soundEngine.playKnobTick(1);
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+    const onKey = (e: KeyboardEvent) => {
+      const tg = e.target as HTMLElement | null;
+      if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA')) return;
+      if (e.code === 'Digit1') profile = 'tv';
+      else if (e.code === 'Digit2') profile = 'phone';
+      else if (e.code === 'Digit3') profile = 'desktop';
+    };
+    window.addEventListener('keydown', onKey);
+
+    let rafId = 0;
+    let frame = 0;
+
+    const loop = (now: number) => {
+      const { enabled: on, safeInset: si, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+      const inset = on ? si : 0;
+      const prof = SA_PROFILES.find((p) => p.id === profile) ?? SA_PROFILES[0];
+
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · SAFE AREA / OVERSCAN',
+        'DISPLAY LAB',
+        'Pick a display — then watch the bezel, notch and rounded corners slice off HUD widgets pinned to the edge.'
+      );
+
+      // preset buttons
+      btns = [];
+      let bx = 14;
+      SA_PROFILES.forEach((p) => {
+        ctx.font = '700 10px "Silkscreen", monospace';
+        const bw = Math.ceil(ctx.measureText(p.label).width) + 26;
+        const b: NetBtn = { id: `prof-${p.id}`, x: bx, y: 82, w: bw, h: 26 };
+        btns.push(b);
+        netDrawBtn(ctx, b, p.label, p.id === profile, W7_TEAL);
+        bx += bw + 8;
+      });
+
+      const panelW = w > 760 ? 236 : 0;
+      const ax = 14;
+      const ay = 120;
+      const aw = w - 28 - (panelW ? panelW + 14 : 0);
+      const ah = Math.max(120, h - ay - 36);
+      let fw = Math.min(aw - 24, (ah - 24) * prof.aspect);
+      fw = Math.max(80, fw);
+      const fh = fw / prof.aspect;
+      const fx = ax + (aw - fw) / 2;
+      const fy = ay + (ah - fh) / 2;
+
+      // cached clip analysis
+      const key = `${profile}|${inset}|${Math.round(fw)}|${Math.round(fh)}`;
+      const widgets = saLayout(fw, fh, inset);
+      if (key !== cacheKey) {
+        cacheKey = key;
+        clipInfo = {};
+        widgets.forEach((wd) => {
+          const step = 3;
+          const cells: number[] = [];
+          let total = 0;
+          for (let yy = wd.y + step / 2; yy < wd.y + wd.h; yy += step) {
+            for (let xx = wd.x + step / 2; xx < wd.x + wd.w; xx += step) {
+              total += 1;
+              if (saMasked(profile, xx, yy, fw, fh)) cells.push(xx - step / 2, yy - step / 2);
+            }
+          }
+          clipInfo[wd.id] = { cells, pct: total ? (cells.length / 2 / total) * 100 : 0, step };
+        });
+      }
+      const clippedCount = widgets.filter((wd) => clipInfo[wd.id].cells.length > 0).length;
+
+      // device chrome
+      ctx.fillStyle = NET_PANEL_2;
+      ctx.fillRect(fx - 8, fy - 8, fw + 16, fh + 16);
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(fx - 7.5, fy - 7.5, fw + 15, fh + 15);
+
+      // ---- frame content
+      ctx.save();
+      ctx.translate(fx, fy);
+      ctx.beginPath();
+      ctx.rect(0, 0, fw, fh);
+      ctx.clip();
+      const grad = ctx.createLinearGradient(0, 0, 0, fh);
+      grad.addColorStop(0, '#16202c');
+      grad.addColorStop(0.62, '#1f3a46');
+      grad.addColorStop(0.621, '#14181e');
+      grad.addColorStop(1, '#0c0e12');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, fw, fh);
+      ctx.fillStyle = 'rgba(8,12,16,0.85)';
+      ctx.beginPath();
+      ctx.moveTo(0, fh * 0.62);
+      ctx.lineTo(fw * 0.18, fh * 0.46);
+      ctx.lineTo(fw * 0.34, fh * 0.58);
+      ctx.lineTo(fw * 0.55, fh * 0.4);
+      ctx.lineTo(fw * 0.78, fh * 0.57);
+      ctx.lineTo(fw, fh * 0.44);
+      ctx.lineTo(fw, fh * 0.62);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(fw / 2 - 8, fh / 2);
+      ctx.lineTo(fw / 2 + 8, fh / 2);
+      ctx.moveTo(fw / 2, fh / 2 - 8);
+      ctx.lineTo(fw / 2, fh / 2 + 8);
+      ctx.stroke();
+
+      // HUD widgets
+      const u = fh > fw ? fw / 10 : fh / 10;
+      const fs = Math.max(7, u * 0.36);
+      widgets.forEach((wd) => {
+        ctx.fillStyle = 'rgba(9,9,12,0.82)';
+        ctx.fillRect(wd.x, wd.y, wd.w, wd.h);
+        ctx.strokeStyle = W7_TEAL;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(wd.x + 0.75, wd.y + 0.75, wd.w - 1.5, wd.h - 1.5);
+        if (wd.id === 'health') {
+          ctx.fillStyle = '#2a1018';
+          ctx.fillRect(wd.x + 4, wd.y + wd.h * 0.52, wd.w - 8, wd.h * 0.3);
+          ctx.fillStyle = W7_RED;
+          ctx.fillRect(wd.x + 4, wd.y + wd.h * 0.52, (wd.w - 8) * 0.78, wd.h * 0.3);
+          w7Text(ctx, 'HP 78 / 100', wd.x + 5, wd.y + wd.h * 0.4, `700 ${fs}px ${W7_MONO}`, '#ffffff');
+        } else if (wd.id === 'minimap') {
+          ctx.strokeStyle = 'rgba(20,184,166,0.5)';
+          ctx.beginPath();
+          ctx.arc(wd.x + wd.w / 2, wd.y + wd.h / 2, wd.w * 0.36, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(wd.x + wd.w / 2 - 2, wd.y + wd.h / 2 - 2, 4, 4);
+          ctx.fillStyle = W7_AMBER;
+          ctx.fillRect(wd.x + wd.w * 0.68, wd.y + wd.h * 0.3, 3, 3);
+          ctx.fillStyle = W7_RED;
+          ctx.fillRect(wd.x + wd.w * 0.3, wd.y + wd.h * 0.66, 3, 3);
+        } else if (wd.id === 'objective') {
+          w7Text(ctx, 'REACH EXTRACTION', wd.x + wd.w / 2, wd.y + wd.h * 0.62, `700 ${fs}px ${W7_MONO}`, W7_AMBER, 'center');
+        } else if (wd.id === 'hotbar') {
+          const gap = wd.w * 0.02;
+          const sw = (wd.w - gap * 6) / 5;
+          for (let i = 0; i < 5; i += 1) {
+            const sx = wd.x + gap + i * (sw + gap);
+            ctx.fillStyle = NET_PANEL_2;
+            ctx.fillRect(sx, wd.y + wd.h * 0.12, sw, wd.h * 0.76);
+            ctx.strokeStyle = i === 1 ? W7_AMBER : NET_LINE;
+            ctx.strokeRect(sx + 0.5, wd.y + wd.h * 0.12 + 0.5, sw - 1, wd.h * 0.76 - 1);
+            w7Text(ctx, String(i + 1), sx + sw / 2, wd.y + wd.h * 0.62, `700 ${fs}px ${W7_MONO}`, 'rgba(220,218,226,0.85)', 'center');
+          }
+        } else {
+          w7Text(ctx, '24 / 90', wd.x + wd.w / 2, wd.y + wd.h * 0.66, `700 ${Math.max(8, fs * 1.25)}px ${W7_MONO}`, '#ffffff', 'center');
+        }
+      });
+
+      // display masks (drawn on top of the HUD — what the bezel hides)
+      ctx.fillStyle = '#000000';
+      if (profile === 'tv') {
+        ctx.fillRect(0, 0, fw, 0.05 * fh);
+        ctx.fillRect(0, fh - 0.05 * fh, fw, 0.05 * fh);
+        ctx.fillRect(0, 0, 0.05 * fw, fh);
+        ctx.fillRect(fw - 0.05 * fw, 0, 0.05 * fw, fh);
+        ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+        ctx.lineWidth = 1;
+        for (let k = -fh; k < fw; k += 10) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, 0, fw, fh);
+          ctx.rect(0.05 * fw, 0.05 * fh, 0.9 * fw, 0.9 * fh);
+          ctx.clip('evenodd');
+          ctx.beginPath();
+          ctx.moveTo(k, fh);
+          ctx.lineTo(k + fh, 0);
+          ctx.stroke();
+          ctx.restore();
+        }
+      } else if (profile === 'phone') {
+        ctx.beginPath();
+        ctx.rect(0, 0, fw, fh);
+        saRoundRect(ctx, 0, 0, fw, fh, 0.13 * fw);
+        ctx.fill('evenodd');
+        ctx.fillRect(fw / 2 - 0.19 * fw, 0, 0.38 * fw, 0.042 * fh);
+        ctx.fillRect(0, 0.958 * fh, fw, 0.042 * fh);
+        ctx.fillStyle = 'rgba(255,255,255,0.7)';
+        ctx.fillRect(fw / 2 - 0.17 * fw, 0.979 * fh - 1.5, 0.34 * fw, 3);
+      }
+
+      // X-Ray: safe-frame guides + red clipped pixels
+      if (xOn) {
+        widgets.forEach((wd) => {
+          const ci = clipInfo[wd.id];
+          if (ci.cells.length === 0) return;
+          ctx.fillStyle = 'rgba(244,91,122,0.8)';
+          for (let i = 0; i < ci.cells.length; i += 2) ctx.fillRect(ci.cells[i], ci.cells[i + 1], ci.step, ci.step);
+          ctx.strokeStyle = W7_RED;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(wd.x - 1, wd.y - 1, wd.w + 2, wd.h + 2);
+          w7Text(ctx, `CLIPPED ${Math.round(ci.pct)}%`, w7Clamp(wd.x + wd.w / 2, 40, fw - 40), wd.y + wd.h + (wd.y > fh / 2 ? -wd.h - 6 : 14), `700 ${Math.max(8, fs)}px ${W7_MONO}`, W7_RED, 'center');
+        });
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = W7_AMBER;
+        ctx.strokeRect(0.025 * fw, 0.025 * fh, 0.95 * fw, 0.95 * fh);
+        ctx.strokeStyle = NET_CYAN;
+        ctx.strokeRect(0.05 * fw, 0.05 * fh, 0.9 * fw, 0.9 * fh);
+        ctx.setLineDash([]);
+        const gfs = Math.max(8, Math.min(10, fw * 0.03));
+        w7Text(ctx, 'ACTION-SAFE 95%', 0.025 * fw + 6, 0.025 * fh + gfs + 8, `700 ${gfs}px ${W7_MONO}`, W7_AMBER);
+        w7Text(ctx, 'TITLE-SAFE 90%', 0.05 * fw + 6, 0.05 * fh + gfs * 2 + 14, `700 ${gfs}px ${W7_MONO}`, NET_CYAN);
+      }
+      ctx.restore();
+      ctx.strokeStyle = on ? W7_TEAL : NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(fx - 0.5, fy - 0.5, fw + 1, fh + 1);
+
+      // right panel — HUD audit
+      if (panelW) {
+        const px = w - 14 - panelW;
+        const py = ay;
+        ctx.fillStyle = NET_PANEL;
+        ctx.fillRect(px, py, panelW, 218);
+        ctx.strokeStyle = NET_LINE;
+        ctx.strokeRect(px + 0.5, py + 0.5, panelW - 1, 217);
+        w7Text(ctx, 'HUD AUDIT', px + 12, py + 22, `700 10px ${W7_PIX}`, W7_TEAL);
+        w7Text(ctx, `${on ? 'INSET ' + si + '% — SAFE' : 'PINNED AT 0% EDGE'}`, px + 12, py + 40, `600 11px ${W7_MONO}`, on ? W7_GREEN : W7_AMBER);
+        widgets.forEach((wd, i) => {
+          const ci = clipInfo[wd.id];
+          const bad = ci.cells.length > 0;
+          const yy = py + 66 + i * 28;
+          ctx.fillStyle = bad ? W7_RED : W7_GREEN;
+          ctx.fillRect(px + 12, yy - 9, 10, 10);
+          w7Text(ctx, wd.name, px + 30, yy, `600 11px ${W7_MONO}`, 'rgba(220,218,226,0.9)');
+          w7Text(ctx, bad ? `✗ ${Math.round(ci.pct)}%` : '✓ SAFE', px + panelW - 12, yy, `700 11px ${W7_MONO}`, bad ? W7_RED : W7_GREEN, 'right');
+        });
+        w7Text(ctx, 'Keys 1 / 2 / 3 switch display', px + 12, py + 206, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+      }
+
+      ctx.font = `600 12px ${W7_MONO}`;
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(`DISPLAY ${prof.short}   CLIPPED HUD ELEMENTS ${clippedCount} / ${widgets.length}   SAFE INSET ${inset}%`, 18, h - 14);
+      frame += 1;
+      if (frame % 6 === 0) report(`${prof.short} · CLIPPED ${clippedCount}/${widgets.length} · INSET ${inset}%`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 32: DEADLOCK FREEDOM (circular wait vs. canonical lock ordering)
+   ---------------------------------------------------------------------------- */
+const DL_NAMES = ['α', 'β'];
+const DL_THREAD_COL = ['#06B6D4', '#F5B82E'];
+
+type DlPhase = 'idle' | 'acq1' | 'hold' | 'acq2' | 'crit';
+interface DlThread {
+  phase: DlPhase;
+  timer: number;
+  order: [number, number];
+  waitingFor: number;
+  ops: number;
+  forceNext: boolean;
+}
+
+const dlRectEdge = (r: { x: number; y: number; w: number; h: number }, tx: number, ty: number) => {
+  const cx = r.x + r.w / 2;
+  const cy = r.y + r.h / 2;
+  const dx = tx - cx;
+  const dy = ty - cy;
+  if (dx === 0 && dy === 0) return { x: cx, y: cy };
+  const s = Math.min(dx !== 0 ? r.w / 2 / Math.abs(dx) : Infinity, dy !== 0 ? r.h / 2 / Math.abs(dy) : Infinity);
+  return { x: cx + dx * s, y: cy + dy * s };
+};
+
+const DeadlockLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const contention = params.contention ?? 70;
+  const propsRef = useRef({ enabled, contention, xray, onReadout });
+  propsRef.current = { enabled, contention, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = 'default';
+
+    const mk = (): DlThread => ({ phase: 'idle', timer: 0.2, order: [0, 1], waitingFor: -1, ops: 0, forceNext: false });
+    const threads: DlThread[] = [mk(), mk()];
+    threads[1].timer = 0.35;
+    const owner = [-1, -1];
+    let deadlocked = false;
+    let deadlocks = 0;
+    let simT = 0;
+    let lastPolicyOn = propsRef.current.enabled;
+    const opTimes: number[] = [];
+    const spark: number[] = [];
+    let sparkAcc = 0;
+    let parity = 0;
+    let btns: NetBtn[] = [];
+    let toast = { text: '', t: -9999, color: '#ffffff' };
+
+    const gap = (c: number) => 0.04 + (1 - c / 100) * 1.1 * (0.3 + Math.random() * 0.7);
+
+    const forceReset = (now: number, text: string) => {
+      owner[0] = -1;
+      owner[1] = -1;
+      threads.forEach((th, i) => {
+        th.phase = 'idle';
+        th.waitingFor = -1;
+        th.forceNext = false;
+        th.timer = 0.15 + i * 0.12;
+      });
+      deadlocked = false;
+      toast = { text, t: now, color: W7_GREEN };
+    };
+
+    const onDown = (e: PointerEvent) => {
+      const pt = netPointerLocal(canvas, e);
+      const b = netBtnAt(btns, pt.x, pt.y);
+      if (!b) return;
+      const now = performance.now();
+      if (b.id === 'trigger') {
+        threads.forEach((th) => {
+          if (th.phase === 'idle') th.timer = 0;
+          else th.forceNext = true;
+        });
+        toast = { text: 'CONTENTION BURST — both threads fire now', t: now, color: W7_AMBER };
+        soundEngine.playKnobTick(1);
+      } else if (b.id === 'reset' && deadlocked) {
+        forceReset(now, 'FORCE RESET — locks released');
+        soundEngine.playKnobTick(1);
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const stepSim = (dt: number, ordered: boolean, c: number) => {
+      simT += dt;
+      parity ^= 1;
+      for (let k = 0; k < 2; k += 1) {
+        const i = k ^ parity;
+        const th = threads[i];
+        switch (th.phase) {
+          case 'idle':
+            th.timer -= dt;
+            if (th.timer <= 0) {
+              th.order = ordered || i === 0 ? [0, 1] : [1, 0];
+              th.phase = 'acq1';
+            }
+            break;
+          case 'acq1':
+            if (owner[th.order[0]] === -1) {
+              owner[th.order[0]] = i;
+              th.waitingFor = -1;
+              th.phase = 'hold';
+              th.timer = 0.05 + Math.random() * 0.07;
+            } else th.waitingFor = th.order[0];
+            break;
+          case 'hold':
+            th.timer -= dt;
+            if (th.timer <= 0) th.phase = 'acq2';
+            break;
+          case 'acq2':
+            if (owner[th.order[1]] === -1) {
+              owner[th.order[1]] = i;
+              th.waitingFor = -1;
+              th.phase = 'crit';
+              th.timer = 0.05;
+            } else th.waitingFor = th.order[1];
+            break;
+          case 'crit':
+            th.timer -= dt;
+            if (th.timer <= 0) {
+              owner[0] = owner[0] === i ? -1 : owner[0];
+              owner[1] = owner[1] === i ? -1 : owner[1];
+              th.ops += 1;
+              opTimes.push(simT);
+              th.phase = 'idle';
+              th.timer = th.forceNext ? 0 : gap(c);
+              th.forceNext = false;
+            }
+            break;
+        }
+      }
+      if (!deadlocked) {
+        for (let i = 0; i < 2; i += 1) {
+          const j = 1 - i;
+          const wi = threads[i].waitingFor;
+          const wj = threads[j].waitingFor;
+          if (wi >= 0 && wj >= 0 && owner[wi] === j && owner[wj] === i) {
+            deadlocked = true;
+            deadlocks += 1;
+            break;
+          }
+        }
+      }
+    };
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+
+    const loop = (now: number) => {
+      const { enabled: ordered, contention: c, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+
+      if (ordered && !lastPolicyOn && deadlocked) forceReset(now, 'RESTARTED WITH CANONICAL LOCK ORDER');
+      lastPolicyOn = ordered;
+
+      const n = Math.max(1, Math.ceil(dt * 120));
+      for (let s = 0; s < n; s += 1) stepSim(dt / n, ordered, c);
+      while (opTimes.length > 0 && opTimes[0] < simT - 1) opTimes.shift();
+      const ops = opTimes.length;
+      sparkAcc += dt;
+      while (sparkAcc >= 0.2) {
+        sparkAcc -= 0.2;
+        spark.push(ops);
+        if (spark.length > 60) spark.shift();
+      }
+
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · DEADLOCK FREEDOM',
+        'GAME SERVER THREADS',
+        'Two workers each need BOTH locks to commit. Hit TRIGGER CONTENTION and watch the lock order decide their fate.'
+      );
+
+      const vx = 14;
+      const vw = w - 28;
+      const btnY = h - 46;
+      const sparkH = 46;
+      const sparkY = btnY - sparkH - 10;
+      const dTop = 92;
+      const dH = Math.max(150, sparkY - dTop - 8);
+      const cardW = Math.min(250, vw * 0.3);
+      const cardH = Math.min(150, dH - 10);
+      const cardY = dTop + (dH - cardH) / 2;
+      const rA = { x: vx, y: cardY, w: cardW, h: cardH };
+      const rB = { x: vx + vw - cardW, y: cardY, w: cardW, h: cardH };
+      const lockW = 110;
+      const lockH = Math.min(62, dH / 3);
+      const lcx = vx + vw / 2;
+      const rL = [
+        { x: lcx - lockW / 2, y: dTop + 4, w: lockW, h: lockH },
+        { x: lcx - lockW / 2, y: dTop + dH - lockH - 4, w: lockW, h: lockH },
+      ];
+      const tRects = [rA, rB];
+
+      // graph edges
+      const flash = 0.5 + 0.5 * Math.sin(now / 130);
+      const cyc = new Set<string>();
+      if (deadlocked) {
+        threads.forEach((th, i) => {
+          if (th.waitingFor >= 0) {
+            cyc.add(`w${i}-${th.waitingFor}`);
+            cyc.add(`h${th.waitingFor}-${owner[th.waitingFor]}`);
+          }
+        });
+      }
+      const drawArrow = (x1: number, y1: number, x2: number, y2: number, col: string, dashed: boolean, lw: number, glow: boolean) => {
+        ctx.save();
+        if (glow) {
+          ctx.shadowColor = '#F45B7A';
+          ctx.shadowBlur = 12 + flash * 10;
+        }
+        ctx.strokeStyle = col;
+        ctx.fillStyle = col;
+        ctx.lineWidth = lw;
+        if (dashed) {
+          ctx.setLineDash([7, 5]);
+          ctx.lineDashOffset = -now / 40;
+        }
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const a = Math.atan2(y2 - y1, x2 - x1);
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - Math.cos(a - 0.4) * 11, y2 - Math.sin(a - 0.4) * 11);
+        ctx.lineTo(x2 - Math.cos(a + 0.4) * 11, y2 - Math.sin(a + 0.4) * 11);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      };
+      if (xOn) {
+        for (let ti = 0; ti < 2; ti += 1) {
+          for (let li = 0; li < 2; li += 1) {
+            const tc = { x: tRects[ti].x + tRects[ti].w / 2, y: tRects[ti].y + tRects[ti].h / 2 };
+            const lc = { x: rL[li].x + rL[li].w / 2, y: rL[li].y + rL[li].h / 2 };
+            const p1 = dlRectEdge(tRects[ti], lc.x, lc.y);
+            const p2 = dlRectEdge(rL[li], tc.x, tc.y);
+            ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+            if (owner[li] === ti) {
+              const red = cyc.has(`h${li}-${ti}`);
+              drawArrow(p2.x, p2.y, p1.x, p1.y, red ? W7_RED : DL_THREAD_COL[ti], false, red ? 3 : 2, red);
+              w7Text(ctx, 'HELD', (p1.x + p2.x) / 2, (p1.y + p2.y) / 2 - 6, `700 10px ${W7_MONO}`, red ? W7_RED : 'rgba(220,218,226,0.8)', 'center');
+            } else if (threads[ti].waitingFor === li) {
+              const red = cyc.has(`w${ti}-${li}`);
+              drawArrow(p1.x, p1.y, p2.x, p2.y, red ? W7_RED : W7_AMBER, true, red ? 3 : 2, red);
+              w7Text(ctx, 'WAIT', (p1.x + p2.x) / 2, (p1.y + p2.y) / 2 - 6, `700 10px ${W7_MONO}`, red ? W7_RED : W7_AMBER, 'center');
+            }
+          }
+        }
+        if (deadlocked) {
+          w7Text(ctx, 'CYCLE:  A → β → B → α → A', lcx, dTop + dH / 2 + 4, `700 11px ${W7_MONO}`, W7_RED, 'center');
+        }
+      }
+
+      // lock tiles
+      rL.forEach((r, li) => {
+        const o = owner[li];
+        const inCyc = deadlocked && o >= 0;
+        ctx.fillStyle = NET_PANEL;
+        ctx.fillRect(r.x, r.y, r.w, r.h);
+        ctx.strokeStyle = inCyc ? W7_RED : o >= 0 ? DL_THREAD_COL[o] : NET_LINE;
+        ctx.lineWidth = inCyc ? 2 + flash : 2;
+        ctx.strokeRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+        w7Text(ctx, `LOCK ${DL_NAMES[li]}`, r.x + r.w / 2, r.y + r.h * 0.42, `700 15px ${W7_HEAD}`, '#ffffff', 'center');
+        w7Text(ctx, o >= 0 ? `HELD BY ${o === 0 ? 'A' : 'B'}` : 'FREE', r.x + r.w / 2, r.y + r.h * 0.78, `700 10px ${W7_MONO}`, o >= 0 ? (inCyc ? W7_RED : DL_THREAD_COL[o]) : W7_GREEN, 'center');
+      });
+
+      // thread cards
+      const names = ['THREAD A · COMBAT', 'THREAD B · TRADE'];
+      threads.forEach((th, i) => {
+        const r = tRects[i];
+        const col = DL_THREAD_COL[i];
+        const blocked = deadlocked && th.waitingFor >= 0;
+        ctx.fillStyle = NET_PANEL;
+        ctx.fillRect(r.x, r.y, r.w, r.h);
+        ctx.strokeStyle = blocked ? W7_RED : col;
+        ctx.lineWidth = blocked ? 2 + flash : 1.5;
+        ctx.strokeRect(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5);
+        ctx.fillStyle = blocked ? 'rgba(244,91,122,0.25)' : 'rgba(255,255,255,0.05)';
+        ctx.fillRect(r.x + 1, r.y + 1, r.w - 2, 24);
+        w7Text(ctx, names[i], r.x + 10, r.y + 17, `700 10px ${W7_PIX}`, blocked ? W7_RED : col);
+        const ord: [number, number] = th.phase === 'idle' ? (ordered || i === 0 ? [0, 1] : [1, 0]) : th.order;
+        w7Text(ctx, `ACQUIRE  ${DL_NAMES[ord[0]]} → ${DL_NAMES[ord[1]]}`, r.x + 10, r.y + 46, `700 13px ${W7_MONO}`, '#ffffff');
+        const state =
+          th.phase === 'idle'
+            ? 'IDLE'
+            : th.phase === 'hold'
+              ? `HOLDING ${DL_NAMES[ord[0]]}`
+              : th.phase === 'crit'
+                ? 'COMMITTING'
+                : th.waitingFor >= 0
+                  ? deadlocked
+                    ? `BLOCKED ON ${DL_NAMES[th.waitingFor]} ∞`
+                    : `WAITING ${DL_NAMES[th.waitingFor]}`
+                  : 'ACQUIRING';
+        w7Text(ctx, state, r.x + 10, r.y + 68, `700 12px ${W7_MONO}`, blocked ? W7_RED : th.waitingFor >= 0 ? W7_AMBER : th.phase === 'idle' ? 'rgba(220,218,226,0.6)' : W7_GREEN);
+        const stage = th.phase === 'idle' ? 0 : th.phase === 'acq1' ? 1 : th.phase === 'hold' ? 2 : th.phase === 'acq2' ? 3 : 4;
+        for (let p = 0; p < 4; p += 1) {
+          ctx.fillStyle = p < stage ? (blocked ? W7_RED : col) : NET_PANEL_2;
+          ctx.fillRect(r.x + 10 + p * 28, r.y + 82, 24, 6);
+        }
+        w7Text(ctx, `OPS COMMITTED ${th.ops}`, r.x + 10, r.y + 112, `600 11px ${W7_MONO}`, 'rgba(220,218,226,0.85)');
+        if (r.h > 130) w7Text(ctx, blocked ? 'frozen — cannot progress' : ordered ? 'canonical order' : 'unordered', r.x + 10, r.y + 132, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+      });
+
+      // throughput panel / banner
+      w7Text(ctx, `${ops}`, vx + vw / 2, dTop + dH / 2 - (xOn && deadlocked ? 14 : 2), `700 30px ${W7_HEAD}`, deadlocked ? W7_RED : ordered ? W7_GREEN : '#ffffff', 'center');
+      w7Text(ctx, 'ops / sec', vx + vw / 2, dTop + dH / 2 + (xOn && deadlocked ? 2 : 14), `600 10px ${W7_MONO}`, 'rgba(220,218,226,0.6)', 'center');
+      if (deadlocked) {
+        const bw = Math.min(340, vw - 2 * cardW - 24);
+        if (bw > 160) {
+          ctx.fillStyle = `rgba(244,91,122,${0.15 + flash * 0.3})`;
+          ctx.fillRect(vx + vw / 2 - bw / 2, dTop + dH / 2 + 24, bw, 28);
+          ctx.strokeStyle = W7_RED;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(vx + vw / 2 - bw / 2 + 1, dTop + dH / 2 + 25, bw - 2, 26);
+          w7Text(ctx, 'DEADLOCKED — CIRCULAR WAIT', vx + vw / 2, dTop + dH / 2 + 43, `700 12px ${W7_PIX}`, W7_RED, 'center');
+        }
+      }
+
+      // throughput sparkline
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(vx, sparkY, vw, sparkH);
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(vx + 0.5, sparkY + 0.5, vw - 1, sparkH - 1);
+      w7Text(ctx, 'THROUGHPUT · LAST 12 s', vx + 8, sparkY + 13, `600 9px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+      const smax = Math.max(12, ...spark);
+      ctx.strokeStyle = deadlocked ? W7_RED : ordered ? W7_GREEN : NET_CYAN;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      spark.forEach((v, k) => {
+        const px = vx + 6 + (k / 59) * (vw - 12);
+        const py = sparkY + sparkH - 5 - (v / smax) * (sparkH - 22);
+        if (k === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+
+      // buttons
+      btns = [];
+      const trig: NetBtn = { id: 'trigger', x: vx, y: btnY, w: 200, h: 30 };
+      btns.push(trig);
+      netDrawBtn(ctx, trig, 'TRIGGER CONTENTION', false, W7_AMBER);
+      if (deadlocked) {
+        const rb: NetBtn = { id: 'reset', x: vx + 210, y: btnY, w: 150, h: 30 };
+        btns.push(rb);
+        ctx.fillStyle = `rgba(244,91,122,${0.25 + flash * 0.4})`;
+        ctx.fillRect(rb.x, rb.y, rb.w, rb.h);
+        netDrawBtn(ctx, rb, 'FORCE RESET', true, W7_RED);
+      }
+
+      if (now - toast.t < 1500) {
+        const k = 1 - (now - toast.t) / 1500;
+        ctx.globalAlpha = Math.min(1, k * 2);
+        w7Text(ctx, toast.text, vx + vw / 2, dTop + dH + 2 - (1 - k) * 8, `700 13px ${W7_HEAD}`, toast.color, 'center');
+        ctx.globalAlpha = 1;
+      }
+
+      const policy = ordered ? 'ORDERED' : 'UNORDERED';
+      ctx.font = `600 12px ${W7_MONO}`;
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(`THROUGHPUT ${ops} ops/s   DEADLOCKS HIT ${deadlocks}   LOCK POLICY ${policy}`, 18, h - 14);
+      frame += 1;
+      if (frame % 6 === 0) report(`${ops} ops/s · DEADLOCKS ${deadlocks} · ${policy}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 33: RACE CONDITIONS (unsynchronized read-modify-write vs. atomic CAS)
+   ---------------------------------------------------------------------------- */
+type RcKind = 'read' | 'compute' | 'write';
+const RC_COL: Record<RcKind, string> = { read: '#06B6D4', compute: '#F5B82E', write: '#A78BFA' };
+const RC_P_COL = ['#06B6D4', '#F5B82E'];
+
+interface RcOp {
+  thread: number;
+  relic: boolean;
+  readyAt: number;
+  phase: RcKind | 'wait';
+  phaseEnd: number;
+  readVal: number;
+  newVal: number;
+  attempt: number;
+  secStart: number;
+  secIdx: number;
+}
+interface RcSeg {
+  thread: number;
+  kind: RcKind;
+  t0: number;
+  t1: number | null;
+  attempt: number;
+  relic: boolean;
+}
+interface RcSec {
+  thread: number;
+  t0: number;
+  t1: number | null;
+  result: string;
+}
+
+const RaceLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const jitter = params.jitter ?? 75;
+  const propsRef = useRef({ enabled, jitter, xray, onReadout });
+  propsRef.current = { enabled, jitter, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = 'default';
+
+    let bank = 1000;
+    let expected = 1000;
+    const wallets = [0, 0];
+    let corruptions = 0;
+    let dupedBanked = 0;
+    let retries = 0;
+    let relicOwner = -1; // -1 = in vault (actual shared variable)
+    let relicClaims: number[] = [];
+    let relicRestockAt = 0;
+    let relicDuped = false;
+    let stress = false;
+    let stressTimer = 0.4;
+    let btns: NetBtn[] = [];
+    const queues: RcOp[][] = [[], []];
+    const current: (RcOp | null)[] = [null, null];
+    const segs: RcSeg[] = [];
+    const secs: RcSec[] = [];
+    const log: { text: string; color: string }[] = [];
+    const pushLog = (text: string, color: string) => {
+      log.unshift({ text, color });
+      if (log.length > 7) log.pop();
+    };
+
+    const jv = (j: number) => 1 + (j / 100) * (Math.random() * 1.6 - 0.8);
+
+    const burst = (now: number, relic: boolean) => {
+      const { jitter: j } = propsRef.current;
+      const skew = 0.02 + (j / 100) * Math.random() * 0.5;
+      for (let t = 0; t < 2; t += 1) {
+        queues[t].push({
+          thread: t,
+          relic,
+          readyAt: now / 1000 + (t === 0 ? 0 : skew),
+          phase: 'wait',
+          phaseEnd: 0,
+          readVal: 0,
+          newVal: 0,
+          attempt: 0,
+          secStart: 0,
+          secIdx: -1,
+        });
+      }
+    };
+
+    const onDown = (e: PointerEvent) => {
+      const pt = netPointerLocal(canvas, e);
+      const b = netBtnAt(btns, pt.x, pt.y);
+      if (!b) return;
+      const now = performance.now();
+      if (b.id === 'withdraw') burst(now, false);
+      else if (b.id === 'relic') {
+        if (relicOwner === -1 && relicClaims.length === 0) burst(now, true);
+      } else if (b.id === 'stress') stress = !stress;
+      soundEngine.playKnobTick(1);
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const beginAttempt = (op: RcOp, tNow: number, j: number) => {
+      op.phase = 'read';
+      op.phaseEnd = tNow + 0.22 * jv(j);
+      segs.push({ thread: op.thread, kind: 'read', t0: tNow, t1: null, attempt: op.attempt, relic: op.relic });
+      secs.push({ thread: op.thread, t0: tNow, t1: null, result: '' });
+      op.secIdx = secs.length - 1;
+    };
+
+    const closeSeg = (op: RcOp, tNow: number) => {
+      for (let i = segs.length - 1; i >= 0; i -= 1) {
+        if (segs[i].thread === op.thread && segs[i].t1 === null) {
+          segs[i].t1 = tNow;
+          return;
+        }
+      }
+    };
+
+    const stepOp = (op: RcOp, tNow: number, atomic: boolean, j: number): boolean => {
+      if (tNow < op.phaseEnd) return false;
+      if (op.phase === 'read') {
+        closeSeg(op, tNow);
+        op.readVal = op.relic ? relicOwner : bank;
+        if (!op.relic && op.readVal < 100) {
+          secs[op.secIdx].t1 = tNow;
+          secs[op.secIdx].result = 'denied';
+          pushLog(`P${op.thread + 1}: DENIED — vault has only ${op.readVal}g`, W7_AMBER);
+          return true;
+        }
+        if (op.relic && op.readVal !== -1) {
+          secs[op.secIdx].t1 = tNow;
+          secs[op.secIdx].result = 'denied';
+          pushLog(`P${op.thread + 1}: relic already taken`, W7_AMBER);
+          return true;
+        }
+        op.phase = 'compute';
+        op.phaseEnd = tNow + 0.16 * jv(j);
+        segs.push({ thread: op.thread, kind: 'compute', t0: tNow, t1: null, attempt: op.attempt, relic: op.relic });
+      } else if (op.phase === 'compute') {
+        closeSeg(op, tNow);
+        op.newVal = op.relic ? op.thread : op.readVal - 100;
+        op.phase = 'write';
+        op.phaseEnd = tNow + 0.22 * jv(j);
+        segs.push({ thread: op.thread, kind: 'write', t0: tNow, t1: null, attempt: op.attempt, relic: op.relic });
+      } else if (op.phase === 'write') {
+        closeSeg(op, tNow);
+        const cur = op.relic ? relicOwner : bank;
+        if (atomic && cur !== op.readVal) {
+          // CAS failed — retry from a fresh read
+          op.attempt += 1;
+          retries += 1;
+          secs[op.secIdx].t1 = tNow;
+          secs[op.secIdx].result = 'retry';
+          if (op.relic) {
+            pushLog(`P${op.thread + 1}: CAS failed — relic ALREADY CLAIMED`, W7_AMBER);
+            return true;
+          }
+          pushLog(`P${op.thread + 1}: CAS failed (saw ${op.readVal}, now ${cur}) → retry`, W7_AMBER);
+          beginAttempt(op, tNow, j);
+          return false;
+        }
+        const lost = cur !== op.readVal;
+        if (op.relic) {
+          relicOwner = op.thread;
+          relicClaims.push(op.thread);
+          pushLog(`P${op.thread + 1}: relic claim committed`, lost ? W7_RED : W7_GREEN);
+        } else {
+          bank = op.newVal;
+          wallets[op.thread] += 100;
+          expected -= 100;
+          if (lost) {
+            corruptions += 1;
+            pushLog(`P${op.thread + 1}: wrote ${op.newVal} over ${cur} — LOST UPDATE`, W7_RED);
+          } else pushLog(`P${op.thread + 1}: withdrew 100g → ${op.newVal}g`, W7_GREEN);
+        }
+        secs[op.secIdx].t1 = tNow;
+        secs[op.secIdx].result = lost ? 'lost' : 'ok';
+        return true;
+      }
+      return false;
+    };
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+
+    const loop = (now: number) => {
+      const { enabled: atomic, jitter: j, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const tNow = now / 1000;
+
+      // schedule queued ops
+      for (let t = 0; t < 2; t += 1) {
+        if (!current[t] && queues[t].length > 0 && tNow >= queues[t][0].readyAt) {
+          const op = queues[t].shift()!;
+          current[t] = op;
+          beginAttempt(op, tNow, j);
+        }
+        const op = current[t];
+        if (op && stepOp(op, tNow, atomic, j)) current[t] = null;
+      }
+      const busy = current[0] || current[1] || queues[0].length > 0 || queues[1].length > 0;
+
+      // relic resolution + restock
+      if (relicClaims.length > 0 && !busy) {
+        if (relicClaims.length > 1) {
+          corruptions += 1;
+          relicDuped = true;
+          pushLog(`RELIC DUPED ×${relicClaims.length} — unique item cloned!`, W7_RED);
+        }
+        relicRestockAt = tNow + 2.4;
+        relicClaims = [];
+      }
+      if (relicRestockAt > 0 && tNow >= relicRestockAt && !busy) {
+        relicOwner = -1;
+        relicRestockAt = 0;
+        relicDuped = false;
+      }
+
+      // vault restock when drained (idle only)
+      if (!busy && (expected < 100 || bank < 100)) {
+        dupedBanked += Math.max(0, bank - expected);
+        bank = 1000;
+        expected = 1000;
+        pushLog('VAULT RESTOCKED to 1000g (audit window reset)', 'rgba(220,218,226,0.7)');
+      }
+
+      // auto stress
+      if (stress) {
+        stressTimer -= dt;
+        if (stressTimer <= 0 && !busy) {
+          burst(now, false);
+          stressTimer = 0.9;
+        }
+      }
+
+      const dupedNow = Math.max(0, bank - expected);
+
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · RACE CONDITIONS',
+        'GUILD BANK',
+        'Two players hit the shared vault at the same instant. Is every withdrawal accounted for?'
+      );
+
+      const vx = 14;
+      const vw = w - 28;
+      const cardY = 90;
+      const cardH = 150;
+      const sideW = Math.min(230, vw * 0.27);
+      const midX = vx + sideW + 12;
+      const midW = vw - 2 * sideW - 24;
+      const stateTxt = (t: number) => {
+        const op = current[t];
+        if (!op) return queues[t].length > 0 ? 'QUEUED' : 'IDLE';
+        if (op.phase === 'wait') return 'QUEUED';
+        const base = op.phase === 'read' ? 'READING' : op.phase === 'compute' ? 'COMPUTING' : 'WRITING';
+        return op.attempt > 0 ? `${base} ↻${op.attempt}` : base;
+      };
+      for (let t = 0; t < 2; t += 1) {
+        const x = t === 0 ? vx : vx + vw - sideW;
+        ctx.fillStyle = NET_PANEL;
+        ctx.fillRect(x, cardY, sideW, cardH);
+        ctx.strokeStyle = RC_P_COL[t];
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x + 0.75, cardY + 0.75, sideW - 1.5, cardH - 1.5);
+        w7Text(ctx, `PLAYER ${t + 1}`, x + 12, cardY + 22, `700 11px ${W7_PIX}`, RC_P_COL[t]);
+        w7Text(ctx, `${wallets[t]}g`, x + 12, cardY + 62, `700 28px ${W7_HEAD}`, '#ffffff');
+        w7Text(ctx, 'WALLET PAYOUTS', x + 12, cardY + 80, `600 9px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+        const st = stateTxt(t);
+        w7Text(ctx, st, x + 12, cardY + 108, `700 13px ${W7_MONO}`, st === 'IDLE' ? 'rgba(220,218,226,0.55)' : st.includes('↻') ? W7_AMBER : W7_GREEN);
+        const op = current[t];
+        const ph = op ? (op.phase === 'read' ? 1 : op.phase === 'compute' ? 2 : op.phase === 'write' ? 3 : 0) : 0;
+        ['R', 'C', 'W'].forEach((lbl, k) => {
+          ctx.fillStyle = k < ph ? RC_COL[(['read', 'compute', 'write'] as RcKind[])[k]] : NET_PANEL_2;
+          ctx.fillRect(x + 12 + k * 40, cardY + 120, 34, 18);
+          w7Text(ctx, lbl, x + 29 + k * 40, cardY + 133, `700 10px ${W7_MONO}`, k < ph ? '#050507' : 'rgba(220,218,226,0.5)', 'center');
+        });
+      }
+
+      // vault
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(midX, cardY, midW, cardH);
+      const bad = dupedNow > 0;
+      ctx.strokeStyle = bad ? W7_RED : atomic ? W7_GREEN : NET_LINE;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(midX + 1, cardY + 1, midW - 2, cardH - 2);
+      w7Text(ctx, 'SHARED GUILD BANK', midX + 12, cardY + 20, `700 10px ${W7_PIX}`, W7_AMBER);
+      w7Text(ctx, `${bank}g`, midX + 12, cardY + 62, `700 36px ${W7_HEAD}`, '#ffffff');
+      w7Text(ctx, `EXPECTED ${expected}g`, midX + 12, cardY + 86, `700 12px ${W7_MONO}`, W7_GREEN);
+      w7Text(
+        ctx,
+        bad ? `ACTUAL ${bank}g — +${dupedNow}g DUPED!` : `ACTUAL ${bank}g — OK`,
+        midX + 12,
+        cardY + 106,
+        `700 12px ${W7_MONO}`,
+        bad ? W7_RED : W7_GREEN
+      );
+      // relic slot
+      const rx = midX + midW - 128;
+      const ry = cardY + 34;
+      ctx.fillStyle = NET_PANEL_2;
+      ctx.fillRect(rx, ry, 112, 84);
+      ctx.strokeStyle = relicDuped ? W7_RED : relicOwner >= 0 ? RC_P_COL[relicOwner] : W7_AMBER;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(rx + 0.75, ry + 0.75, 110.5, 82.5);
+      w7Text(ctx, 'UNIQUE RELIC', rx + 56, ry + 14, `700 9px ${W7_PIX}`, 'rgba(220,218,226,0.7)', 'center');
+      if (relicOwner === -1) {
+        ctx.fillStyle = W7_AMBER;
+        ctx.beginPath();
+        ctx.moveTo(rx + 56, ry + 24);
+        ctx.lineTo(rx + 70, ry + 42);
+        ctx.lineTo(rx + 56, ry + 60);
+        ctx.lineTo(rx + 42, ry + 42);
+        ctx.closePath();
+        ctx.fill();
+        w7Text(ctx, 'IN VAULT', rx + 56, ry + 76, `700 10px ${W7_MONO}`, W7_AMBER, 'center');
+      } else {
+        const holders = relicClaims.length > 0 ? relicClaims : [relicOwner];
+        const dup = relicDuped || holders.length > 1;
+        w7Text(ctx, dup ? `OWNED ×${holders.length}` : `P${relicOwner + 1} OWNS`, rx + 56, ry + 48, `700 12px ${W7_MONO}`, dup ? W7_RED : RC_P_COL[relicOwner], 'center');
+        w7Text(ctx, dup ? 'DUPED!' : 'UNIQUE ✓', rx + 56, ry + 70, `700 11px ${W7_MONO}`, dup ? W7_RED : W7_GREEN, 'center');
+      }
+
+      // buttons
+      btns = [];
+      const by = cardY + cardH + 10;
+      const bw1 = Math.min(250, vw * 0.4);
+      const b1: NetBtn = { id: 'withdraw', x: vx, y: by, w: bw1, h: 30 };
+      const b2: NetBtn = { id: 'relic', x: vx + bw1 + 8, y: by, w: 190, h: 30 };
+      const b3: NetBtn = { id: 'stress', x: vx + bw1 + 206, y: by, w: 170, h: 30 };
+      btns.push(b1, b2, b3);
+      netDrawBtn(ctx, b1, 'CONCURRENT WITHDRAW (−100g)', false, W7_AMBER);
+      netDrawBtn(ctx, b2, 'CLAIM RELIC (×2)', false, W7_AMBER);
+      netDrawBtn(ctx, b3, stress ? 'AUTO-STRESS: ON' : 'AUTO-STRESS: OFF', stress, W7_RED);
+
+      // lower panel: X-Ray timeline or event log
+      const py = by + 40;
+      const ph2 = Math.max(80, h - py - 34);
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(vx, py, vw, ph2);
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(vx + 0.5, py + 0.5, vw - 1, ph2 - 1);
+      if (xOn) {
+        const tlX = vx + 92;
+        const tlW = vw - 92 - 14;
+        const span = 4;
+        const tx = (t: number) => tlX + ((t - (tNow - span)) / span) * tlW;
+        w7Text(ctx, 'READ → COMPUTE → WRITE TIMELINE', vx + 10, py + 16, `700 9px ${W7_PIX}`, 'rgba(220,218,226,0.75)');
+        const laneH = Math.min(30, (ph2 - 52) / 2);
+        const laneY = [py + 28, py + 28 + laneH + 10];
+        // legend
+        (['read', 'compute', 'write'] as RcKind[]).forEach((k, i) => {
+          ctx.fillStyle = RC_COL[k];
+          ctx.fillRect(vx + vw - 250 + i * 82, py + 8, 10, 10);
+          w7Text(ctx, k.toUpperCase(), vx + vw - 236 + i * 82, py + 17, `600 9px ${W7_MONO}`, 'rgba(220,218,226,0.8)');
+        });
+        for (let t = 0; t < 2; t += 1) {
+          ctx.fillStyle = NET_PANEL_2;
+          ctx.fillRect(tlX, laneY[t], tlW, laneH);
+          w7Text(ctx, `THREAD ${t + 1}`, vx + 10, laneY[t] + laneH / 2 + 4, `700 10px ${W7_MONO}`, RC_P_COL[t]);
+        }
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(tlX, py + 22, tlW, ph2 - 26);
+        ctx.clip();
+        // collisions
+        secs.forEach((a, ia) => {
+          for (let ib = ia + 1; ib < secs.length; ib += 1) {
+            const b = secs[ib];
+            if (a.thread === b.thread) continue;
+            const s0 = Math.max(a.t0, b.t0);
+            const s1 = Math.min(a.t1 ?? tNow, b.t1 ?? tNow);
+            if (s1 > s0) {
+              const x0 = tx(s0);
+              const x1 = tx(s1);
+              ctx.fillStyle = 'rgba(244,91,122,0.28)';
+              ctx.fillRect(x0, laneY[0] - 4, x1 - x0, laneY[1] + laneH - laneY[0] + 8);
+              ctx.strokeStyle = W7_RED;
+              ctx.lineWidth = 1;
+              ctx.setLineDash([4, 3]);
+              ctx.strokeRect(x0 + 0.5, laneY[0] - 3.5, x1 - x0, laneY[1] + laneH - laneY[0] + 7);
+              ctx.setLineDash([]);
+            }
+          }
+        });
+        segs.forEach((s) => {
+          const x0 = tx(s.t0);
+          const x1 = tx(s.t1 ?? tNow);
+          if (x1 < tlX - 4) return;
+          const yy = laneY[s.thread];
+          ctx.fillStyle = RC_COL[s.kind];
+          ctx.fillRect(x0, yy + 2, Math.max(1, x1 - x0 - 1), laneH - 4);
+          if (x1 - x0 > 34) w7Text(ctx, `${s.relic ? 'R·' : ''}${s.kind.toUpperCase().slice(0, 1)}${s.attempt > 0 ? '↻' + s.attempt : ''}`, x0 + 4, yy + laneH / 2 + 4, `700 10px ${W7_MONO}`, '#050507');
+        });
+        secs.forEach((s) => {
+          if (s.t1 === null || !s.result || s.result === 'ok') return;
+          const col = s.result === 'lost' ? W7_RED : W7_AMBER;
+          w7Text(ctx, s.result === 'lost' ? 'LOST UPDATE' : s.result === 'retry' ? 'CAS RETRY ↻' : 'DENIED', tx(s.t1) - 4, laneY[s.thread] - 5, `700 9px ${W7_MONO}`, col, 'right');
+        });
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(tx(tNow) - 0.5, py + 22);
+        ctx.lineTo(tx(tNow) - 0.5, py + ph2 - 4);
+        ctx.stroke();
+        ctx.restore();
+        w7Text(ctx, 'red band = overlapping critical sections', vx + 10, py + ph2 - 8, `500 9px ${W7_MONO}`, W7_RED);
+        while (segs.length > 0 && (segs[0].t1 ?? tNow) < tNow - span - 1) segs.shift();
+        while (secs.length > 0 && (secs[0].t1 ?? tNow) < tNow - span - 1) secs.shift();
+      } else {
+        w7Text(ctx, 'EVENT LOG', vx + 10, py + 16, `700 9px ${W7_PIX}`, 'rgba(220,218,226,0.75)');
+        log.slice(0, Math.max(1, Math.floor((ph2 - 30) / 18))).forEach((l, i) => {
+          w7Text(ctx, l.text, vx + 10, py + 38 + i * 18, `600 11px ${W7_MONO}`, l.color);
+        });
+        // keep timeline buffers bounded when X-Ray is off
+        while (segs.length > 0 && (segs[0].t1 ?? tNow) < tNow - 5) segs.shift();
+        while (secs.length > 0 && (secs[0].t1 ?? tNow) < tNow - 5) secs.shift();
+      }
+
+      const mode = atomic ? 'ATOMIC' : 'UNSAFE';
+      const dupTotal = dupedBanked + dupedNow;
+      ctx.font = `600 12px ${W7_MONO}`;
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(`EXPECTED ${expected}g   ACTUAL ${bank}g   CORRUPTIONS ${corruptions} / DUPED ${dupTotal}g   SYNC ${mode}${atomic ? `   CAS RETRIES ${retries}` : ''}`, 18, h - 14);
+      frame += 1;
+      if (frame % 6 === 0) report(`${expected}g vs ${bank}g · ERRORS ${corruptions} · ${mode}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
    STAGE ROUTER
    ============================================================================ */
 export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
@@ -11272,6 +12994,14 @@ export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
       return <InputToPhotonLab {...props} />;
     case 'contextual-prompts':
       return <ContextualPromptsLab {...props} />;
+    case 'waypoints-markers':
+      return <WaypointsLab {...props} />;
+    case 'safe-area-overscan':
+      return <SafeAreaLab {...props} />;
+    case 'deadlock-freedom':
+      return <DeadlockLab {...props} />;
+    case 'race-conditions':
+      return <RaceLab {...props} />;
     default:
       return <ClientPredictionLab {...props} />;
   }

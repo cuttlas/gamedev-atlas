@@ -37,8 +37,8 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rawCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const propsRef = useRef({ pedals, soloId, bypassAll, xray, abTwin, activeLabel });
-  propsRef.current = { pedals, soloId, bypassAll, xray, abTwin, activeLabel };
+  const propsRef = useRef({ sceneId, pedals, soloId, bypassAll, xray, abTwin, activeLabel });
+  propsRef.current = { sceneId, pedals, soloId, bypassAll, xray, abTwin, activeLabel };
 
   const callbacksRef = useRef({ onReadouts, onBypassChange, onToggleXray });
   callbacksRef.current = { onReadouts, onBypassChange, onToggleXray };
@@ -138,6 +138,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       accumulator += frameDt;
 
       const {
+        sceneId: curSceneId,
         pedals: pCfg,
         soloId: sId,
         bypassAll: bAll,
@@ -225,8 +226,13 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       if (readoutFrame % 4 === 0) {
         const nextReadouts: Record<string, string> = {};
         for (const mod of BUILT_PLATFORMER_CONCEPTS) {
-          const r = mainSim.getReadout(mod.id);
-          if (r) nextReadouts[mod.id] = r;
+          if (!pCfg[mod.id]?.enabled && mod.id !== curSceneId) continue;
+          try {
+            const r = mainSim.getReadout(mod.id);
+            if (r) nextReadouts[mod.id] = r;
+          } catch {
+            // Never let a telemetry readout exception kill the simulation loop
+          }
         }
         callbacksRef.current.onReadouts(nextReadouts);
       }

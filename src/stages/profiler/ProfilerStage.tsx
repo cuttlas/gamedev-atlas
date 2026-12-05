@@ -10270,6 +10270,1433 @@ const VisualQaLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
   return <canvas ref={canvasRef} className="stage-canvas" />;
 };
 
+/* ============================================================================
+   LAB 30: INDIRECT DRAWS (MultiDrawIndexedIndirect vs N CPU DrawIndexed calls)
+   ============================================================================ */
+// Direct: the CPU validates + records one DrawIndexed packet per mesh bucket
+// every frame (cost grows linearly with N). Indirect: draw arguments live in a
+// contiguous GPU buffer (DrawIndexedIndirectCommand, 5 x u32 = 20 bytes) and the
+// CPU records ONE MultiDrawIndexedIndirect(count = N). Culled buckets simply have
+// instanceCount = 0, so the GPU skips them without any CPU involvement.
+const ID_MAX = 200;
+const ID_COLORS = ['#3b82f6', '#34d399', '#f59e0b', '#e879f9', '#22d3ee'];
+const ID_TYPE_NAMES = ['CRATE', 'ROCK', 'TREE', 'HOUSE', 'TOWER'];
+const ID_INDEX_COUNT = [36, 96, 240, 576, 1200];
+const ID_FIRST_INDEX = [0, 36, 132, 372, 948];
+const ID_BASE_VERTEX = [0, 24, 88, 248, 632];
+const ID_PACKET_BYTES = 64; // DrawIndexed packet + pipeline/descriptor state in the CPU command buffer
+const ID_ARGS_BYTES = 20; // DrawIndexedIndirectCommand
+const ID_TYPE = Array.from({ length: ID_MAX }, (_, i) => Math.min(4, Math.floor(hash01(i * 3.7 + 1) * 5)));
+const ID_INST = Array.from({ length: ID_MAX }, (_, i) => 6 + Math.floor(hash01(i * 1.3 + 5) * 58));
+const idHex = (v: number) => v.toString(16).toUpperCase().padStart(4, '0');
+
+const IndirectDrawsLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, n: params.buckets ?? 90, xray, onReadout });
+  propsRef.current = { enabled, n: params.buckets ?? 90, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const instCount = new Uint16Array(ID_MAX);
+    const firstInst = new Uint32Array(ID_MAX);
+    const smooth = { cpu: 19, gpu: 4, fps: 52, kb: 5.6 };
+    let time = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      const { enabled: on, n: nRaw, xray: xOn, onReadout: report } = propsRef.current;
+      const n = clampN(Math.round(nRaw), 1, ID_MAX);
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- camera footprint + GPU-style culling -> the real args buffer ---
+      const cols = Math.ceil(Math.sqrt(n * 1.5));
+      const rows = Math.ceil(n / cols);
+      const cx = (cols - 1) / 2 + Math.sin(time * 0.55) * cols * 0.28;
+      const cy = (rows - 1) / 2 + Math.cos(time * 0.37) * rows * 0.2;
+      const hw = Math.max(1.2, cols * 0.34);
+      const hh = Math.max(1.2, rows * 0.5);
+      let running = 0;
+      let visN = 0;
+      let visInst = 0;
+      for (let i = 0; i < n; i++) {
+        const gx = i % cols;
+        const gy = Math.floor(i / cols);
+        const inside = ((gx - cx) / hw) ** 2 + ((gy - cy) / hh) ** 2 <= 1;
+        instCount[i] = inside ? ID_INST[i] : 0;
+        firstInst[i] = running;
+        running += instCount[i];
+        if (inside) {
+          visN++;
+          visInst += ID_INST[i];
+        }
+      }
+
+      // --- cost model ---
+      const cpuMs = on ? 0.5 + n * 0.0033 : 0.9 + n * 0.2;
+      const gpuMs = 1.5 + 0.045 * n * (0.4 + 0.6 * (visN / n));
+      const jitter = 1 + (hash01(frame * 0.37) - 0.5) * 0.04;
+      const ks = 1 - Math.exp(-8 * dt);
+      smooth.cpu += (cpuMs * jitter - smooth.cpu) * ks;
+      smooth.gpu += (gpuMs - smooth.gpu) * ks;
+      const fpsT = Math.min(240, 1000 / Math.max(cpuMs, gpuMs));
+      smooth.fps += (fpsT - smooth.fps) * ks;
+      const kbT = on ? ID_PACKET_BYTES / 1024 : (n * ID_PACKET_BYTES) / 1024;
+      smooth.kb += (kbT - smooth.kb) * ks;
+
+      // CPU recording cursor (slowed 14x so the eye can follow it)
+      const cycleMs = Math.max(120, cpuMs * 14);
+      const cursorFrac = ((time * 1000) / cycleMs) % 1;
+      const cursor = on ? n : Math.floor(cursorFrac * n);
+
+      // --- scene panel ---
+      const sx0 = 18;
+      const sy0 = 92;
+      const sw = clampN(Math.min(w * 0.5, 640), 200, w - 36);
+      const sh = Math.max(120, h - sy0 - 56);
+      ctx.fillStyle = '#0d0d12';
+      ctx.fillRect(sx0, sy0, sw, sh);
+      ctx.strokeStyle = '#282834';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(sx0 + 0.5, sy0 + 0.5, sw - 1, sh - 1);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(sx0, sy0, sw, sh);
+      ctx.clip();
+      const c = Math.max(6, Math.min(34, (sw - 24) / (cols + rows), (sh - 64) / ((cols + rows) * 0.5 + 1.4)));
+      const ox = sx0 + sw / 2 - ((cols - rows) * c) / 2;
+      const spanH = (cols + rows - 2) * c * 0.5;
+      const oy = sy0 + 30 + (sh - 60 - spanH) / 2 + c;
+      const proj = (gx: number, gy: number): [number, number] => [ox + (gx - gy) * c, oy + (gx + gy) * c * 0.5];
+      for (let gy = 0; gy < rows; gy++) {
+        for (let gx = 0; gx < cols; gx++) {
+          const i = gy * cols + gx;
+          if (i >= n) break;
+          const [px, py] = proj(gx, gy);
+          const t = ID_TYPE[i];
+          const H = c * (0.35 + 0.22 * t);
+          const live = instCount[i] > 0;
+          if (live) {
+            const col = ID_COLORS[t];
+            drawIsoBox(ctx, px, py - H, c * 0.82, H, col, shadeHex(col, 0.72), shadeHex(col, 0.5));
+          } else {
+            drawIsoBox(ctx, px, py - H * 0.5, c * 0.82, H * 0.5, '#1a1a22', '#14141b', '#101016');
+          }
+          const recorded = !on && i < cursor;
+          const current = !on && i === cursor;
+          if (recorded || current) {
+            ctx.strokeStyle = current ? '#ffffff' : 'rgba(34,211,238,0.55)';
+            ctx.lineWidth = current ? 2 : 1;
+            ctx.beginPath();
+            ctx.moveTo(px, py - H - c * 0.41);
+            ctx.lineTo(px + c * 0.82, py - H);
+            ctx.lineTo(px, py - H + c * 0.41);
+            ctx.lineTo(px - c * 0.82, py - H);
+            ctx.closePath();
+            ctx.stroke();
+          } else if (on && live) {
+            ctx.strokeStyle = `rgba(34,211,238,${0.18 + 0.35 * Math.max(0, Math.sin(time * 5 - gx * 0.3))})`;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(px, py - H - c * 0.41);
+            ctx.lineTo(px + c * 0.82, py - H);
+            ctx.lineTo(px, py - H + c * 0.41);
+            ctx.lineTo(px - c * 0.82, py - H);
+            ctx.closePath();
+            ctx.stroke();
+          }
+          if (xOn && c >= 13) {
+            ctx.fillStyle = live ? '#ffffff' : '#f45b7a';
+            ctx.font = '700 8px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(live ? `${instCount[i]}` : '×', px, py - H + 3);
+            ctx.textAlign = 'left';
+          }
+        }
+      }
+      // camera footprint (the GPU culling volume)
+      ctx.strokeStyle = 'rgba(52,211,153,0.8)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      for (let k = 0; k <= 48; k++) {
+        const a = (k / 48) * Math.PI * 2;
+        const [qx, qy] = proj(cx + hw * Math.cos(a), cy + hh * Math.sin(a));
+        if (k === 0) ctx.moveTo(qx, qy);
+        else ctx.lineTo(qx, qy);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+      ctx.fillStyle = 'rgba(9,9,12,0.82)';
+      ctx.fillRect(sx0 + 8, sy0 + 8, 262, 20);
+      ctx.fillStyle = '#c9c7d0';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.fillText(`${n} BUCKETS · ${visN} VISIBLE · ${n - visN} CULLED (0 INSTANCES)`, sx0 + 14, sy0 + 22);
+
+      // --- right panel ---
+      const rx = sx0 + sw + 16;
+      const rw = w - 18 - rx;
+      if (rw > 180) {
+        // command buffer visualizer
+        ctx.fillStyle = on ? '#22d3ee' : '#f5b82e';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText(
+          on ? `GPU INDIRECT-ARGS BUFFER · ${n} × ${ID_ARGS_BYTES} B (VRAM, ${((n * ID_ARGS_BYTES) / 1024).toFixed(1)} KB)` : `CPU COMMAND BUFFER · ${n} × DrawIndexed PACKETS`,
+          rx,
+          sy0 + 9
+        );
+        const gridY = sy0 + 16;
+        const cellCols = Math.max(10, Math.floor(rw / 9));
+        const cs = rw / cellCols;
+        const cellRows = Math.ceil(n / cellCols);
+        for (let i = 0; i < n; i++) {
+          const cxp = rx + (i % cellCols) * cs;
+          const cyp = gridY + Math.floor(i / cellCols) * cs;
+          let col = '#1a1a22';
+          if (on) col = instCount[i] > 0 ? '#34d399' : '#5a2430';
+          else if (i < cursor) col = '#3b82f6';
+          else if (i === cursor) col = '#ffffff';
+          ctx.fillStyle = col;
+          ctx.fillRect(cxp + 0.5, cyp + 0.5, cs - 1, cs - 1);
+        }
+        const gridBottom = gridY + cellRows * cs;
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '500 9px "JetBrains Mono", monospace';
+        ctx.fillText(
+          on ? `CPU RECORDS 1 CALL: MultiDrawIndexedIndirect(count=${n}) → GPU walks the buffer` : `CPU LOOP: validate + record draw ${Math.min(n, cursor + 1)} / ${n} (slowed 14×)`,
+          rx,
+          gridBottom + 12
+        );
+
+        // CPU time bar vs budget
+        const by = gridBottom + 24;
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText('CPU DRAW-SUBMISSION TIME', rx, by + 8);
+        const axis = 44;
+        ctx.fillStyle = '#14141b';
+        ctx.fillRect(rx, by + 14, rw, 18);
+        ctx.fillStyle = on ? '#34d399' : smooth.cpu > FRAME_BUDGET_MS ? '#f45b7a' : '#f5b82e';
+        ctx.fillRect(rx, by + 14, Math.min(rw, (smooth.cpu / axis) * rw), 18);
+        ctx.strokeStyle = '#282834';
+        ctx.strokeRect(rx + 0.5, by + 14.5, rw - 1, 17);
+        const bx = rx + (FRAME_BUDGET_MS / axis) * rw;
+        ctx.strokeStyle = '#ffffff';
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(bx, by + 11);
+        ctx.lineTo(bx, by + 36);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#c9c7d0';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText(`${smooth.cpu.toFixed(1)} ms · 16.6 ms budget`, rx + 6, by + 27);
+
+        // X-Ray: hex inspection of DrawIndexedIndirectCommand
+        if (xOn) {
+          const ty = by + 50;
+          ctx.fillStyle = '#22d3ee';
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText(on ? 'DrawIndexedIndirectCommand[] · u32 HEX' : 'RECORDED DrawIndexed ARGS · u32 HEX', rx, ty + 8);
+          ctx.fillStyle = '#6b6b76';
+          ctx.font = '700 9px "JetBrains Mono", monospace';
+          ctx.fillText('SLOT  indexCnt instCnt  firstIdx baseVtx firstIns', rx, ty + 22);
+          const rowH = 13;
+          const maxRows = Math.max(0, Math.floor((sy0 + sh - (ty + 30)) / rowH));
+          const shown = Math.min(maxRows, n);
+          const startSlot = on
+            ? Math.floor(time * 3) % Math.max(1, n - shown + 1)
+            : clampN(cursor - Math.floor(shown / 2), 0, Math.max(0, n - shown));
+          for (let r = 0; r < shown; r++) {
+            const k = startSlot + r;
+            const t = ID_TYPE[k];
+            const live = instCount[k] > 0;
+            const ry = ty + 30 + r * rowH;
+            const isCur = !on && k === cursor;
+            if (isCur) {
+              ctx.fillStyle = 'rgba(255,255,255,0.12)';
+              ctx.fillRect(rx - 2, ry - 1, rw + 2, rowH);
+            }
+            ctx.fillStyle = live ? '#34d399' : '#c4455e';
+            ctx.font = '500 10px "JetBrains Mono", monospace';
+            const txt = `#${String(k).padStart(3, '0')}  0x${idHex(ID_INDEX_COUNT[t])}   0x${idHex(instCount[k])}   0x${idHex(ID_FIRST_INDEX[t])}   0x${idHex(ID_BASE_VERTEX[t])}   0x${idHex(firstInst[k])}`;
+            ctx.fillText(txt, rx, ry + 9);
+            if (rw > 400) {
+              ctx.fillStyle = live ? '#6b6b76' : '#c4455e';
+              ctx.fillText(live ? ID_TYPE_NAMES[t] : 'CULLED', rx + rw - 54, ry + 9);
+            }
+          }
+        }
+      }
+
+      // --- telemetry row ---
+      const sY = h - 40;
+      const colW = (w - 36 - 3 * 14) / 4;
+      statRow(ctx, 18, sY, colW, 'CPU API CALLS', on ? '1' : `${n}`, on ? '#34d399' : '#f5b82e', on ? 1 / n : 1);
+      statRow(ctx, 18 + (colW + 14), sY, colW, 'COMMAND BUFFER', `${smooth.kb.toFixed(2)} KB`, on ? '#34d399' : '#f5b82e', smooth.kb / 13);
+      statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'CPU TIME', `${smooth.cpu.toFixed(1)} ms`, smooth.cpu > FRAME_BUDGET_MS ? '#f45b7a' : '#34d399', smooth.cpu / 44);
+      statRow(ctx, 18 + 3 * (colW + 14), sY, colW, 'FPS', `${smooth.fps.toFixed(0)}`, smooth.fps < 60 ? '#f45b7a' : '#34d399', smooth.fps / 240);
+
+      drawLabHeader(
+        ctx,
+        'SCENE · MESH BUCKETS + COMMAND BUFFER',
+        on ? 'MULTIDRAWINDEXEDINDIRECT · ONE CALL, GPU-WRITTEN ARGS' : 'DIRECT DRAWS · THE CPU RECORDS EVERY BUCKET, EVERY FRAME',
+        on
+          ? 'All draw arguments sit in one contiguous GPU buffer; culled buckets just carry instanceCount = 0.'
+          : 'Each bucket costs a validated DrawIndexed packet — CPU time grows linearly with the bucket count.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          `${on ? 'MultiDrawIndirect' : 'Direct draws'} · ${on ? 1 : n} CPU call${on || n === 1 ? '' : 's'} · cmd ${smooth.kb.toFixed(2)}KB · CPU ${smooth.cpu.toFixed(1)}ms · ${visN}/${n} live (${visInst} inst) · ${smooth.fps.toFixed(0)} FPS`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 31: ASYNC COMPUTE (graphics + compute queues overlapping on one GPU)
+   ============================================================================ */
+// Eight real frame passes with a dependency graph. Serial mode runs everything
+// on the graphics queue. Async mode puts Particle Sim / Volumetric Fog / SSAO on
+// the compute queue; each starts as soon as its dependency's fence signals
+// (Fog waits Shadow Map, SSAO waits Depth Prepass) and Lighting waits for the
+// last compute pass. Occupancy = sum of the concurrently running passes' ALU
+// demand, clamped to 100%.
+const AC_PASSES = [
+  { name: 'Shadow Map', q: 0, ms: 3.2, cu: 0.35, col: '#a78bfa' },
+  { name: 'Depth Prepass', q: 0, ms: 1.6, cu: 0.3, col: '#818cf8' },
+  { name: 'G-Buffer', q: 0, ms: 4.2, cu: 0.72, col: '#3b82f6' },
+  { name: 'SSAO', q: 1, ms: 1.7, cu: 0.6, col: '#22d3ee' },
+  { name: 'Particle Sim', q: 1, ms: 1.8, cu: 0.55, col: '#34d399' },
+  { name: 'Volumetric Fog', q: 1, ms: 1.9, cu: 0.7, col: '#f59e0b' },
+  { name: 'Lighting', q: 0, ms: 3.0, cu: 0.88, col: '#f43f5e' },
+  { name: 'Post-FX', q: 0, ms: 1.9, cu: 0.6, col: '#e879f9' },
+];
+const AC_SERIAL_ORDER = [0, 1, 2, 4, 3, 5, 6, 7];
+const AC_AXIS_MS = 25;
+
+interface AcSched {
+  s: number[];
+  e: number[];
+  total: number;
+}
+
+const acSchedule = (work: number, async: boolean): AcSched => {
+  const d = AC_PASSES.map((p) => p.ms * (p.q === 1 ? work : 1));
+  const s = new Array<number>(8).fill(0);
+  const e = new Array<number>(8).fill(0);
+  if (!async) {
+    let t = 0;
+    for (const i of AC_SERIAL_ORDER) {
+      s[i] = t;
+      t += d[i];
+      e[i] = t;
+    }
+    return { s, e, total: t };
+  }
+  e[0] = d[0];
+  s[1] = e[0];
+  e[1] = s[1] + d[1];
+  s[2] = e[1];
+  e[2] = s[2] + d[2];
+  e[4] = d[4]; // Particle Sim: no dependency on this frame
+  s[5] = Math.max(e[4], e[0]); // Volumetric Fog waits Shadow Map
+  e[5] = s[5] + d[5];
+  s[3] = Math.max(e[5], e[1]); // SSAO waits Depth Prepass
+  e[3] = s[3] + d[3];
+  s[6] = Math.max(e[2], e[3]); // Lighting waits G-Buffer + all compute
+  e[6] = s[6] + d[6];
+  s[7] = e[6];
+  e[7] = s[7] + d[7];
+  return { s, e, total: e[7] };
+};
+
+const acOccAt = (t: number, s: number[], e: number[]) => {
+  let sum = 0;
+  for (let i = 0; i < AC_PASSES.length; i++) if (t >= s[i] && t < e[i]) sum += AC_PASSES[i].cu;
+  return Math.min(1, sum);
+};
+
+const acStats = (work: number, async: boolean) => {
+  const sc = acSchedule(work, async);
+  let occ = 0;
+  let both = 0;
+  const steps = Math.max(1, Math.round(sc.total / 0.05));
+  for (let k = 0; k < steps; k++) {
+    const t = (k + 0.5) * (sc.total / steps);
+    occ += acOccAt(t, sc.s, sc.e);
+    let g = false;
+    let q = false;
+    for (let i = 0; i < AC_PASSES.length; i++) {
+      if (t >= sc.s[i] && t < sc.e[i]) {
+        if (async && AC_PASSES[i].q === 1) q = true;
+        else g = true;
+      }
+    }
+    if (g && q) both++;
+  }
+  return { total: sc.total, occ: occ / steps, overlap: both / steps };
+};
+
+const AsyncComputeLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, work: params.compute ?? 110, xray, onReadout });
+  propsRef.current = { enabled, work: params.compute ?? 110, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const init = acSchedule(1.1, false);
+    const cur = { s: init.s.slice(), e: init.e.slice(), total: init.total };
+    const smooth = { gpu: 19.8, saved: 0, occ: 0.5, overlap: 0 };
+    let play = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { enabled: on, work: wRaw, xray: xOn, onReadout: report } = propsRef.current;
+      const work = wRaw / 100;
+      const target = acSchedule(work, on);
+      const serial = acStats(work, false);
+      const asyncS = acStats(work, true);
+      const mine = on ? asyncS : serial;
+      const k = 1 - Math.exp(-9 * dt);
+      for (let i = 0; i < AC_PASSES.length; i++) {
+        cur.s[i] += (target.s[i] - cur.s[i]) * k;
+        cur.e[i] += (target.e[i] - cur.e[i]) * k;
+      }
+      cur.total += (target.total - cur.total) * k;
+      const saved = on ? serial.total - asyncS.total : 0;
+      smooth.gpu += (mine.total - smooth.gpu) * k;
+      smooth.saved += (saved - smooth.saved) * k;
+      smooth.occ += (mine.occ - smooth.occ) * k;
+      smooth.overlap += (mine.overlap - smooth.overlap) * k;
+      play += dt * 1000;
+      const cycle = target.total * 70 + 700;
+      const tp = (play % cycle) / 70;
+
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      const labelW = 112;
+      const lx = 18 + labelW;
+      const lw = Math.max(120, w - 18 - lx);
+      const tx = (t: number) => lx + (t / AC_AXIS_MS) * lw;
+      const laneH = 52;
+      const axisY = 98;
+      const gY = axisY + 14;
+      const cY = gY + laneH + 12;
+      const uY = cY + laneH + 40;
+      const uH = Math.max(50, Math.min(110, h - uY - 100));
+
+      // time axis
+      ctx.fillStyle = '#6b6b76';
+      ctx.font = '500 9px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      for (let t = 0; t <= AC_AXIS_MS; t += 2.5) {
+        ctx.fillText(`${t % 5 === 0 ? t : ''}`, tx(t), axisY + 4);
+        ctx.fillStyle = '#1a1a22';
+        ctx.fillRect(tx(t), axisY + 8, 1, uY + uH - axisY - 8);
+        ctx.fillStyle = '#6b6b76';
+      }
+      ctx.textAlign = 'left';
+      ctx.fillText('ms', 18, axisY + 4);
+
+      // lanes
+      const laneNames = ['GRAPHICS QUEUE', 'ASYNC COMPUTE QUEUE'];
+      [gY, cY].forEach((y, q) => {
+        ctx.fillStyle = '#101016';
+        ctx.fillRect(lx, y, lw, laneH);
+        ctx.strokeStyle = '#282834';
+        ctx.strokeRect(lx + 0.5, y + 0.5, lw - 1, laneH - 1);
+        ctx.fillStyle = q === 0 ? '#3b82f6' : '#22d3ee';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText(laneNames[q].split(' ')[0] + (q === 1 ? ' COMPUTE' : ''), 18, y + 22);
+        ctx.fillStyle = '#6b6b76';
+        ctx.fillText('QUEUE', 18, y + 36);
+      });
+      const frameEnd = tx(cur.total);
+      // budget line
+      ctx.strokeStyle = '#34d399';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(tx(FRAME_BUDGET_MS), axisY + 8);
+      ctx.lineTo(tx(FRAME_BUDGET_MS), uY + uH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#34d399';
+      ctx.font = '700 9px "JetBrains Mono", monospace';
+      ctx.fillText('16.6ms', tx(FRAME_BUDGET_MS) + 4, uY + uH - 4);
+
+      const blockY = (i: number) => (AC_PASSES[i].q === 1 && on ? cY : gY);
+      for (let i = 0; i < AC_PASSES.length; i++) {
+        const p = AC_PASSES[i];
+        const y = blockY(i);
+        const x0 = tx(cur.s[i]);
+        const x1 = tx(cur.e[i]);
+        const bw = Math.max(1, x1 - x0);
+        ctx.globalAlpha = 0.28;
+        ctx.fillStyle = p.col;
+        ctx.fillRect(x0, y + 4, bw, laneH - 8);
+        ctx.globalAlpha = 1;
+        const prog = clampN((tp - cur.s[i]) / Math.max(0.01, cur.e[i] - cur.s[i]), 0, 1);
+        ctx.fillStyle = p.col;
+        ctx.fillRect(x0, y + 4, bw * prog, laneH - 8);
+        ctx.strokeStyle = shadeHex(p.col, 1);
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x0 + 0.5, y + 4.5, bw - 1, laneH - 9);
+        if (bw > 44) {
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 10px "Chakra Petch", sans-serif';
+          ctx.fillText(p.name, x0 + 6, y + 22);
+          ctx.fillStyle = 'rgba(255,255,255,0.8)';
+          ctx.font = '500 9px "JetBrains Mono", monospace';
+          ctx.fillText(`${(cur.e[i] - cur.s[i]).toFixed(1)}ms`, x0 + 6, y + 36);
+        } else if (bw > 18) {
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 8px "JetBrains Mono", monospace';
+          ctx.fillText(p.name.slice(0, 3).toUpperCase(), x0 + 3, y + 30);
+        }
+      }
+      if (!on) {
+        ctx.fillStyle = '#6b6b76';
+        ctx.font = '700 10px "Silkscreen", monospace';
+        ctx.fillText('IDLE · NO ASYNC SUBMISSIONS · COMPUTE PASSES RUN ON THE GRAPHICS QUEUE', lx + 12, cY + laneH / 2 + 4);
+      }
+      // frame end marker
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(frameEnd, gY - 4);
+      ctx.lineTo(frameEnd, uY + uH);
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText(`FRAME END ${cur.total.toFixed(1)}ms`, frameEnd - 6, cY + laneH + 14);
+      ctx.textAlign = 'left';
+
+      // fences
+      if (xOn && on) {
+        const fences: Array<[number, number, string]> = [
+          [0, 5, 'f1'],
+          [1, 3, 'f2'],
+          [3, 6, 'f3'],
+        ];
+        fences.forEach(([a, b, name]) => {
+          const ax = tx(cur.e[a]);
+          const bx = tx(cur.s[b]);
+          const fromTop = blockY(b) > blockY(a);
+          const y1 = blockY(a) + (fromTop ? laneH - 4 : 4);
+          const y2 = blockY(b) + (fromTop ? 4 : laneH - 4);
+          ctx.strokeStyle = '#fde047';
+          ctx.fillStyle = '#fde047';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(ax, y1);
+          ctx.lineTo(bx, y2);
+          ctx.stroke();
+          const ang = Math.atan2(y2 - y1, bx - ax);
+          ctx.beginPath();
+          ctx.moveTo(bx, y2);
+          ctx.lineTo(bx - 8 * Math.cos(ang - 0.4), y2 - 8 * Math.sin(ang - 0.4));
+          ctx.lineTo(bx - 8 * Math.cos(ang + 0.4), y2 - 8 * Math.sin(ang + 0.4));
+          ctx.closePath();
+          ctx.fill();
+          ctx.font = '700 8px "JetBrains Mono", monospace';
+          ctx.fillText(`SIGNAL ${name}`, ax + 3, fromTop ? y1 - 6 : y1 + 12);
+          ctx.fillText(`WAIT ${name}`, bx + 4, fromTop ? y2 + 12 : y2 - 5);
+        });
+      }
+
+      // playhead
+      const px = tx(clampN(tp, 0, AC_AXIS_MS));
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px, axisY + 8);
+      ctx.lineTo(px, uY + uH);
+      ctx.stroke();
+
+      // ALU utilization chart
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 9px "Silkscreen", monospace';
+      ctx.fillText('SHADER ALU / CU UTILIZATION', 18, uY + 12);
+      ctx.fillStyle = '#6b6b76';
+      ctx.font = '500 9px "JetBrains Mono", monospace';
+      ctx.fillText('100%', 18, uY + 28);
+      ctx.fillText('0%', 18, uY + uH);
+      ctx.fillStyle = '#101016';
+      ctx.fillRect(lx, uY, lw, uH);
+      ctx.strokeStyle = '#282834';
+      ctx.strokeRect(lx + 0.5, uY + 0.5, lw - 1, uH - 1);
+      let bubbleMs = 0;
+      const stepPx = 2;
+      for (let pxx = 0; pxx < lw; pxx += stepPx) {
+        const t = ((pxx + 1) / lw) * AC_AXIS_MS;
+        if (t >= cur.total) break;
+        const occ = acOccAt(t, cur.s, cur.e);
+        const bh = occ * (uH - 2);
+        const bubble = occ < 0.5;
+        if (bubble) bubbleMs += (stepPx / lw) * AC_AXIS_MS;
+        ctx.fillStyle = bubble && xOn ? 'rgba(244,91,122,0.55)' : occ > 0.85 ? '#34d399' : '#3b82f6';
+        ctx.fillRect(lx + pxx, uY + uH - 1 - bh, stepPx, bh);
+      }
+      ctx.strokeStyle = '#ffffff';
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath();
+      ctx.moveTo(lx, uY + uH * 0.5);
+      ctx.lineTo(lx + lw, uY + uH * 0.5);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (xOn) {
+        const gain = (asyncS.occ - serial.occ) * 100;
+        ctx.fillStyle = '#fde047';
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.fillText(
+          `ALU: ${(serial.occ * 100).toFixed(0)}% serial → ${(asyncS.occ * 100).toFixed(0)}% async · ${gain >= 0 ? '+' : ''}${gain.toFixed(1)} pts overlapped gain`,
+          lx + 8,
+          uY + 16
+        );
+        ctx.fillStyle = '#f45b7a';
+        ctx.font = '700 9px "JetBrains Mono", monospace';
+        ctx.fillText(`RED = ALU BUBBLES (<50%): ${bubbleMs.toFixed(1)}ms of the frame`, lx + 8, uY + uH - 6);
+      }
+
+      // pass legend
+      let gx = 18;
+      const gyy = uY + uH + 18;
+      AC_PASSES.forEach((p) => {
+        ctx.fillStyle = p.col;
+        ctx.fillRect(gx, gyy, 9, 9);
+        ctx.fillStyle = '#c9c7d0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        const txt = `${p.name.toUpperCase()}${p.q === 1 ? ' ⟂' : ''}`;
+        ctx.fillText(txt, gx + 13, gyy + 8);
+        gx += 13 + ctx.measureText(txt).width + 14;
+        if (gx > w - 160) gx = 18;
+      });
+
+      // telemetry
+      const sY = h - 40;
+      const colW = (w - 36 - 3 * 14) / 4;
+      statRow(ctx, 18, sY, colW, 'GPU FRAME TIME', `${smooth.gpu.toFixed(1)} ms`, smooth.gpu > FRAME_BUDGET_MS ? '#f45b7a' : '#34d399', smooth.gpu / 25);
+      statRow(ctx, 18 + (colW + 14), sY, colW, 'TIME SAVED', `${smooth.saved.toFixed(1)} ms`, smooth.saved > 0.2 ? '#34d399' : '#9896a0', smooth.saved / 8);
+      statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'CU OCCUPANCY', `${(smooth.occ * 100).toFixed(0)}%`, smooth.occ > 0.7 ? '#34d399' : '#f5b82e', smooth.occ);
+      statRow(ctx, 18 + 3 * (colW + 14), sY, colW, 'OVERLAP', `${(smooth.overlap * 100).toFixed(0)}%`, smooth.overlap > 0.2 ? '#22d3ee' : '#9896a0', smooth.overlap);
+
+      drawLabHeader(
+        ctx,
+        'SCENE · GPU HARDWARE QUEUE TIMELINE',
+        on ? 'ASYNC COMPUTE · PARTICLES, FOG AND SSAO FILL THE IDLE ALU BUBBLES' : 'SERIAL GRAPHICS QUEUE · EVERY PASS WAITS FOR THE PREVIOUS ONE',
+        on
+          ? 'Compute passes overlap Shadow Map and G-Buffer; fences gate each hand-off between queues.'
+          : 'Depth-only and shadow passes leave most shader cores idle while compute work sits in line.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          `${on ? 'Async compute' : 'Serial queue'} · GPU ${smooth.gpu.toFixed(1)}ms · saved ${smooth.saved.toFixed(1)}ms · CU ${(smooth.occ * 100).toFixed(0)}% · overlap ${(smooth.overlap * 100).toFixed(0)}%`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 32: GPU TIMERS (hardware timestamp queries vs CPU wall-clock)
+   ============================================================================ */
+// The GPU executes frame N-depth while the CPU is already recording frame N.
+// CPU wall-clock around submit() only measures how long the CPU spent *encoding*
+// each pass (~0.3ms) — until the command queue is full, when the CPU blocks at
+// the pass that presents / flushes. That pass absorbs the whole GPU backlog.
+// Timestamp queries are written by the GPU itself, so they measure real GPU work
+// and are read back `depth` frames later.
+const GT_NAMES = ['Shadows', 'Opaque', 'Volumetrics', 'Bloom', 'UI'];
+const GT_COLORS = ['#a78bfa', '#3b82f6', '#f59e0b', '#e879f9', '#34d399'];
+const GT_BASE_MS = [2.1, 4.8, 2.4, 1.6, 0.7];
+const GT_CPU_MS = [0.35, 0.9, 0.4, 0.3, 0.25];
+const GT_SPIKE_MS = 8;
+const GT_PRESENT_PASS = 4; // the pass that ends in present()
+
+const GpuTimersLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, depth: params.depth ?? 2, xray, onReadout });
+  propsRef.current = { enabled, depth: params.depth ?? 2, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    let spike = 2;
+    let flash = -1;
+    let flashT = 0;
+    const chips = GT_NAMES.map(() => ({ x: 0, y: 0, w: 0, h: 0 }));
+    const randBtn = { x: 0, y: 0, w: 0, h: 0 };
+    const clearBtn = { x: 0, y: 0, w: 0, h: 0 };
+    const hist: number[][] = [];
+    const cpuBar = [0, 0, 0, 0, 0];
+    const gpuBar = [0, 0, 0, 0, 0];
+    const smooth = { gpuTotal: 11.6, depth: 2 };
+    let time = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+
+    const inBox = (b: { x: number; y: number; w: number; h: number }, mx: number, my: number) =>
+      mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h;
+    const onDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      for (let i = 0; i < chips.length; i++) {
+        if (inBox(chips[i], mx, my)) {
+          spike = spike === i ? -1 : i;
+          flash = i;
+          flashT = performance.now();
+          return;
+        }
+      }
+      if (inBox(randBtn, mx, my)) {
+        let r = Math.floor(Math.random() * GT_NAMES.length);
+        if (r === spike) r = (r + 1) % GT_NAMES.length;
+        spike = r;
+        flash = -2;
+        flashT = performance.now();
+      } else if (inBox(clearBtn, mx, my)) {
+        spike = -1;
+        flash = -3;
+        flashT = performance.now();
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      const { enabled: on, depth: dRaw, xray: xOn, onReadout: report } = propsRef.current;
+      const depth = clampN(Math.round(dRaw), 1, 3);
+      const k = 1 - Math.exp(-10 * dt);
+
+      // ground-truth GPU durations (what the hardware really spent)
+      const gpu = GT_BASE_MS.map((b, i) => b * (1 + (hash01(frame * 0.13 + i * 7.1) - 0.5) * 0.06) + (i === spike ? GT_SPIKE_MS : 0));
+      const gpuTotal = gpu.reduce((a, b) => a + b, 0);
+      hist.push(gpu);
+      if (hist.length > 16) hist.shift();
+      const lagTicks = Math.max(1, Math.round((depth * Math.max(gpuTotal, 8)) / 16.7));
+      const readback = hist[Math.max(0, hist.length - 1 - lagTicks)];
+
+      // naive CPU wall-clock: tiny encode cost, then the backlog lands on present()
+      const cpuWork = GT_CPU_MS.reduce((a, b) => a + b, 0);
+      const stall = Math.max(0, gpuTotal - cpuWork);
+      const cpu = GT_CPU_MS.map((c, i) => c * (1 + (hash01(frame * 0.29 + i * 3.3) - 0.5) * 0.1) + (i === GT_PRESENT_PASS ? stall : 0));
+      let blamedCpu = 0;
+      cpu.forEach((v, i) => {
+        if (v > cpu[blamedCpu]) blamedCpu = i;
+      });
+      let trueIdx = 0;
+      readback.forEach((v, i) => {
+        if (v > readback[trueIdx]) trueIdx = i;
+      });
+      let actualIdx = 0;
+      gpu.forEach((v, i) => {
+        if (v > gpu[actualIdx]) actualIdx = i;
+      });
+      const maxBar = 20;
+      for (let i = 0; i < 5; i++) {
+        cpuBar[i] += (cpu[i] - cpuBar[i]) * k;
+        gpuBar[i] += ((on ? readback[i] : 0) - gpuBar[i]) * k;
+      }
+      smooth.gpuTotal += (readback.reduce((a, b) => a + b, 0) - smooth.gpuTotal) * k;
+      smooth.depth += (depth - smooth.depth) * k;
+
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- spike selector toolbar ---
+      const tbY = 92;
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 9px "Silkscreen", monospace';
+      ctx.fillText('INJECT GPU SPIKE (+8 ms) · CLICK A PASS', 18, tbY + 13);
+      randBtn.w = 130;
+      randBtn.h = 24;
+      randBtn.x = w - 18 - randBtn.w;
+      randBtn.y = tbY;
+      clearBtn.w = 80;
+      clearBtn.h = 24;
+      clearBtn.x = randBtn.x - 8 - clearBtn.w;
+      clearBtn.y = tbY;
+      drawLabButton(ctx, randBtn, 'RANDOM SPIKE', flash === -2 && now - flashT < 160);
+      drawLabButton(ctx, clearBtn, 'CLEAR', flash === -3 && now - flashT < 160);
+
+      // --- pass rows ---
+      const rowsTop = tbY + 34;
+      const rowH = xOn ? 36 : 46;
+      const nameW = 150;
+      const colGap = 16;
+      const barsX = 18 + nameW + 30;
+      const barW = Math.max(100, (w - 18 - barsX - colGap) / 2);
+      ctx.fillStyle = '#f5b82e';
+      ctx.font = '700 9px "Silkscreen", monospace';
+      ctx.fillText('CPU submit() WALL-CLOCK', barsX, rowsTop - 6);
+      ctx.fillStyle = on ? '#22d3ee' : '#4a4a56';
+      ctx.fillText(on ? 'GPU TIMESTAMP QUERIES (READBACK)' : 'GPU TIMESTAMPS · NOT ENABLED', barsX + barW + colGap, rowsTop - 6);
+      for (let i = 0; i < 5; i++) {
+        const y = rowsTop + i * rowH;
+        const chip = chips[i];
+        chip.x = 18;
+        chip.y = y + 4;
+        chip.w = nameW + 20;
+        chip.h = rowH - 8;
+        const sel = spike === i;
+        ctx.fillStyle = sel ? 'rgba(244,91,122,0.22)' : '#101016';
+        ctx.fillRect(chip.x, chip.y, chip.w, chip.h);
+        ctx.strokeStyle = sel ? '#f45b7a' : flash === i && now - flashT < 160 ? '#ffffff' : '#282834';
+        ctx.lineWidth = sel ? 1.5 : 1;
+        ctx.strokeRect(chip.x + 0.5, chip.y + 0.5, chip.w - 1, chip.h - 1);
+        ctx.fillStyle = GT_COLORS[i];
+        ctx.fillRect(chip.x + 6, chip.y + 6, 4, chip.h - 12);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 12px "Chakra Petch", sans-serif';
+        ctx.fillText(GT_NAMES[i], chip.x + 18, chip.y + chip.h / 2 + 4);
+        if (sel) {
+          ctx.fillStyle = '#f45b7a';
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.textAlign = 'right';
+          ctx.fillText('+8ms', chip.x + chip.w - 6, chip.y + chip.h / 2 + 3);
+          ctx.textAlign = 'left';
+        }
+        // CPU bar
+        const by = y + 10;
+        const bh = rowH - 20;
+        ctx.fillStyle = '#14141b';
+        ctx.fillRect(barsX, by, barW, bh);
+        const cw = Math.min(barW, (cpuBar[i] / maxBar) * barW);
+        const cpuHot = i === blamedCpu && cpu[i] > 3;
+        ctx.fillStyle = cpuHot ? '#f45b7a' : '#f5b82e';
+        ctx.fillRect(barsX, by, cw, bh);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.fillText(`${cpuBar[i].toFixed(1)}ms${cpuHot ? ' ⚠' : ''}`, barsX + 6, by + bh / 2 + 4);
+        // GPU bar
+        const gx = barsX + barW + colGap;
+        ctx.fillStyle = '#14141b';
+        ctx.fillRect(gx, by, barW, bh);
+        if (on) {
+          const gw = Math.min(barW, (gpuBar[i] / maxBar) * barW);
+          const hot = i === trueIdx && readback[i] > 5;
+          ctx.fillStyle = hot ? '#f45b7a' : '#22d3ee';
+          ctx.fillRect(gx, by, gw, bh);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 11px "JetBrains Mono", monospace';
+          ctx.fillText(`${GT_NAMES[i]}: ${gpuBar[i].toFixed(1)}ms${hot ? ' ⚠' : ''}`, gx + 6, by + bh / 2 + 4);
+        } else {
+          ctx.fillStyle = '#4a4a56';
+          ctx.font = '700 10px "JetBrains Mono", monospace';
+          ctx.fillText('? unknown — CPU cannot see GPU work', gx + 6, by + bh / 2 + 4);
+        }
+      }
+      const rowsBottom = rowsTop + 5 * rowH;
+
+      // --- verdict banner ---
+      const vY = rowsBottom + 6;
+      const vH = 28;
+      const blameWrong = blamedCpu !== actualIdx;
+      ctx.fillStyle = on ? 'rgba(52,211,153,0.12)' : 'rgba(244,91,122,0.12)';
+      ctx.fillRect(18, vY, w - 36, vH);
+      ctx.strokeStyle = on ? '#34d399' : '#f45b7a';
+      ctx.strokeRect(18.5, vY + 0.5, w - 37, vH - 1);
+      ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.fillStyle = on ? '#34d399' : '#f45b7a';
+      const verdict = on
+        ? `GPU TIMERS: ${GT_NAMES[trueIdx].toUpperCase()} = ${readback[trueIdx].toFixed(1)}ms IS THE BOTTLENECK${spike >= 0 && trueIdx === spike ? ' ✓ MATCHES INJECTED SPIKE' : ''}`
+        : `CPU TIMER BLAMES: ${GT_NAMES[blamedCpu].toUpperCase()} (${cpu[blamedCpu].toFixed(1)}ms)${blameWrong ? ` ✗ — REAL GPU COST OF ${GT_NAMES[blamedCpu].toUpperCase()} IS ONLY ${gpu[blamedCpu].toFixed(1)}ms` : ''}`;
+      ctx.fillText(verdict, 28, vY + 18);
+
+      // --- X-Ray: staggered CPU vs GPU timeline ---
+      if (xOn) {
+        const tlY = vY + vH + 18;
+        const tlH = Math.min(120, h - tlY - 56);
+        if (tlH > 70) {
+          const lx = 18 + 74;
+          const lw = w - 18 - lx;
+          const P = Math.max(gpuTotal, cpuWork + 0.5);
+          const win = (depth + 2) * P;
+          const tx = (t: number) => lx + (t / win) * lw;
+          const laneH = 34;
+          const cY2 = tlY + 14;
+          const gY2 = cY2 + laneH + 14;
+          ctx.fillStyle = '#9896a0';
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText('STAGGERED TIMELINE · CPU RUNS AHEAD OF THE GPU', 18, tlY + 4);
+          ctx.fillStyle = '#6b6b76';
+          ctx.fillText('CPU', 18, cY2 + 20);
+          ctx.fillText('GPU', 18, gY2 + 20);
+          [cY2, gY2].forEach((y) => {
+            ctx.fillStyle = '#101016';
+            ctx.fillRect(lx, y, lw, laneH);
+            ctx.strokeStyle = '#282834';
+            ctx.strokeRect(lx + 0.5, y + 0.5, lw - 1, laneH - 1);
+          });
+          const nF = depth + 2;
+          for (let f = 0; f < nF; f++) {
+            // CPU lane: tiny submits then the stall (hatched)
+            let t = f * P;
+            for (let i = 0; i < 5; i++) {
+              const d = GT_CPU_MS[i];
+              ctx.fillStyle = GT_COLORS[i];
+              ctx.fillRect(tx(t), cY2 + 4, Math.max(2, tx(t + d) - tx(t)), laneH - 8);
+              t += d;
+            }
+            ctx.fillStyle = 'rgba(245,184,46,0.16)';
+            ctx.fillRect(tx(t), cY2 + 4, tx((f + 1) * P) - tx(t), laneH - 8);
+            ctx.strokeStyle = 'rgba(245,184,46,0.5)';
+            ctx.strokeRect(tx(t) + 0.5, cY2 + 4.5, tx((f + 1) * P) - tx(t) - 1, laneH - 9);
+            ctx.fillStyle = '#f5b82e';
+            ctx.font = '700 9px "JetBrains Mono", monospace';
+            ctx.fillText(f === 0 ? 'CPU Frame N' : `N+${f}`, tx(f * P) + 3, cY2 + laneH + 10);
+            // GPU lane: frame (N - depth + f) executes during [f*P, (f+1)*P]
+            let g = f * P;
+            for (let i = 0; i < 5; i++) {
+              ctx.fillStyle = GT_COLORS[i];
+              ctx.globalAlpha = i === spike ? 1 : 0.8;
+              ctx.fillRect(tx(g), gY2 + 4, Math.max(1, tx(g + gpu[i]) - tx(g)), laneH - 8);
+              ctx.globalAlpha = 1;
+              g += gpu[i];
+            }
+            const lbl = f === 0 ? `GPU Frame N−${depth}` : f === depth ? 'GPU Frame N' : `N−${depth - f}`;
+            ctx.fillStyle = '#22d3ee';
+            ctx.fillText(lbl, tx(f * P) + 3, gY2 + laneH + 10);
+          }
+          // arrow: CPU Frame N is executed by the GPU `depth` frames later
+          const ax = tx(0.4);
+          const bx = tx(depth * P + 0.4);
+          ctx.strokeStyle = '#fde047';
+          ctx.fillStyle = '#fde047';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(ax, cY2 + laneH - 4);
+          ctx.lineTo(bx, gY2 + 4);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.moveTo(bx, gY2 + 4);
+          ctx.lineTo(bx - 7, gY2 - 4);
+          ctx.lineTo(bx + 1, gY2 - 6);
+          ctx.closePath();
+          ctx.fill();
+          ctx.font = '700 9px "JetBrains Mono", monospace';
+          ctx.fillText(`Date.now() at CPU Frame N says nothing: its GPU work runs ${depth} frame${depth > 1 ? 's' : ''} (${(depth * P).toFixed(0)}ms) later`, lx + 8, tlY + 4 + 0);
+          // sweeping "now"
+          const nowX = tx((time * 6) % win);
+          ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(nowX, cY2 - 2);
+          ctx.lineTo(nowX, gY2 + laneH + 2);
+          ctx.stroke();
+        }
+      }
+
+      // --- telemetry ---
+      const sY = h - 40;
+      const colW = (w - 36 - 2 * 14) / 3;
+      statRow(
+        ctx,
+        18,
+        sY,
+        colW,
+        'TRUE GPU BOTTLENECK',
+        on ? `${GT_NAMES[trueIdx]} ${readback[trueIdx].toFixed(1)}ms` : `? (CPU says ${GT_NAMES[blamedCpu]})`,
+        on ? '#34d399' : '#f45b7a'
+      );
+      statRow(ctx, 18 + colW + 14, sY, colW, 'GPU TOTAL', `${(on ? smooth.gpuTotal : gpuTotal).toFixed(1)} ms`, gpuTotal > FRAME_BUDGET_MS ? '#f45b7a' : '#34d399', gpuTotal / 24);
+      statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'CPU-GPU SKEW', `${smooth.depth.toFixed(1)} frames`, '#22d3ee', smooth.depth / 3);
+
+      drawLabHeader(
+        ctx,
+        'SCENE · 5-PASS RENDER PIPELINE DEBUGGER',
+        on ? 'GPU TIMESTAMP QUERIES · BEGIN / END AROUND EVERY PASS' : 'NAIVE CPU WALL-CLOCK · THE CPU TIMER POINTS AT THE WRONG PASS',
+        on
+          ? 'The GPU writes its own timestamps; results are read back a few frames later but are exact.'
+          : 'The GPU lags the CPU, so the pass that blocks on present() inherits the entire GPU backlog.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          on
+            ? `GPU timers · bottleneck ${GT_NAMES[trueIdx]} ${readback[trueIdx].toFixed(1)}ms · GPU ${smooth.gpuTotal.toFixed(1)}ms · skew ${depth}f`
+            : `CPU wall-clock · blames ${GT_NAMES[blamedCpu]} (${cpu[blamedCpu].toFixed(1)}ms) · true culprit ${GT_NAMES[actualIdx]} · skew ${depth}f`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 33: THERMAL THROTTLING (SoC lumped RC thermal model + DVFS governor)
+   ============================================================================ */
+// Lumped thermal model: C·dT/dt = P − (T − T_amb)/R, with P = dynamic + leakage,
+// dynamic ∝ work·f^2.3 (voltage scales with frequency) and leakage rising with T.
+// Uncapped: full clocks overheat the die; at 80°C the hardware governor slashes
+// the GPU clock 45–55% and holds it until the die cools to 66°C. FPS falls
+// super-linearly (CPU, memory and GPU clocks all drop). Paced: a 60 FPS cap plus
+// a render-scale guard keep power inside the sustainable envelope. Time is
+// compressed 20x (1 real second = 20 play seconds).
+const TH_DYN_W = 10;
+const TH_R = 10.5; // °C per watt, junction to ambient (incl. chassis)
+const TH_C = 0.667; // J/°C -> tau = R·C ≈ 7s of real time
+const TH_TRIP = 80;
+const TH_RELEASE = 66;
+const TH_FPS_MAX = 90;
+const TH_MHZ_MAX = 900;
+const TH_HIST = 360;
+const TH_SAMPLE_S = 0.1;
+const TH_SIM_SPEED = 20;
+
+const ThermalLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, amb: params.ambient ?? 26, power: params.power ?? 100, xray, onReadout });
+  propsRef.current = { enabled, amb: params.ambient ?? 26, power: params.power ?? 100, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const sim = {
+      T: (propsRef.current.amb ?? 26) + 6,
+      throttled: false,
+      thrClk: 0.5,
+      clk: 1,
+      scale: 0.72,
+      fps: TH_FPS_MAX,
+      P: 0,
+      diss: 0,
+    };
+    const histT: number[] = [];
+    const histClk: number[] = [];
+    const histFps: number[] = [];
+    const resetBtn = { x: 0, y: 0, w: 0, h: 0 };
+    let flash = 0;
+    let sampleAcc = 0;
+    let dispTime = 0;
+    let frameAcc = 0;
+    let time = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+
+    const coolDown = () => {
+      sim.T = propsRef.current.amb + 4;
+      sim.throttled = false;
+      sim.clk = 1;
+      sim.scale = 0.72;
+      histT.length = 0;
+      histClk.length = 0;
+      histFps.length = 0;
+    };
+    const onDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      if (mx >= resetBtn.x && mx <= resetBtn.x + resetBtn.w && my >= resetBtn.y && my <= resetBtn.y + resetBtn.h) {
+        coolDown();
+        flash = performance.now();
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      const { enabled: on, amb, power, xray: xOn, onReadout: report } = propsRef.current;
+      const pt = clampN(power / 100, 0.3, 1);
+
+      // --- governor ---
+      const clkCap = Math.pow(pt, 1 / 2.3);
+      let clkTarget: number;
+      let work = 1;
+      if (!on) {
+        if (!sim.throttled && sim.T >= TH_TRIP) {
+          sim.throttled = true;
+          sim.thrClk = 0.45 + Math.random() * 0.1;
+        } else if (sim.throttled && sim.T <= TH_RELEASE) {
+          sim.throttled = false;
+        }
+        clkTarget = Math.min(clkCap, sim.throttled ? sim.thrClk : 1);
+        sim.scale += (1 - sim.scale) * (1 - Math.exp(-4 * dt));
+        work = 1;
+      } else {
+        sim.throttled = false;
+        const scaleT = clampN(0.72 - (sim.T - 70) * 0.035, 0.4, 0.72);
+        sim.scale += (scaleT - sim.scale) * (1 - Math.exp(-3 * dt));
+        work = sim.scale;
+        const clk60 = Math.pow((60 * work) / TH_FPS_MAX, 1 / 1.9);
+        clkTarget = Math.min(clkCap, clk60);
+      }
+      sim.clk += (clkTarget - sim.clk) * (1 - Math.exp(-6 * dt));
+
+      // --- thermal RC step ---
+      const leak = Math.max(0.2, 0.3 + 0.012 * (sim.T - 25));
+      sim.P = TH_DYN_W * work * Math.pow(sim.clk, 2.3) + leak;
+      sim.diss = (sim.T - amb) / TH_R;
+      sim.T += ((sim.P - sim.diss) / TH_C) * dt;
+      sim.T = clampN(sim.T, amb, 120);
+      const fpsRaw = on ? Math.min(60, (TH_FPS_MAX * Math.pow(sim.clk, 1.9)) / work) : TH_FPS_MAX * Math.pow(sim.clk, 1.9);
+      const wobble = on ? 0 : (hash01(Math.floor(time * 9)) - 0.5) * (sim.throttled ? 4 : 2);
+      sim.fps += (fpsRaw + wobble - sim.fps) * (1 - Math.exp(-10 * dt));
+
+      sampleAcc += dt;
+      while (sampleAcc >= TH_SAMPLE_S) {
+        sampleAcc -= TH_SAMPLE_S;
+        histT.push(sim.T);
+        histClk.push(sim.clk * TH_MHZ_MAX);
+        histFps.push(sim.fps);
+        if (histT.length > TH_HIST) {
+          histT.shift();
+          histClk.shift();
+          histFps.shift();
+        }
+      }
+
+      const state = sim.throttled ? 'THROTTLED' : sim.T >= 70 ? 'WARM' : 'NOMINAL';
+      const stateCol = state === 'THROTTLED' ? '#f45b7a' : state === 'WARM' ? '#f5b82e' : '#34d399';
+
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- left column: handheld viewport ---
+      const lcW = clampN(w * 0.32, 230, 380);
+      const vx = 18;
+      const vy = 92;
+      const vw = lcW;
+      const vh = Math.round(lcW * 0.56);
+      frameAcc += dt;
+      if (frameAcc >= 1 / Math.max(1, sim.fps)) {
+        dispTime += frameAcc;
+        frameAcc = 0;
+      }
+      ctx.fillStyle = '#0d0d12';
+      ctx.fillRect(vx, vy, vw, vh);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(vx, vy, vw, vh);
+      ctx.clip();
+      const sky = ctx.createLinearGradient(0, vy, 0, vy + vh * 0.55);
+      sky.addColorStop(0, '#0b1230');
+      sky.addColorStop(1, '#1b2a5e');
+      ctx.fillStyle = sky;
+      ctx.fillRect(vx, vy, vw, vh * 0.55);
+      ctx.fillStyle = '#12141c';
+      ctx.fillRect(vx, vy + vh * 0.55, vw, vh * 0.45);
+      // scrolling road stripes (perspective)
+      for (let i = 0; i < 9; i++) {
+        const z = (i + ((dispTime * 1.6) % 1)) / 9;
+        const yy = vy + vh * 0.55 + z * z * vh * 0.45;
+        ctx.fillStyle = `rgba(200,210,255,${0.12 + z * 0.5})`;
+        ctx.fillRect(vx + vw / 2 - 2 - z * 4, yy, 4 + z * 8, 2 + z * 5);
+      }
+      // distant skyline
+      for (let i = 0; i < 14; i++) {
+        const bx = vx + ((i * 31 - dispTime * 28) % (vw + 40) + (vw + 40)) % (vw + 40) - 20;
+        const bh = 14 + hash01(i * 4.1) * 30;
+        ctx.fillStyle = '#10163a';
+        ctx.fillRect(bx, vy + vh * 0.55 - bh, 18, bh);
+      }
+      // player ship
+      const shipX = vx + vw / 2 + Math.sin(dispTime * 2.2) * vw * 0.22;
+      const shipY = vy + vh * 0.72 + Math.sin(dispTime * 4.4) * 3;
+      ctx.fillStyle = '#e4e4ea';
+      ctx.beginPath();
+      ctx.moveTo(shipX, shipY - 12);
+      ctx.lineTo(shipX + 11, shipY + 8);
+      ctx.lineTo(shipX, shipY + 3);
+      ctx.lineTo(shipX - 11, shipY + 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#3b82f6';
+      ctx.fillRect(shipX - 2, shipY + 4, 4, 6 + Math.abs(Math.sin(dispTime * 18)) * 4);
+      // orbiting enemies
+      for (let i = 0; i < 4; i++) {
+        const a = dispTime * (1.4 + i * 0.3) + i * 1.7;
+        ctx.fillStyle = ['#f45b7a', '#f5b82e', '#e879f9', '#22d3ee'][i];
+        ctx.fillRect(vx + vw / 2 + Math.cos(a) * vw * 0.38 - 4, vy + vh * 0.28 + Math.sin(a * 1.3) * vh * 0.16 - 4, 8, 8);
+      }
+      // heat vignette
+      const heat = clampN((sim.T - 55) / 35, 0, 1);
+      if (heat > 0) {
+        const g = ctx.createRadialGradient(vx + vw / 2, vy + vh / 2, vh * 0.25, vx + vw / 2, vy + vh / 2, vw * 0.62);
+        g.addColorStop(0, 'rgba(244,91,122,0)');
+        g.addColorStop(1, `rgba(244,91,60,${0.55 * heat})`);
+        ctx.fillStyle = g;
+        ctx.fillRect(vx, vy, vw, vh);
+      }
+      ctx.restore();
+      ctx.strokeStyle = state === 'THROTTLED' ? '#f45b7a' : '#3a3a4a';
+      ctx.lineWidth = state === 'THROTTLED' ? 2 : 1.5;
+      ctx.strokeRect(vx, vy, vw, vh);
+      ctx.fillStyle = 'rgba(9,9,12,0.8)';
+      ctx.fillRect(vx + 6, vy + 6, 112, 18);
+      ctx.fillStyle = sim.fps < 45 ? '#f45b7a' : '#34d399';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(`${sim.fps.toFixed(0)} FPS · ${(sim.clk * TH_MHZ_MAX).toFixed(0)}MHz`, vx + 10, vy + 19);
+
+      // reset button
+      resetBtn.x = vx;
+      resetBtn.y = vy + vh + 10;
+      resetBtn.w = vw;
+      resetBtn.h = 28;
+      drawLabButton(ctx, resetBtn, 'RESET COOL', now - flash < 160);
+
+      // X-Ray: balance bar + badge
+      let infoY = resetBtn.y + resetBtn.h + 14;
+      if (xOn) {
+        ctx.fillStyle = stateCol;
+        ctx.fillRect(vx, infoY, vw, 24);
+        ctx.fillStyle = '#09090c';
+        ctx.font = '700 12px "Silkscreen", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`● ${state}`, vx + vw / 2, infoY + 16);
+        ctx.textAlign = 'left';
+        infoY += 38;
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText('HEAT BALANCE · W', vx, infoY);
+        const axisW = 14;
+        const bw = vw;
+        const rowBar = (y: number, label: string, val: number, col: string) => {
+          ctx.fillStyle = '#14141b';
+          ctx.fillRect(vx, y, bw, 14);
+          ctx.fillStyle = col;
+          ctx.fillRect(vx, y, Math.min(bw, (val / axisW) * bw), 14);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 10px "JetBrains Mono", monospace';
+          ctx.fillText(`${label} ${val.toFixed(1)}W`, vx + 6, y + 11);
+        };
+        rowBar(infoY + 8, 'POWER DRAW  ', sim.P, '#f5b82e');
+        rowBar(infoY + 28, 'DISSIPATION ', sim.diss, '#22d3ee');
+        const net = sim.P - sim.diss;
+        ctx.fillStyle = net > 0.15 ? '#f45b7a' : net < -0.15 ? '#34d399' : '#9896a0';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText(net > 0.15 ? `NET +${net.toFixed(1)}W · HEATING` : net < -0.15 ? `NET ${net.toFixed(1)}W · COOLING` : 'BALANCED · STEADY STATE', vx, infoY + 56);
+      }
+
+      // --- right: dual-axis scrolling chart ---
+      const cx0 = vx + vw + 24;
+      const cw = w - 18 - cx0;
+      if (cw > 220) {
+        const pxL = cx0 + 36;
+        const pxW = cw - 36 - 40;
+        const pyT = 112;
+        const pyH = Math.max(120, h - pyT - 78);
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText('SoC DIE TEMP °C', cx0, 100);
+        ctx.textAlign = 'right';
+        ctx.fillText('GPU CLOCK MHz', cx0 + cw, 100);
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#101016';
+        ctx.fillRect(pxL, pyT, pxW, pyH);
+        for (let g = 0; g <= 4; g++) {
+          const yy = pyT + pyH - (g / 4) * pyH;
+          ctx.fillStyle = '#1c1c25';
+          ctx.fillRect(pxL, yy, pxW, 1);
+          ctx.fillStyle = '#fb923c';
+          ctx.font = '500 9px "JetBrains Mono", monospace';
+          ctx.textAlign = 'right';
+          ctx.fillText(`${20 + g * 20}`, pxL - 5, yy + 3);
+          ctx.fillStyle = '#3b82f6';
+          ctx.textAlign = 'left';
+          ctx.fillText(`${g * 250}`, pxL + pxW + 5, yy + 3);
+        }
+        ctx.textAlign = 'left';
+        ctx.strokeStyle = '#282834';
+        ctx.strokeRect(pxL + 0.5, pyT + 0.5, pxW - 1, pyH - 1);
+        const nS = histT.length;
+        const sx = (i: number) => pxL + pxW - (nS - 1 - i) * (pxW / TH_HIST);
+        const yT = (t: number) => pyT + pyH - clampN((t - 20) / 80, 0, 1) * pyH;
+        if (xOn) {
+          const y80 = yT(TH_TRIP);
+          ctx.strokeStyle = '#f45b7a';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          ctx.moveTo(pxL, y80);
+          ctx.lineTo(pxL + pxW, y80);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = '#f45b7a';
+          ctx.font = '700 9px "JetBrains Mono", monospace';
+          ctx.fillText(`THROTTLE ${TH_TRIP}°C`, pxL + 6, y80 - 5);
+          if (!on) {
+            const y66 = yT(TH_RELEASE);
+            ctx.strokeStyle = 'rgba(52,211,153,0.6)';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([3, 4]);
+            ctx.beginPath();
+            ctx.moveTo(pxL, y66);
+            ctx.lineTo(pxL + pxW, y66);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = '#34d399';
+            ctx.fillText(`RELEASE ${TH_RELEASE}°C`, pxL + 6, y66 + 12);
+          }
+        }
+        const line = (arr: number[], map: (v: number) => number, col: string, lw: number) => {
+          if (arr.length < 2) return;
+          ctx.strokeStyle = col;
+          ctx.lineWidth = lw;
+          ctx.beginPath();
+          arr.forEach((v, i) => {
+            if (i === 0) ctx.moveTo(sx(i), map(v));
+            else ctx.lineTo(sx(i), map(v));
+          });
+          ctx.stroke();
+        };
+        line(histFps, (v) => pyT + pyH - clampN(v / 100, 0, 1) * pyH, '#34d399', 1.5);
+        line(histClk, (v) => pyT + pyH - clampN(v / 1000, 0, 1) * pyH, '#3b82f6', 1.8);
+        // temperature: hot segments in red
+        for (let i = 1; i < nS; i++) {
+          ctx.strokeStyle = histT[i] >= TH_TRIP ? '#f45b7a' : '#fb923c';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(sx(i - 1), yT(histT[i - 1]));
+          ctx.lineTo(sx(i), yT(histT[i]));
+          ctx.stroke();
+        }
+        // legend
+        let lgx = pxL;
+        const lgy = pyT + pyH + 16;
+        [
+          ['DIE TEMP °C', '#fb923c'],
+          ['GPU CLOCK MHz', '#3b82f6'],
+          ['FPS (0–100)', '#34d399'],
+        ].forEach(([lab, col]) => {
+          ctx.fillStyle = col;
+          ctx.fillRect(lgx, lgy - 8, 12, 3);
+          ctx.fillStyle = '#c9c7d0';
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText(lab, lgx + 17, lgy - 3);
+          lgx += 17 + ctx.measureText(lab).width + 18;
+        });
+        ctx.fillStyle = '#6b6b76';
+        ctx.font = '500 9px "JetBrains Mono", monospace';
+        ctx.fillText(`window ≈ ${((TH_HIST * TH_SAMPLE_S * TH_SIM_SPEED) / 60).toFixed(0)} play-min · time compressed ${TH_SIM_SPEED}× · ambient ${amb}°C`, pxL, lgy + 14);
+      }
+
+      // --- telemetry ---
+      const sY = h - 40;
+      const colW = (w - 36 - 3 * 14) / 4;
+      statRow(ctx, 18, sY, colW, 'DIE TEMP', `${sim.T.toFixed(1)} °C`, sim.T >= TH_TRIP ? '#f45b7a' : sim.T >= 70 ? '#f5b82e' : '#34d399', (sim.T - 20) / 80);
+      statRow(ctx, 18 + (colW + 14), sY, colW, 'GPU CLOCK', `${(sim.clk * 100).toFixed(0)}%`, sim.clk < 0.6 ? '#f45b7a' : '#34d399', sim.clk);
+      statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'FPS', `${sim.fps.toFixed(0)}`, sim.fps < 45 ? '#f45b7a' : '#34d399', sim.fps / 100);
+      statRow(ctx, 18 + 3 * (colW + 14), sY, colW, 'THERMAL STATE', state, stateCol);
+
+      drawLabHeader(
+        ctx,
+        'SCENE · HANDHELD THERMAL SESSION (TIME COMPRESSED 20×)',
+        on ? 'THERMAL-AWARE FRAME PACING · 60 FPS INSIDE THE ENVELOPE' : 'UNCAPPED BURN · FULL POWER UNTIL THE SoC HITS 80°C',
+        on
+          ? 'A 60 FPS cap and render-scale guard keep power below what the chassis can shed.'
+          : 'Watch the die surge past 80°C, the governor halve the clock, and FPS collapse.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          `${on ? 'Paced' : 'Uncapped'} · ${sim.T.toFixed(1)}°C · clock ${(sim.clk * 100).toFixed(0)}% · ${sim.fps.toFixed(0)} FPS · ${state} · ${sim.P.toFixed(1)}W in / ${sim.diss.toFixed(1)}W out`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
 export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
   switch (props.conceptId) {
     case 'percentile-frame-times-p99-1-lows':
@@ -10330,6 +11757,14 @@ export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
       return <VariableRateLab {...props} />;
     case 'visual-regression-testing':
       return <VisualQaLab {...props} />;
+    case 'indirect-draws':
+      return <IndirectDrawsLab {...props} />;
+    case 'async-compute':
+      return <AsyncComputeLab {...props} />;
+    case 'profiling-gpu-timers':
+      return <GpuTimersLab {...props} />;
+    case 'thermal-throttling':
+      return <ThermalLab {...props} />;
     default:
       return <CullingLab {...props} />;
   }

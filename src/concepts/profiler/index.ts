@@ -790,6 +790,91 @@ export const BUILT_PROFILER_CONCEPTS: ProfilerConceptModule[] = [
         'Render deterministic test scenes (fixed seed, camera, time) in CI, store golden-master PNGs, diff each candidate pixel by pixel counting channels beyond a threshold, fail when the changed percentage exceeds a tuned tolerance, and upload the amplified diff mask as a build artifact.',
     },
   },
+  {
+    id: 'indirect-draws',
+    shortName: 'Indirect Draws',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'buckets', label: 'Mesh Buckets', min: 10, max: 200, step: 5, defaultValue: 90, unit: ' buckets' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'A scene of 90 mesh buckets goes from a CPU-choked ~19ms of draw submission (about 50fps) to under a millisecond — the frame rate is suddenly limited by the GPU, not by how many draw calls you issue.',
+      whyItWorks:
+        'Every direct DrawIndexed call makes the CPU validate state and encode a packet, so CPU cost grows linearly with the number of buckets. With indirect drawing the five draw arguments (indexCount, instanceCount, firstIndex, baseVertex, firstInstance — 20 bytes) live in one contiguous GPU buffer, often written by a culling compute shader, and the CPU records a single MultiDrawIndexedIndirect(count = N). Culled buckets just carry instanceCount = 0, so the GPU skips them for free.',
+      tryThis:
+        'Toggle Indirect OFF to watch the CPU cursor crawl through every bucket and the CPU Time bar blow past the 16.6ms line, then ON to see 1 API call and ~0.8ms. Drag Mesh Buckets from 10 up to 200 to see direct cost scale linearly while indirect barely moves. Enable X-Ray for the live hex dump of the DrawIndexedIndirectCommand buffer — culled slots show instanceCount 0000.',
+      examples: ['Assassin’s Creed Unity (GPU-driven culling)', 'Unreal Engine Nanite', 'Frostbite / DICE terrain & foliage', 'Vulkan vkCmdDrawIndexedIndirect / D3D12 ExecuteIndirect'],
+      promptTip:
+        'Pack per-bucket draw arguments into one GPU buffer of DrawIndexedIndirectCommand structs, let a compute shader zero instanceCount for culled buckets, and issue one MultiDrawIndexedIndirect (or ExecuteIndirect) per pass instead of looping DrawIndexed on the CPU.',
+    },
+  },
+  {
+    id: 'async-compute',
+    shortName: 'Async Compute',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'compute', label: 'Compute Workload', min: 50, max: 180, step: 5, defaultValue: 110, unit: '%' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The same eight render passes finish in ~13.9ms instead of ~19.8ms — a free ~6ms of GPU time that turns a missed 60fps frame into a comfortable one without removing any visual feature.',
+      whyItWorks:
+        'Shadow and depth-only passes are bound by fixed-function hardware and leave most shader ALUs idle. A second hardware queue lets independent compute work (Particle Sim, SSAO, Volumetric Fog) run concurrently on those idle compute units. Fences (SIGNAL / WAIT) enforce the real dependencies: Fog waits for the Shadow Map, SSAO waits for the Depth Prepass, and Lighting waits for all compute to finish. Overlap only helps while there are bubbles to fill — push compute too high and the compute queue itself becomes the critical path.',
+      tryThis:
+        'With Async Compute OFF, watch every pass queue on the graphics lane (~19.8ms) with low ALU utilization under Shadow Map and Depth. Turn it ON and the three compute passes slide into the second lane, the frame drops to ~13.9ms and the utilization chart fills. Raise Compute Workload to 180% to see the compute chain stretch past G-Buffer and eat the savings. Enable X-Ray for the SIGNAL / WAIT fences and the ALU bubbles.',
+      examples: ['DOOM Eternal (async compute)', 'Horizon Zero Dawn (PS4 async particles & culling)', 'Unreal Engine RDG async compute passes', 'Vulkan / D3D12 dedicated compute queues'],
+      promptTip:
+        'Create a dedicated compute queue, move independent GPU work (particle sim, SSAO, volumetric fog) onto it, and synchronise with explicit fences/semaphores only where data truly depends on another queue — placing compute next to depth-only or shadow passes that leave the ALUs idle.',
+    },
+  },
+  {
+    id: 'profiling-gpu-timers',
+    shortName: 'GPU Timers',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'depth', label: 'Pipeline Depth', min: 1, max: 3, step: 1, defaultValue: 2, unit: ' frames' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Instead of guessing which pass is slow, you read exact per-pass GPU times and the 10ms Volumetrics hog is flagged the moment it appears — no more optimizing the wrong thing.',
+      whyItWorks:
+        'The GPU executes frame N−depth while the CPU is already recording frame N, so a CPU timer around submit() measures only encoding cost — until the queue fills and the CPU blocks at present(), which makes the last pass look like the culprit. Timestamp queries are written by the GPU itself between passes; their results become available a few frames later and give true GPU durations for each pass.',
+      tryThis:
+        'With GPU Timers OFF, click Volumetrics (or RANDOM SPIKE) to inject +8ms and watch the CPU wall-clock blame UI instead. Switch ON to see the exact per-pass GPU times and the ⚠ land on the real culprit. Raise Pipeline Depth to 3 to widen the CPU–GPU skew, and enable X-Ray for the staggered CPU Frame N vs GPU Frame N−depth timeline.',
+      examples: ['D3D12 / Vulkan timestamp queries', 'Unity Frame Debugger + GPU profiler', 'RenderDoc / PIX / Nsight GPU timings', 'Unreal Engine stat GPU'],
+      promptTip:
+        'Wrap every render pass in BeginTimestamp/EndTimestamp queries, resolve them into a readback buffer, and read each result N frames later (ring buffer sized to the pipeline depth) instead of timing GPU work with CPU wall-clock timers.',
+    },
+  },
+  {
+    id: 'thermal-throttling',
+    shortName: 'Thermal Throttle',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'ambient', label: 'Ambient Temp', min: 20, max: 38, step: 1, defaultValue: 26, unit: '°C' },
+      { id: 'power', label: 'Power Target', min: 50, max: 100, step: 5, defaultValue: 100, unit: '%' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'A handheld that ran at a gorgeous 90fps for the first minutes suddenly drops to a choppy ~24fps mid-session — versus a steady, cool 60fps that never falls off a cliff.',
+      whyItWorks:
+        'A phone or handheld SoC heats up whenever power draw exceeds what the chassis can shed: C·dT/dt = P − (T − T_ambient)/R. Dynamic power scales roughly with work × clock^2.3, so running flat out overshoots the sustainable envelope. At 80°C the hardware governor slashes GPU clocks by ~50% and holds them until the die cools, and frame rate falls even faster than the clock. Pacing the game at 60fps and trimming render scale keeps power below dissipation, so temperature settles instead of runaway.',
+      tryThis:
+        'With Thermal-Aware Pacing OFF, watch the die temperature climb through 80°C, the clock halve and FPS collapse, then press RESET COOL to run it again. Switch ON and the die settles near 66°C at a rock-solid 60fps. Raise Ambient Temp to 38°C or lower Power Target to see how the envelope shrinks, and enable X-Ray for the 80°C line, the power vs heat-dissipation bar and the thermal-state badge.',
+      examples: ['Genshin Impact (mobile thermal modes)', 'Nintendo Switch handheld clocks', 'Android Thermal API / ADPF', 'Steam Deck TDP & frame limiter'],
+      promptTip:
+        'Query the platform thermal status (Android ADPF thermal headroom / iOS ProcessInfo.thermalState), cap the frame rate at a sustainable 30/60fps, and scale render resolution or effects before the hardware throttles — treat sustained temperature, not peak fps, as the budget.',
+    },
+  },
 ];
 
 export const BUILT_PROFILER_MAP = new Map<string, ProfilerConceptModule>(

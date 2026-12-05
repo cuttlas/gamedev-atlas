@@ -34,6 +34,10 @@ import { squashAndStretchConcept } from './squashAndStretch';
 import { stepUpConcept } from './stepUp';
 import { variableJumpHeightConcept } from './variableJumpHeight';
 import { variableRewardConcept } from './variableReward';
+import { telegraphingConcept } from './telegraphing';
+import { weightHeftConcept } from './weightHeft';
+import { riskRewardConcept } from './riskReward';
+import { rubberBandingDifficultyConcept } from './rubberBandingDiff';
 
 export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   coyoteTimeConcept,
@@ -71,6 +75,10 @@ export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   inputDeadZonesConcept,
   variableRewardConcept,
   flowChannelConcept,
+  telegraphingConcept,
+  weightHeftConcept,
+  riskRewardConcept,
+  rubberBandingDifficultyConcept,
 ];
 
 export const BUILT_CONCEPT_MAP = new Map<string, PlatformerConceptModule<any>>(
