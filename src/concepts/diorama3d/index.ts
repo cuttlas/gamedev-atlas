@@ -790,6 +790,166 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'Compute cosθt from Snell’s law with the film IOR, OPD = 2·n·d·cosθt, then for each of R/G/B wavelengths evaluate 0.5 + 0.5·cos(2π·OPD/λ + π) and use that as a Fresnel-weighted reflection tint over the base shading. Or use MeshPhysicalMaterial.iridescence with iridescenceThicknessRange.',
     },
   },
+  {
+    id: 'god-rays-light-shafts',
+    shortName: 'God Rays',
+    category: 'sky-water',
+    color: '#0EA5E9',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'density',
+        label: 'Ray Density',
+        min: 0.3,
+        max: 1.8,
+        step: 0.05,
+        defaultValue: 1.0,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'exposure',
+        label: 'Ray Exposure',
+        min: 0.2,
+        max: 1.6,
+        step: 0.05,
+        defaultValue: 0.9,
+        unit: '×',
+        format: (v) => v.toFixed(2),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With the scattering pass OFF the colonnade is a stark, dry silhouette — a hard-edged sun disc and black pillars with nothing in the air. ON, lush golden shafts pour through every gap between the pillars and sweep across the scene as you orbit.',
+      whyItWorks:
+        'Screen-space light scattering needs no volume at all. Pass 1 renders an occlusion mask: occluders pure black, the sun disc bright. Pass 2 marches 40 taps from every pixel toward the sun’s projected screen UV, summing the mask with a per-tap decay: L = Σ mask(uv − i·Δ) · decay^i, where Δ = (uv − sunUV) · density / 40. Any pixel whose ray toward the sun passes through open sky collects light, any pixel behind a pillar collects none — which carves the shafts.',
+      tryThis:
+        'Orbit and watch the shafts rotate with the sun. Raise Ray Density to stretch the march further toward the sun and Ray Exposure to brighten it. Toggle OFF for the dry silhouette. Turn X-Ray ON for the raw occlusion mask (inset) and the radial scatter buffer on its own, with a ring on the projected sun UV.',
+      examples: ['Crepuscular rays in Crysis & Far Cry', 'Sun shafts in Skyrim & Dark Souls', 'Cathedral light in Dishonored', 'Sun glare through trees in Horizon Zero Dawn'],
+      promptTip:
+        'Render an occlusion buffer (occluders black, sun bright) to a render target, project the sun to screen UV, then in a full-screen pass march N taps from each pixel toward that UV with delta = (uv − sunUV) · density / N, accumulating texture(mask, uv) · illum and multiplying illum by decay each tap; add the result × exposure to the lit scene before tone mapping.',
+    },
+  },
+  {
+    id: 'exposure-eye-adaptation',
+    shortName: 'Eye Adaptation',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'speed',
+        label: 'Adaptation Speed',
+        min: 0.4,
+        max: 5.0,
+        step: 0.1,
+        defaultValue: 1.6,
+        unit: '/s',
+        format: (v) => `${v.toFixed(1)} /s`,
+      },
+      {
+        id: 'brightness',
+        label: 'Target Brightness',
+        min: 0.5,
+        max: 2.0,
+        step: 0.05,
+        defaultValue: 1.0,
+        unit: '×',
+        format: (v) => `${v.toFixed(2)}×`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With adaptation OFF exposure is locked: the sunlit courtyard blows out to pure white and the alcove crushes into blackness. With it ON, walking from the dark into the sun first flashes bright, then settles within a second or two as exposure ramps down — and the reverse in the alcove.',
+      whyItWorks:
+        'The HDR scene is rendered to a half-float target and its average log-luminance is measured (a 16×16 centre-weighted downsample). The exposure that would map that average to middle grey is targetEV = log2(key · brightness / L). The eye then eases toward it frame-rate independently: currentEV += (targetEV − currentEV) · (1 − exp(−speed · dt)), and exposure = 2^currentEV feeds the tone mapper.',
+      tryThis:
+        'Watch the view swing between DARK INTERIOR and BRIGHT EXTERIOR (or drag to look around yourself). Toggle OFF to see white-out and crush. Lower Adaptation Speed for a sluggish eye, raise Target Brightness for a high-key look. Turn X-Ray ON for the live luminance meter: Scene Luminance, Current EV and Target EV bars.',
+      examples: ['Auto exposure in Horizon Zero Dawn', 'Cave exits in The Last of Us', 'Tunnel flashes in Gran Turismo & Forza', 'Eye adaptation in Destiny 2'],
+      promptTip:
+        'Render the scene to a HalfFloat target, downsample to a tiny buffer and average log2 luminance, derive targetEV = log2(key / avgLum), smooth with currentEV += (targetEV − currentEV) · (1 − exp(−speed · dt)), then set tone-mapping exposure = 2^currentEV in the final pass.',
+    },
+  },
+  {
+    id: 'colour-grading-lut',
+    shortName: 'Color Grading',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'preset',
+        label: 'Grade Preset',
+        min: 0,
+        max: 2,
+        step: 1,
+        defaultValue: 0,
+        unit: '',
+        format: (v) => ['Teal & Orange', 'Emerald Noir', 'Golden Film'][Math.round(v)] ?? 'Teal & Orange',
+      },
+      {
+        id: 'blend',
+        label: 'LUT Blend Strength',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 100,
+        unit: '%',
+        format: (v) => `${Math.round(v)}%`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With the LUT OFF the colonnade looks flat and neutral — the raw render. ON, the same pixels instantly take on a mood: cold teal shadows with warm orange highlights, a green-black noir, or a golden faded film stock.',
+      whyItWorks:
+        'A 3D LUT is a colour cube: the input RGB is used as a 3D texture coordinate and the stored RGB is the graded output, so any colour transform (S-curve contrast, channel mixing, split-toning, saturation) becomes one trilinear texture lookup. Here a 32³ cube is baked from shadow/midtone/highlight split-toning, a film S-curve and a hue matrix, then applied after tone mapping and blended with the original by LUT Blend Strength.',
+      tryThis:
+        'Flip the Grade Preset between 0, 1 and 2 and drag LUT Blend from 0 to 100%. Toggle OFF for the raw colours. Turn X-Ray ON to split the screen 50/50 RAW vs GRADED and read the per-channel RGB tone curves of the active LUT.',
+      examples: ['Teal & orange blockbusters in Mass Effect & Gears 5', 'Noir grade in Control & Alan Wake 2', 'Film-stock looks in Red Dead Redemption 2', 'Per-area LUTs in Hades & Hollow Knight'],
+      promptTip:
+        'Bake a 32³ RGBA Data3DTexture from your grading function (contrast curve, channel matrix, shadow/mid/highlight tint, saturation), tone-map to display space, then sample it with texture(tLut, rgb · (N−1)/N + 0.5/N) and mix() with the original by a blend uniform.',
+    },
+  },
+  {
+    id: 'subsurface-scattering-sss',
+    shortName: 'Subsurface (SSS)',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'depth',
+        label: 'Scatter Depth',
+        min: 0,
+        max: 2.0,
+        step: 0.05,
+        defaultValue: 1.2,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'backlight',
+        label: 'Backlight Power',
+        min: 0.5,
+        max: 3.0,
+        step: 0.1,
+        defaultValue: 1.6,
+        unit: '×',
+        format: (v) => `${v.toFixed(1)}×`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With SSS OFF the jade knot and the leaves are opaque stone: the side facing away from the light is cold and dead dark. ON, warm emerald and amber light glows through thin edges and backlit contours — leaves light up like stained glass when the orbiting rim light slips behind them.',
+      whyItWorks:
+        'Light enters translucent materials, scatters inside and leaves elsewhere. Two cheap terms capture it: wrap diffuse (N·L + w)/(1 + w) lets light creep past the terminator and tints it with the scatter colour, and view-dependent back-scattering adds pow(clamp(V·−(L + N·distortion), 0, 1), power) · thickness — strongest when the viewer looks toward the light through a thin region, which a thickness mask provides.',
+      tryThis:
+        'Orbit while the warm rim light circles the scene and look for the glow through the thin leaves and the knot’s edges. Sweep Scatter Depth from 0 (hard stone-like terminator) to 2 and push Backlight Power. Toggle OFF for opaque stone. Turn X-Ray ON to see only the scattering contribution in false colour.',
+      examples: ['Skin and ears in The Last of Us Part II', 'Foliage backlighting in Horizon Forbidden West', 'Jade and wax in Genshin Impact & Black Myth: Wukong', 'Candles and ice in Unreal Engine 5 subsurface profiles'],
+      promptTip:
+        'In the fragment shader combine wrapDiffuse = max((dot(N,L)+w)/(1+w), 0) with translucency = pow(clamp(dot(V, -(L + N*distortion)), 0., 1.), power) * thickness, multiply the translucency by a scatter colour and the light radiance, and add both to the base lighting.',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

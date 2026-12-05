@@ -1172,6 +1172,189 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <line x1="110" y1="8" x2="110" y2="64" stroke="#ffffff" strokeWidth="2" />
         </svg>
       )}
+
+      {/* Wave 6 · World 01 */}
+      {conceptId === 'aim-assist-magnetism' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="34,42 184,14 184,58" fill={accent} opacity="0.14" stroke={accent} strokeWidth="1" strokeDasharray="3 2" />
+          <line x1="34" y1="42" x2="176" y2="42" stroke="#9896a0" strokeWidth="1.4" strokeDasharray="4 3" />
+          <path d="M 34 42 Q 112 42 164 26" fill="none" stroke={accent} strokeWidth="2.4" />
+          <circle cx="164" cy="26" r="8" fill="none" stroke="#ffffff" strokeWidth="1.8" />
+          <circle cx="164" cy="26" r="3" fill={accent} />
+        </svg>
+      )}
+
+      {conceptId === 'procedural-animation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 28 52 Q 70 28 110 42 T 192 26" fill="none" stroke="#3a3a4a" strokeWidth="1.4" strokeDasharray="3 3" />
+          <g transform="translate(110, 36) rotate(14)">
+            <rect x="-7" y="-14" width="14" height="20" fill="#f4f2ee" />
+            <circle cx="0" cy="-20" r="5" fill={accent} />
+            <line x1="-4" y1="6" x2="-12" y2="18" stroke={accent} strokeWidth="2.2" />
+            <line x1="4" y1="6" x2="14" y2="16" stroke={accent} strokeWidth="2.2" />
+            <path d="M -7 -10 Q -24 -6 -34 -14" fill="none" stroke={accent} strokeWidth="2" />
+          </g>
+        </svg>
+      )}
+
+      {conceptId === 'core-loop' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="110" cy="36" r="22" fill="none" stroke={accent} strokeWidth="2.2" strokeDasharray="24 10" />
+          <rect x="104" y="10" width="12" height="8" fill="#f4f2ee" />
+          <rect x="128" y="32" width="12" height="8" fill={accent} />
+          <rect x="104" y="54" width="12" height="8" fill="#22c55e" />
+          <rect x="80" y="32" width="12" height="8" fill="#38bdf8" />
+        </svg>
+      )}
+
+      {conceptId === 'discoverability-secrets' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="14" width="84" height="44" fill="#23222b" stroke="#3a3a4a" strokeWidth="1.5" />
+          <rect x="118" y="14" width="68" height="44" fill="#131318" stroke={accent} strokeWidth="1.4" strokeDasharray="3 2" />
+          <polyline points="118,18 112,30 120,40 114,54" fill="none" stroke={accent} strokeWidth="2" />
+          <rect x="142" y="30" width="22" height="16" fill={accent} opacity="0.85" />
+          <circle cx="104" cy="34" r="2.2" fill={accent} />
+          <circle cx="96" cy="26" r="1.8" fill={accent} opacity="0.7" />
+        </svg>
+      )}
+
+      {/* Wave 6 · World 02 */}
+      {conceptId === 'server-reconciliation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="38" y="30" width="16" height="16" fill="none" stroke="#9896a0" strokeWidth="1.6" strokeDasharray="3 2" />
+          <path d="M 54 38 Q 108 12 162 34" fill="none" stroke={accent} strokeWidth="2.4" />
+          <rect x="162" y="26" width="16" height="16" fill={accent} />
+          {[0, 1, 2, 3].map((i) => (
+            <rect key={i} x={72 + i * 20} y="50" width="14" height="6" fill={accent} opacity={0.35 + i * 0.2} />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'snapshot-compression-delta-encoding' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="18" width="168" height="12" fill="#ef4444" opacity="0.75" />
+          <rect x="26" y="40" width="38" height="12" fill={accent} />
+          <rect x="64" y="40" width="130" height="12" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.2" strokeDasharray="3 2" />
+        </svg>
+      )}
+
+      {conceptId === 'interest-management-relevancy' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="110" cy="36" r="24" fill={accent} opacity="0.14" stroke={accent} strokeWidth="1.8" />
+          <circle cx="110" cy="36" r="4.5" fill="#ffffff" />
+          <circle cx="98" cy="28" r="3" fill={accent} />
+          <circle cx="122" cy="42" r="3" fill={accent} />
+          <circle cx="48" cy="24" r="3" fill="#3a3a4a" />
+          <circle cx="174" cy="48" r="3" fill="#3a3a4a" />
+          <circle cx="60" cy="52" r="3" fill="#3a3a4a" />
+        </svg>
+      )}
+
+      {conceptId === 'minimap-compass' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="10" width="152" height="12" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.2" />
+          <rect x="106" y="10" width="8" height="12" fill={accent} />
+          <rect x="136" y="28" width="48" height="34" fill="#131318" stroke={accent} strokeWidth="1.6" />
+          <polygon points="160,40 155,50 165,50" fill={accent} />
+          <circle cx="148" cy="36" r="2.5" fill="#facc15" />
+        </svg>
+      )}
+
+      {/* Wave 6 · World 03 */}
+      {conceptId === 'god-rays-light-shafts' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="110" cy="14" r="9" fill="#ffffff" />
+          <polygon points="104,18 42,64 68,64 108,20" fill={accent} opacity="0.4" />
+          <polygon points="110,20 94,64 126,64 112,20" fill={accent} opacity="0.55" />
+          <polygon points="116,18 152,64 178,64 112,20" fill={accent} opacity="0.4" />
+          <rect x="74" y="26" width="12" height="38" fill="#131318" />
+          <rect x="134" y="26" width="12" height="38" fill="#131318" />
+        </svg>
+      )}
+
+      {conceptId === 'exposure-eye-adaptation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="14" width="84" height="44" fill="#09090c" stroke="#3a3a4a" strokeWidth="1.2" />
+          <rect x="110" y="14" width="84" height="44" fill="#f4f2ee" opacity="0.85" />
+          <circle cx="110" cy="36" r="14" fill="#131318" stroke={accent} strokeWidth="2.2" />
+          <circle cx="110" cy="36" r="5" fill={accent} />
+        </svg>
+      )}
+
+      {conceptId === 'colour-grading-lut' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="16" width="76" height="40" fill="#23222b" stroke="#3a3a4a" strokeWidth="1.2" />
+          <rect x="110" y="16" width="76" height="40" fill="#0e7490" opacity="0.7" />
+          <circle cx="148" cy="36" r="12" fill="#f59e0b" opacity="0.9" />
+          <line x1="110" y1="10" x2="110" y2="62" stroke="#ffffff" strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'subsurface-scattering-sss' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <defs>
+            <radialGradient id="sssGlow" cx="62%" cy="46%" r="55%">
+              <stop offset="0%" stopColor="#fde047" />
+              <stop offset="50%" stopColor={accent} />
+              <stop offset="100%" stopColor="#1c1c24" />
+            </radialGradient>
+          </defs>
+          <circle cx="110" cy="36" r="22" fill="url(#sssGlow)" stroke={accent} strokeWidth="1.4" />
+        </svg>
+      )}
+
+      {/* Wave 6 · World 05 */}
+      {conceptId === 'hierarchical-z-buffer-hzb' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="14" width="60" height="44" fill="#1c1c24" stroke={accent} strokeWidth="1.6" />
+          <rect x="96" y="20" width="42" height="32" fill="#1c1c24" stroke={accent} strokeWidth="1.6" opacity="0.8" />
+          <rect x="148" y="26" width="26" height="20" fill="#1c1c24" stroke={accent} strokeWidth="1.6" opacity="0.65" />
+          <rect x="182" y="31" width="14" height="10" fill={accent} />
+        </svg>
+      )}
+
+      {conceptId === 'gpu-driven-rendering' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="24" y="26" width="34" height="20" fill="#1c1c24" stroke="#9896a0" strokeWidth="1.4" />
+          <path d="M 60 36 L 82 36" stroke={accent} strokeWidth="2" />
+          <rect x="84" y="16" width="52" height="40" fill={accent} opacity="0.25" stroke={accent} strokeWidth="2" />
+          <path d="M 138 36 L 158 36" stroke={accent} strokeWidth="2" />
+          <rect x="160" y="20" width="36" height="32" fill={accent} opacity="0.85" />
+        </svg>
+      )}
+
+      {conceptId === 'streaming' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4].map((c) =>
+            [0, 1, 2].map((r) => {
+              const hot = c >= 1 && c <= 3 && r === 1;
+              return (
+                <rect
+                  key={`${c}-${r}`}
+                  x={44 + c * 26}
+                  y={14 + r * 16}
+                  width="22"
+                  height="12"
+                  fill={hot ? accent : '#1c1c24'}
+                  stroke={hot ? '#ffffff' : '#3a3a4a'}
+                  strokeWidth="1"
+                  opacity={hot ? 0.9 : 0.45}
+                />
+              );
+            })
+          )}
+        </svg>
+      )}
+
+      {conceptId === 'bisecting-regressions' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="26" y1="36" x2="194" y2="36" stroke="#3a3a4a" strokeWidth="3" />
+          <line x1="26" y1="36" x2="110" y2="36" stroke="#22c55e" strokeWidth="3" />
+          <line x1="110" y1="36" x2="194" y2="36" stroke={accent} strokeWidth="3" />
+          <line x1="110" y1="16" x2="110" y2="56" stroke="#ffffff" strokeWidth="2" />
+          <circle cx="110" cy="36" r="5" fill={accent} stroke="#ffffff" strokeWidth="1.6" />
+        </svg>
+      )}
     </div>
   );
 };

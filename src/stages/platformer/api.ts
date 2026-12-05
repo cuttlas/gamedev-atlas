@@ -225,6 +225,229 @@ export interface PuzzleState {
   inGoal: boolean;
 }
 
+// ───────────────────────── Aim Assist scene (target range) ─────────────────────────
+
+export const AIM_DRONE_COUNT = 3;
+export const AIM = {
+  boltSpeed: 780,
+  boltLife: 1.1,
+  droneR: 15,
+  boltR: 4,
+  fireCooldown: 0.2,
+  /** Muzzle height above the hero's centre. */
+  muzzleDy: -8,
+  /** Magnetism acquisition range (px) from the bolt. */
+  range: 640,
+} as const;
+
+/** Deterministic drone position at world time `t` (pure, so X-Ray can predict where each drone will be). */
+export function droneAt(i: number, t: number): Vec2 {
+  if (i === 0) return { x: 600 + 140 * Math.sin(t * 1.5), y: 262 + 16 * Math.sin(t * 2.3) };
+  if (i === 1) return { x: 800 + 14 * Math.sin(t * 1.1), y: 250 + 88 * Math.sin(t * 1.9) };
+  // Patrolling drone: constant-speed triangle wave between x 880 and 1040
+  const span = 160;
+  const u = (((t * 175) / span) % 2 + 2) % 2;
+  return { x: 880 + span * (u < 1 ? u : 2 - u), y: 336 };
+}
+
+const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+
+/**
+ * Magnetism steering for one bolt tick. Returns the new heading and the (possibly updated) lock index.
+ * A bolt acquires the nearest drone whose bearing is within `cone` (rad) of its CURRENT heading, keeps the
+ * lock with hysteresis (2.4× cone), and bends its heading toward the target with an exponential pull:
+ * `heading += diff · (1 − e^(−k·dt))`, `k = 14·pull`.
+ */
+export function steerBolt(
+  heading: number,
+  bx: number,
+  by: number,
+  lock: number,
+  targets: Vec2[],
+  cone: number,
+  pull: number,
+  dt: number
+): { heading: number; lock: number } {
+  if (lock >= 0) {
+    const t = targets[lock];
+    if (!t || Math.abs(wrapAngle(Math.atan2(t.y - by, t.x - bx) - heading)) > cone * 2.4) lock = -1;
+  }
+  if (lock < 0) {
+    let best = Infinity;
+    for (let i = 0; i < targets.length; i++) {
+      const dx = targets[i].x - bx;
+      const dy = targets[i].y - by;
+      const d = Math.hypot(dx, dy);
+      if (d > AIM.range || d < 1) continue;
+      if (Math.abs(wrapAngle(Math.atan2(dy, dx) - heading)) <= cone && d < best) {
+        best = d;
+        lock = i;
+      }
+    }
+  }
+  if (lock < 0) return { heading, lock };
+  const diff = wrapAngle(Math.atan2(targets[lock].y - by, targets[lock].x - bx) - heading);
+  return { heading: heading + diff * (1 - Math.exp(-14 * pull * dt)), lock };
+}
+
+export interface AimPrediction {
+  /** Trajectory samples (muzzle → impact / expiry). */
+  path: Vec2[];
+  /** Drone index the trajectory locked onto, or -1. */
+  lock: number;
+  /** Drone index the trajectory hits, or -1. */
+  hit: number;
+}
+
+/** Simulates a bolt fired right now (same integrator + steering as the sim) for the X-Ray overlay. */
+export function predictBolt(
+  mx: number,
+  my: number,
+  heading: number,
+  t0: number,
+  assist: { cone: number; pull: number } | null,
+  floorY: number,
+  dt = 1 / 60
+): AimPrediction {
+  const path: Vec2[] = [{ x: mx, y: my }];
+  let x = mx;
+  let y = my;
+  let h = heading;
+  let lock = -1;
+  let firstLock = -1;
+  const steps = Math.ceil(AIM.boltLife / dt);
+  for (let n = 1; n <= steps; n++) {
+    const t = t0 + n * dt;
+    const targets = [0, 1, 2].map((i) => droneAt(i, t));
+    if (assist) {
+      const r = steerBolt(h, x, y, lock, targets, assist.cone, assist.pull, dt);
+      h = r.heading;
+      lock = r.lock;
+      if (lock >= 0 && firstLock < 0) firstLock = lock;
+    }
+    const nx = x + Math.cos(h) * AIM.boltSpeed * dt;
+    const ny = y + Math.sin(h) * AIM.boltSpeed * dt;
+    for (let i = 0; i < targets.length; i++) {
+      if (segmentHitsCircle(x, y, nx, ny, targets[i].x, targets[i].y, AIM.droneR + AIM.boltR)) {
+        path.push({ x: nx, y: ny });
+        return { path, lock: firstLock, hit: i };
+      }
+    }
+    x = nx;
+    y = ny;
+    path.push({ x, y });
+    if (y >= floorY || y < -40 || x < -40 || x > 1160) break;
+  }
+  return { path, lock: firstLock, hit: -1 };
+}
+
+export function segmentHitsCircle(x0: number, y0: number, x1: number, y1: number, cx: number, cy: number, r: number): boolean {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const l2 = dx * dx + dy * dy || 1e-9;
+  const t = Math.max(0, Math.min(1, ((cx - x0) * dx + (cy - y0) * dy) / l2));
+  return Math.hypot(x0 + dx * t - cx, y0 + dy * t - cy) <= r;
+}
+
+export interface AimBolt {
+  x: number;
+  y: number;
+  heading: number;
+  age: number;
+  /** Drone index the bolt is magnetized to, or -1. */
+  lock: number;
+  trail: Vec2[];
+}
+
+export interface AimDrone {
+  x: number;
+  y: number;
+  hitFlash: number;
+}
+
+export interface AimState {
+  bolts: AimBolt[];
+  drones: AimDrone[];
+  shots: number;
+  hits: number;
+  cooldown: number;
+  muzzleFlash: number;
+  /** Current aim heading (rad) and whether it came from the mouse or the keyboard. */
+  aimAngle: number;
+  aimSource: 'mouse' | 'keys';
+  /** Muzzle position this tick. */
+  mx: number;
+  my: number;
+}
+
+/** Mouse position in world space (written each frame by the renderer from the canvas pointer). */
+export interface PointerState {
+  x: number;
+  y: number;
+  active: boolean;
+}
+
+// ───────────────────────── Core Loop scene ─────────────────────────
+
+export const CORE_SHARDS_PER_TIER = 3;
+export const CORE_MAX_TIER = 3;
+export const CORE_BOOST_PER_TIER = 0.15;
+
+export type CorePhase = 'ACT' | 'REWARD' | 'UPGRADE' | 'ESCALATE' | 'DEAD END';
+
+export interface CoreShard {
+  x: number;
+  y: number;
+  /** Shards of value granted when collected (high crystals are worth a full tier). */
+  value: number;
+  high: boolean;
+  /** Minimum tier whose boosted jump reaches this pickup (high crystals only; informational label). */
+  tierReq: number;
+  collected: boolean;
+  respawn: number;
+  age: number;
+}
+
+export interface CoreLoopState {
+  shards: CoreShard[];
+  carried: number;
+  tier: number;
+  loops: number;
+  collectedTotal: number;
+  banked: number;
+  upgradeFlash: number;
+  deadEndFlash: number;
+  /** True after an upgrade until the next high-value crystal is collected (the ESCALATE beat). */
+  escalatePending: boolean;
+  atAltar: boolean;
+  phase: CorePhase;
+}
+
+export interface CoreLoopDef {
+  altar: Rect;
+  shards: Omit<CoreShard, 'collected' | 'respawn' | 'age'>[];
+}
+
+// ───────────────────────── Discoverability / secrets scene ─────────────────────────
+
+export interface SecretDef {
+  /** Visible rock mass (drawn as one continuous stone block). */
+  mass: Rect;
+  /** Traversable false wall / hidden alcove volume (inside `mass`). */
+  wall: Rect;
+  chest: Rect;
+}
+
+export interface SecretState {
+  /** Player has walked into the false wall at least once. */
+  found: boolean;
+  chestOpen: boolean;
+  inside: boolean;
+  /** 0 = stone opaque … 1 = fully see-through (eased). */
+  reveal: number;
+  chestFlash: number;
+}
+
 export interface Dummy {
   x: number;
   y: number;
@@ -326,6 +549,14 @@ export interface WorldSnapshot {
   footProbe: FootProbe | null;
   /** Locked-gate puzzle state (Signifiers scene), else null. */
   puzzle: PuzzleState | null;
+  /** Mouse position in world space (inactive when the cursor is outside the canvas). */
+  pointer: PointerState;
+  /** Aim Assist target-range state, else null. */
+  aim: AimState | null;
+  /** Core Loop altar / shard / tier state, else null. */
+  core: CoreLoopState | null;
+  /** Discoverability secret-room state, else null. */
+  secret: SecretState | null;
 }
 
 /** Everything a concept needs to re-integrate horizontal velocity for one fixed tick. */

@@ -715,6 +715,122 @@ export const BUILT_UINET_CONCEPTS: UiNetConceptModule[] = [
         'Queue incoming state packets by sequence number, play them out on a fixed 1/30 s cadence at (sendTime + baseLatency + bufferDepth), drop or conceal packets that miss their slot, and size the depth from measured jitter (e.g. a high percentile of recent arrival variance) rather than a constant.',
     },
   },
+  {
+    id: 'server-reconciliation',
+    shortName: 'Reconciliation',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'rtt',
+        label: 'Server Latency (RTT)',
+        min: 60,
+        max: 350,
+        step: 10,
+        defaultValue: 180,
+        unit: 'ms',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With reconciliation OFF your avatar keeps getting yanked backwards — every authoritative update lands a full round-trip late and erases everything you pressed since. Switch it ON and the same updates arrive silently: you never feel a correction unless the server genuinely disagrees.',
+      whyItWorks:
+        'The client tags every input with a sequence number, applies it immediately, and keeps it in an unacknowledged buffer. Each server state says "this is where you were after input N". The client rewinds to that authoritative position, drops inputs ≤ N, and replays every remaining input in one tick. If the server agreed, the result is bit-identical to what you already showed — zero visible change. If it did not (a knockback), the error shows up once and your newer inputs still survive.',
+      tryThis:
+        'Leave Auto-Patrol on, set RTT to 350 ms, and watch the red sawtooth with Reconciliation OFF. Turn it ON and the sawtooth vanishes. Then press Inject Server Pushback in both modes. Enable X-Ray to see the unacked input strip, the lagging server ghost and the green replay arc.',
+      examples: ['Quake / Source engine movement', 'Overwatch', 'Rocket League', 'Valorant'],
+      promptTip:
+        'Add server reconciliation to my predicted movement: stamp each input with an increasing sequence number, apply it locally and push it onto a pending-input buffer; when a server state with lastProcessedSeq arrives, set position to the server value, discard inputs with seq <= lastProcessedSeq, and re-apply the remaining inputs using the exact same movement function the server runs.',
+    },
+  },
+  {
+    id: 'snapshot-compression-delta-encoding',
+    shortName: 'Delta Encoding',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'entities',
+        label: 'Entity Count',
+        min: 15,
+        max: 120,
+        step: 5,
+        defaultValue: 75,
+        unit: '',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The bandwidth bar jumps from slamming into the red cap to barely moving. The battle looks identical — nothing visible was lost, only bytes you never needed to send.',
+      whyItWorks:
+        'In a crowded scene most entities do nothing on a given tick. Delta encoding compares each entity against the last snapshot the client acknowledged (the baseline) and sends a 1-bit dirty mask per entity plus only the changed fields, quantized (10-bit x/y, 6-bit facing) instead of 32-byte floats. Unchanged entities cost one bit. The client rebuilds full state by applying the delta to the same baseline.',
+      tryThis:
+        'With Delta Encoding OFF, push Entity Count past 70 and watch the bar break the 64 KB/s budget. Turn it ON, drag the count to 120, then enable X-Ray: bright cyan units are transmitted, grey ones cost a single bit. Watch the packet breakdown bar shrink to a sliver of the full snapshot.',
+      examples: ['Quake 3 snapshot deltas', 'Overwatch state replication', 'Fortnite replication graph', 'Battlefield / Apex Legends netcode'],
+      promptTip:
+        'Implement delta-compressed snapshots: keep a ring of past world states, always diff against the last acknowledged baseline tick, write a dirty bitmask followed by quantized changed fields (positions in 10–16 bits relative to world bounds), and fall back to a full snapshot when the client has not acked within the ring window.',
+    },
+  },
+  {
+    id: 'interest-management-relevancy',
+    shortName: 'Interest Mgmt',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'radius',
+        label: 'Interest Radius',
+        min: 60,
+        max: 240,
+        step: 5,
+        defaultValue: 125,
+        unit: 'px',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Everything near you stays perfectly live, while the crowd on the far side of the map simply stops costing anything. The replicated counter drops from 80/80 to a handful and the bandwidth readout falls with it.',
+      whyItWorks:
+        'A client cannot see most of a big world, so the server should not send it. Entities are bucketed in a spatial hash grid; each tick the server only queries the cells under your interest circle and replicates actors inside it. A hysteresis margin (enter at R, leave at R + margin) stops entities on the border from flickering in and out every tick. Cost scales with what is near you, not with total player count.',
+      tryThis:
+        'Turn Interest Management OFF and note 80/80 replicated. Switch it ON, then drag your avatar with the mouse or WASD across the crowd. Shrink the radius to 60 px and widen it to 240 px, and enable X-Ray to see the grid cells being queried and the dashed outer hysteresis ring.',
+      examples: ['Fortnite replication graph', 'Unreal network relevancy', 'World of Warcraft zone phasing', 'EVE Online grids'],
+      promptTip:
+        'Add interest management: bucket entities in a uniform spatial hash grid, per client query only the cells overlapping an interest radius, add hysteresis (enter at R, leave at R × 1.2) to prevent flicker, and replicate only entities in that set, optionally prioritising by distance.',
+    },
+  },
+  {
+    id: 'minimap-compass',
+    shortName: 'Minimap & Compass',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'zoom',
+        label: 'Minimap Zoom',
+        min: 0.6,
+        max: 2,
+        step: 0.1,
+        defaultValue: 1,
+        unit: '×',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Without the HUD you wander a dark maze with no sense of where you are or which way is north. Turn it on and you always know your heading, what you have explored and exactly which way (and how far) each beacon lies.',
+      whyItWorks:
+        'The compass bar maps the player\'s heading onto a horizontal strip, so any objective bearing becomes a single left-right offset: relative = (bearing − heading) wrapped to ±180°. The minimap adds spatial memory through fog-of-war and shows the whole route at a glance. North-up keeps the map stable like a paper map; rotate-with-player makes "up" always mean "forward", which removes mental rotation for turn-by-turn navigation.',
+      tryThis:
+        'Hunt the beacons with Minimap & Compass OFF, then turn it ON and try again. Flip the minimap between NORTH-UP and ROTATE-WITH-PLAYER while turning corners, and drag Minimap Zoom to trade overview for detail. Enable X-Ray to see the view frustum and the bearing angle to every beacon.',
+      examples: ['Skyrim compass bar', 'Destiny / Halo radar', 'Zelda: Breath of the Wild minimap', 'Assassin\'s Creed objective markers'],
+      promptTip:
+        'Build a compass bar and minimap: compute each objective\'s bearing with atan2(dx, -dy), show (bearing − playerHeading) wrapped to ±180° on a scrolling strip with distance labels, render a fog-of-war minimap with a facing cone and edge-clamped objective pings, and offer a north-up / rotate-with-player toggle.',
+    },
+  },
 ];
 
 export const BUILT_UINET_MAP = new Map<string, UiNetConceptModule>(

@@ -139,6 +139,30 @@ const SCENE_META: Record<string, { code: string; title: string; hint: string; ac
     hint: 'Orbit to sweep the rainbow — tune Thickness & IOR (X-Ray: cosθ and optical-path-difference contour bands)',
     accent: '#EC4899',
   },
+  'god-rays-light-shafts': {
+    code: 'SCENE · GOD RAYS',
+    title: 'SUN BEHIND THE COLONNADE',
+    hint: 'Orbit to sweep golden shafts through the pillar gaps — OFF is a stark dry silhouette (X-Ray: occlusion mask + radial scatter buffer)',
+    accent: '#0EA5E9',
+  },
+  'exposure-eye-adaptation': {
+    code: 'SCENE · EYE ADAPTATION',
+    title: 'DARK ALCOVE / SUNLIT COURTYARD',
+    hint: 'The eye swings between both — OFF locks exposure (white-out / crush), ON adapts (X-Ray: luminance meter, drag to look around)',
+    accent: '#6366F1',
+  },
+  'colour-grading-lut': {
+    code: 'SCENE · COLOUR GRADING',
+    title: 'TERRACOTTA COLONNADE',
+    hint: 'Pick a Grade Preset and LUT Blend — OFF is raw ungraded colour (X-Ray: 50/50 RAW vs GRADED + RGB tone curve)',
+    accent: '#6366F1',
+  },
+  'subsurface-scattering-sss': {
+    code: 'SCENE · SUBSURFACE SCATTERING',
+    title: 'BACKLIT JADE & WAX',
+    hint: 'Watch light bleed through thin edges as the rim light orbits — OFF is opaque stone (X-Ray: isolated scattering buffer)',
+    accent: '#EC4899',
+  },
 };
 
 const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
@@ -158,6 +182,10 @@ const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
   'planar-reflections': { radius: 11, targetY: 1.8 },
   'film-grain-sensor-noise': { radius: 9, targetY: 1.7 },
   'thin-film-interference': { radius: 8.6, targetY: 1.8 },
+  'god-rays-light-shafts': { radius: 15.5, targetY: 3.4 },
+  'exposure-eye-adaptation': { radius: 8, targetY: 1.7 },
+  'colour-grading-lut': { radius: 13, targetY: 2.0 },
+  'subsurface-scattering-sss': { radius: 11.5, targetY: 1.8 },
 };
 
 const FSQ_VERT = `
@@ -4139,6 +4167,986 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
             ? 'none in visible band (IR / UV)'
             : `${l0.toFixed(0)} → ${l45.toFixed(0)} nm (${(l45 - l0).toFixed(0)} nm @ 45°)`;
         return `Thickness ${thick.toFixed(0)} nm · Film IOR ${ior.toFixed(2)} · Dominant Shift ${shift}`;
+      };
+    } else if (conceptId === 'god-rays-light-shafts') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x05050a);
+      floorGrid.visible = false;
+      hemi.intensity = 0.14;
+      autoOrbit = false;
+      camera.near = 0.5;
+      camera.far = 90;
+      camera.fov = 48;
+      camera.updateProjectionMatrix();
+      orbit.theta = Math.PI / 2;
+      orbit.phi = 1.4;
+
+      // Dark monolithic colonnade: two staggered rows of pillars + lintels (the occluders)
+      const stoneMat = new THREE.MeshStandardMaterial({ color: 0x17171e, roughness: 0.92, metalness: 0.02 });
+      const floorMat = new THREE.MeshStandardMaterial({ color: 0x24222a, roughness: 0.7, metalness: 0.05 });
+      const occluders: THREE.Mesh[] = [];
+      const pillarGeo = new THREE.CylinderGeometry(0.5, 0.56, 7.2, 24);
+      for (let i = 0; i < 7; i++) {
+        const m = new THREE.Mesh(pillarGeo, stoneMat);
+        m.position.set((i - 3) * 2.25, 3.6, 0);
+        occluders.push(m);
+      }
+      for (let i = 0; i < 6; i++) {
+        const m = new THREE.Mesh(pillarGeo, stoneMat);
+        m.position.set((i - 2.5) * 2.25, 3.6, -2.8);
+        occluders.push(m);
+      }
+      const lintelFront = new THREE.Mesh(new THREE.BoxGeometry(16.6, 0.8, 1.5), stoneMat);
+      lintelFront.position.set(0, 7.6, 0);
+      const lintelBack = new THREE.Mesh(new THREE.BoxGeometry(15, 0.8, 1.5), stoneMat);
+      lintelBack.position.set(0, 7.6, -2.8);
+      const floor = new THREE.Mesh(new THREE.BoxGeometry(44, 0.3, 44), floorMat);
+      floor.position.y = -0.15;
+      occluders.push(lintelFront, lintelBack, floor);
+      for (const m of occluders) {
+        m.castShadow = true;
+        m.receiveShadow = true;
+        scene.add(m);
+      }
+
+      // Warm sun key light shares the sun disc position, so floor shadows and shafts agree
+      keyLight.color.set(0xffd9a0);
+      keyLight.intensity = 3.4;
+      keyLight.shadow.mapSize.set(2048, 2048);
+      keyLight.shadow.camera.left = -16;
+      keyLight.shadow.camera.right = 16;
+      keyLight.shadow.camera.top = 16;
+      keyLight.shadow.camera.bottom = -16;
+      keyLight.shadow.camera.near = 1;
+      keyLight.shadow.camera.far = 60;
+      keyLight.shadow.camera.updateProjectionMatrix();
+      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.03;
+
+      // Blazing sun disc: HDR core + soft halo billboard, hovering behind the colonnade
+      const sunPos = new THREE.Vector3(0, 6, -14);
+      const sunMat = new THREE.ShaderMaterial({
+        uniforms: { uColor: { value: new THREE.Vector3(7.5, 5.4, 2.6) } },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          varying vec2 vUv;
+          void main() {
+            float r = length(vUv - 0.5) * 2.0;
+            float core = 1.0 - smoothstep(0.1, 0.3, r);
+            float halo = exp(-r * r * 12.0) * 0.45 * (1.0 - smoothstep(0.7, 1.0, r));
+            gl_FragColor = vec4(uColor * (core + halo), 1.0);
+          }
+        `,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const sunDisc = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), sunMat);
+      sunDisc.frustumCulled = false;
+      scene.add(sunDisc);
+
+      const fsq = createFullscreenPass(renderer);
+      const sceneRT = makePostRT(2, 2, { samples: 4, depth: true });
+      const occRT = makePostRT(2, 2, { depth: true });
+      const blackMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+      const blackBg = new THREE.Color(0x000000);
+      const compU = {
+        tScene: { value: sceneRT.texture },
+        tOcc: { value: occRT.texture },
+        uSun: { value: new THREE.Vector2(0.5, 0.7) },
+        uOn: { value: 1 },
+        uDensity: { value: 1.0 },
+        uExposure: { value: 0.9 },
+        uXray: { value: 0 },
+        uSunVis: { value: 1 },
+      };
+      const compMat = makePostMaterial(
+        compU,
+        `
+          uniform sampler2D tScene, tOcc;
+          uniform vec2 uSun;
+          uniform float uOn, uDensity, uExposure, uXray, uSunVis;
+          varying vec2 vUv;
+          float hash12(vec2 p) {
+            vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+            p3 += dot(p3, p3.yzx + 33.33);
+            return fract((p3.x + p3.y) * p3.z);
+          }
+          // GPU Gems 3 ch.13: march 40 taps from this pixel toward the sun, accumulating the occlusion mask with decay
+          vec3 scatter(vec2 uv) {
+            vec2 delta = (uv - uSun) * (uDensity / 40.0);
+            vec2 p = uv - delta * (0.5 * hash12(gl_FragCoord.xy));
+            float illum = 1.0;
+            vec3 acc = vec3(0.0);
+            for (int i = 0; i < 40; i++) {
+              p -= delta;
+              acc += texture2D(tOcc, p).rgb * illum;
+              illum *= 0.965;
+            }
+            return acc / 40.0 * uExposure * 1.5 * uSunVis;
+          }
+          void main() {
+            vec3 hdr = texture2D(tScene, vUv).rgb;
+            vec3 rays = uOn > 0.5 ? scatter(vUv) : vec3(0.0);
+            if (uXray > 0.5) {
+              vec3 col = 1.0 - exp(-rays * 1.8);
+              col = pow(col, vec3(1.0 / 2.2));
+              vec2 b = (vUv - vec2(0.68, 0.04)) / 0.3;
+              if (b.x >= 0.0 && b.x <= 1.0 && b.y >= 0.0 && b.y <= 1.0) {
+                vec3 m = texture2D(tOcc, b).rgb;
+                m = pow(1.0 - exp(-m * 0.8), vec3(1.0 / 2.2));
+                float border = 1.0 - smoothstep(0.0, 0.012, min(min(b.x, 1.0 - b.x), min(b.y, 1.0 - b.y)));
+                col = mix(m, vec3(0.05, 0.65, 0.92), border);
+              }
+              float rr = length((vUv - uSun) * vec2(1.6, 1.0));
+              float ring = 1.0 - smoothstep(0.0, 0.004, abs(rr - 0.03));
+              col = mix(col, vec3(0.05, 0.65, 0.92), ring * step(0.5, uSunVis));
+              gl_FragColor = vec4(col, 1.0);
+              return;
+            }
+            gl_FragColor = vec4(hdr + rays, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `,
+        true
+      );
+
+      resizePost = (pw, ph) => {
+        sceneRT.setSize(pw, ph);
+        occRT.setSize(Math.max(1, Math.floor(pw / 2)), Math.max(1, Math.floor(ph / 2)));
+      };
+      disposePost = () => {
+        sceneRT.dispose();
+        occRT.dispose();
+        compMat.dispose();
+        blackMat.dispose();
+        fsq.dispose();
+      };
+
+      const sunNdc = new THREE.Vector3();
+      const sunView = new THREE.Vector3();
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        camera.updateMatrixWorld();
+        sunNdc.copy(sunPos).project(camera);
+        sunView.copy(sunPos).applyMatrix4(camera.matrixWorldInverse);
+        const front = sunView.z < -0.1;
+        const offscreen = Math.max(Math.abs(sunNdc.x), Math.abs(sunNdc.y));
+        compU.uSun.value.set(sunNdc.x * 0.5 + 0.5, sunNdc.y * 0.5 + 0.5);
+        compU.uSunVis.value = front ? 1 - THREE.MathUtils.clamp((offscreen - 1.0) / 1.2, 0, 1) : 0;
+        compU.uOn.value = on ? 1 : 0;
+        compU.uDensity.value = p.density ?? 1.0;
+        compU.uExposure.value = p.exposure ?? 0.9;
+        compU.uXray.value = xOn ? 1 : 0;
+
+        // Pass 1a: lit scene
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+
+        // Pass 1b: occlusion mask = black occluders + glowing sun disc (shadow maps not re-rendered)
+        if (on || xOn) {
+          const prevBg = scene.background;
+          const prevAuto = renderer.shadowMap.autoUpdate;
+          const orig = occluders.map((m) => m.material);
+          for (const m of occluders) m.material = blackMat;
+          scene.background = blackBg;
+          renderer.shadowMap.autoUpdate = false;
+          renderer.setRenderTarget(occRT);
+          renderer.clear();
+          renderer.render(scene, camera);
+          renderer.shadowMap.autoUpdate = prevAuto;
+          scene.background = prevBg;
+          occluders.forEach((m, i) => {
+            m.material = orig[i];
+          });
+        }
+        renderer.setRenderTarget(null);
+
+        // Pass 2: composite with 40-tap radial scattering toward the projected sun
+        fsq.run(compMat, null);
+      };
+
+      let driftDir = 1;
+      updateScene = (t, dt) => {
+        const { enabled: on, params: p } = propsRef.current;
+        sunPos.set(Math.sin(t * 0.21) * 4.8, 6.0 + Math.sin(t * 0.13) * 0.9, -14);
+        sunDisc.position.copy(sunPos);
+        sunDisc.quaternion.copy(camera.quaternion);
+        keyLight.position.copy(sunPos);
+
+        // Gentle azimuth drift so shafts keep shifting; drag overrides it
+        orbit.theta = THREE.MathUtils.clamp(orbit.theta, Math.PI / 2 - 1.15, Math.PI / 2 + 1.15);
+        if (!orbit.dragging) {
+          orbit.theta += dt * 0.11 * driftDir;
+          if (Math.abs(orbit.theta - Math.PI / 2) > 0.8) driftDir = orbit.theta > Math.PI / 2 ? -1 : 1;
+        }
+
+        const ex = p.exposure ?? 0.9;
+        const uvTxt = `(${compU.uSun.value.x.toFixed(2)}, ${compU.uSun.value.y.toFixed(2)})`;
+        return on
+          ? `March Samples 40 taps · Sun Screen UV ${uvTxt} · Ray Exposure ${ex.toFixed(2)}`
+          : `March Samples 0 taps (scatter pass OFF) · Sun Screen UV ${uvTxt} · Ray Exposure —`;
+      };
+      placeCamera = () => {
+        orbit.theta = THREE.MathUtils.clamp(orbit.theta, Math.PI / 2 - 1.15, Math.PI / 2 + 1.15);
+        camera.position.set(
+          Math.sin(orbit.phi) * Math.cos(orbit.theta) * orbit.radius,
+          Math.cos(orbit.phi) * orbit.radius + orbit.targetY,
+          Math.sin(orbit.phi) * Math.sin(orbit.theta) * orbit.radius
+        );
+        camera.lookAt(0, orbit.targetY, 0);
+      };
+    } else if (conceptId === 'exposure-eye-adaptation') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color().setRGB(1.0, 1.5, 2.4);
+      floorGrid.visible = false;
+      hemi.intensity = 0.3;
+      autoOrbit = false;
+      camera.near = 0.1;
+      camera.far = 100;
+      camera.fov = 62;
+      camera.updateProjectionMatrix();
+
+      const mk = (hex: number, rough = 0.85, metal = 0.0) =>
+        new THREE.MeshStandardMaterial({ color: hex, roughness: rough, metalness: metal });
+      const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, shadow = true) => {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z);
+        m.castShadow = shadow;
+        m.receiveShadow = true;
+        scene.add(m);
+        return m;
+      };
+
+      // Sunlit courtyard (x > -4)
+      const sandMat = mk(0xe7dcc0);
+      const wallMat = mk(0xd9cfb8);
+      add(new THREE.BoxGeometry(30, 0.3, 14), sandMat, 11, -0.15, 0);
+      add(new THREE.BoxGeometry(30, 5, 0.4), wallMat, 11, 2.5, -7);
+      add(new THREE.BoxGeometry(30, 5, 0.4), wallMat, 11, 2.5, 7);
+      add(new THREE.BoxGeometry(0.4, 5, 14), mk(0xcfa27a), 26, 2.5, 0);
+      add(new THREE.BoxGeometry(0.8, 3.2, 0.8), mk(0xf4f1ea), 9, 1.6, -1.8);
+      add(new THREE.BoxGeometry(1.3, 1.3, 1.3), mk(0xc0392b, 0.6), 6, 0.65, 2.2);
+      add(new THREE.SphereGeometry(0.75, 32, 20), mk(0x16a085, 0.35), 12.5, 0.75, -2.6);
+      add(new THREE.TorusKnotGeometry(0.6, 0.2, 120, 16), mk(0xe67e22, 0.4, 0.2), 16, 1.5, 1.6);
+      const colGeo = new THREE.CylinderGeometry(0.4, 0.45, 4.2, 20);
+      for (const cx of [7, 11, 15, 19, 23]) {
+        add(colGeo, mk(0xf1e9d6), cx, 2.1, 4.6);
+        add(colGeo, mk(0xf1e9d6), cx, 2.1, -4.6);
+      }
+
+      // Dark shadowed alcove / tunnel (x < -4), roof + side walls shut out the sun
+      const tunnelMat = mk(0x2a2c35, 0.9);
+      add(new THREE.BoxGeometry(14, 0.3, 6.4), mk(0x2f3138, 0.8), -11, -0.15, 0);
+      add(new THREE.BoxGeometry(14, 0.5, 6.8), tunnelMat, -11, 3.45, 0);
+      add(new THREE.BoxGeometry(14, 3.4, 0.4), tunnelMat, -11, 1.7, -3.2);
+      add(new THREE.BoxGeometry(14, 3.4, 0.4), tunnelMat, -11, 1.7, 3.2);
+      add(new THREE.BoxGeometry(0.4, 3.4, 6.4), tunnelMat, -18, 1.7, 0);
+      add(new THREE.BoxGeometry(0.5, 1.6, 6.8), wallMat, -4, 4.2, 0);
+      add(new THREE.BoxGeometry(0.5, 5, 3.8), wallMat, -4, 2.5, 5.1);
+      add(new THREE.BoxGeometry(0.5, 5, 3.8), wallMat, -4, 2.5, -5.1);
+      add(new THREE.SphereGeometry(0.55, 28, 18), mk(0xb03a48, 0.5), -8, 0.55, -1.3);
+      add(new THREE.TorusKnotGeometry(0.45, 0.16, 100, 14), mk(0x2bb3a0, 0.4), -11.5, 1.1, 1.3);
+      add(new THREE.BoxGeometry(0.9, 0.9, 0.9), mk(0xe0a030, 0.6), -14.5, 0.45, -1.1);
+      const lampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(10, 5.5, 1.5) });
+      add(new THREE.SphereGeometry(0.18, 16, 12), lampMat, -16.4, 2.3, 0, false);
+      const lampLight = new THREE.PointLight(0xffb870, 2.2, 0, 2);
+      lampLight.position.set(-15.6, 2.2, 0);
+      const doorLight = new THREE.PointLight(0xa8c0ff, 0.9, 0, 2);
+      doorLight.position.set(-7, 2.7, 0);
+      scene.add(lampLight, doorLight);
+
+      // Blazing sun
+      keyLight.color.set(0xfff2d8);
+      keyLight.intensity = 7.5;
+      keyLight.target.position.set(8, 0, 0);
+      scene.add(keyLight.target);
+      keyLight.position.set(17, 13, 5);
+      keyLight.shadow.mapSize.set(2048, 2048);
+      keyLight.shadow.camera.left = -20;
+      keyLight.shadow.camera.right = 20;
+      keyLight.shadow.camera.top = 14;
+      keyLight.shadow.camera.bottom = -14;
+      keyLight.shadow.camera.near = 1;
+      keyLight.shadow.camera.far = 60;
+      keyLight.shadow.camera.updateProjectionMatrix();
+      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.03;
+
+      const fsq = createFullscreenPass(renderer);
+      const sceneRT = makePostRT(2, 2, { samples: 4, depth: true }); // HalfFloat HDR scene buffer
+      const METER = 16;
+      const meterRT = new THREE.WebGLRenderTarget(METER, METER, {
+        type: THREE.UnsignedByteType,
+        format: THREE.RGBAFormat,
+        minFilter: THREE.NearestFilter,
+        magFilter: THREE.NearestFilter,
+        depthBuffer: false,
+      });
+      const meterBuf = new Uint8Array(METER * METER * 4);
+      const meterMat = makePostMaterial(
+        { tScene: { value: sceneRT.texture } },
+        `
+          uniform sampler2D tScene;
+          varying vec2 vUv;
+          void main() {
+            vec2 cell = floor(vUv * 16.0) / 16.0;
+            float acc = 0.0;
+            for (int iy = 0; iy < 8; iy++) {
+              for (int ix = 0; ix < 8; ix++) {
+                vec2 uv = cell + (vec2(float(ix), float(iy)) + 0.5) / 128.0;
+                vec3 c = texture2D(tScene, uv).rgb;
+                float l = clamp(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.004, 4096.0);
+                acc += log2(l);
+              }
+            }
+            acc /= 64.0;
+            gl_FragColor = vec4(clamp((acc + 14.0) / 20.0, 0.0, 1.0), 0.0, 0.0, 1.0);
+          }
+        `
+      );
+      const finU = {
+        tScene: { value: sceneRT.texture },
+        uXray: { value: 0 },
+        uSceneN: { value: 0.5 },
+        uCurN: { value: 0.5 },
+        uTgtN: { value: 0.5 },
+      };
+      const finMat = makePostMaterial(
+        finU,
+        `
+          uniform sampler2D tScene;
+          uniform float uXray, uSceneN, uCurN, uTgtN;
+          varying vec2 vUv;
+          void main() {
+            gl_FragColor = vec4(texture2D(tScene, vUv).rgb, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            vec3 col = gl_FragColor.rgb;
+            if (uXray > 0.5) {
+              vec2 b = (vUv - vec2(0.03, 0.04)) / vec2(0.40, 0.19);
+              if (b.x >= 0.0 && b.x <= 1.0 && b.y >= 0.0 && b.y <= 1.0) {
+                float row = floor(b.y * 3.0);
+                float ry = fract(b.y * 3.0);
+                float val = row > 1.5 ? uSceneN : (row > 0.5 ? uCurN : uTgtN);
+                vec3 rc = row > 1.5 ? vec3(1.0, 0.75, 0.2) : (row > 0.5 ? vec3(0.2, 0.85, 1.0) : vec3(1.0, 0.3, 0.8));
+                vec3 p = vec3(0.02, 0.02, 0.04);
+                if (ry > 0.22 && ry < 0.78) p = mix(vec3(0.08), rc, step(b.x, val) * 0.92);
+                if (row < 1.5) p = mix(p, vec3(1.0), (1.0 - smoothstep(0.0, 0.006, abs(b.x - 0.5))) * step(0.22, ry) * step(ry, 0.78));
+                float border = 1.0 - smoothstep(0.0, 0.012, min(min(b.x, 1.0 - b.x), min(b.y, 1.0 - b.y)));
+                col = mix(p, vec3(0.75, 0.78, 1.0), border);
+              }
+            }
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `,
+        true
+      );
+
+      overlayScene = new THREE.Scene();
+      const info = createLabelSprite(1.2, 0.34);
+      overlayScene.add(info.mesh);
+      layoutOverlay = (aspect) => info.mesh.position.set(-aspect + aspect * 0.06 + 0.6, -0.33, 0);
+
+      resizePost = (pw, ph) => {
+        sceneRT.setSize(pw, ph);
+      };
+      disposePost = () => {
+        sceneRT.dispose();
+        meterRT.dispose();
+        meterMat.dispose();
+        finMat.dispose();
+        fsq.dispose();
+      };
+
+      // Eye state
+      let yaw = 0;
+      let prevTheta = orbit.theta;
+      let goalYaw = 0;
+      let idle = 10;
+      let swingT = 0;
+      let curEV = 0;
+      let tgtEV = 0;
+      let sceneL = 1;
+      let frameN = 0;
+      let lastDt = 1 / 60;
+      const EYE = 1.7;
+      const KEY = 0.12;
+
+      placeCamera = () => {
+        const pitch = THREE.MathUtils.clamp((1.12 - orbit.phi) * 0.9, -0.35, 0.5);
+        camera.position.set(0, EYE, 0);
+        camera.lookAt(Math.cos(yaw) * 10, EYE + Math.tan(pitch) * 10, Math.sin(yaw) * 10);
+      };
+
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+
+        // Luminance meter: 16x16 log-average downsample of the HDR buffer, read back (every 2nd frame)
+        frameN += 1;
+        if (frameN % 2 === 0) {
+          fsq.run(meterMat, meterRT);
+          renderer.readRenderTargetPixels(meterRT, 0, 0, METER, METER, meterBuf);
+          let sum = 0;
+          let wsum = 0;
+          for (let y = 0; y < METER; y++) {
+            for (let x = 0; x < METER; x++) {
+              const dx = (x + 0.5) / METER - 0.5;
+              const dy = (y + 0.5) / METER - 0.5;
+              const w = 1.4 - Math.min(1, Math.hypot(dx, dy) * 1.6); // centre-weighted metering
+              const log2L = (meterBuf[(y * METER + x) * 4] / 255) * 20 - 14;
+              sum += log2L * w;
+              wsum += w;
+            }
+          }
+          sceneL = Math.pow(2, sum / wsum);
+        }
+        renderer.setRenderTarget(null);
+
+        const speed = p.speed ?? 1.6;
+        const bright = p.brightness ?? 1.0;
+        tgtEV = THREE.MathUtils.clamp(Math.log2((KEY * bright) / sceneL), -7, 7);
+        if (on) {
+          curEV += (tgtEV - curEV) * (1 - Math.exp(-speed * lastDt));
+        } else {
+          curEV = 0; // locked manual exposure
+        }
+        renderer.toneMappingExposure = Math.pow(2, curEV);
+        finU.uXray.value = xOn ? 1 : 0;
+        finU.uSceneN.value = THREE.MathUtils.clamp((Math.log2(sceneL) + 10) / 16, 0, 1);
+        finU.uCurN.value = THREE.MathUtils.clamp((curEV + 7) / 14, 0, 1);
+        finU.uTgtN.value = THREE.MathUtils.clamp((tgtEV + 7) / 14, 0, 1);
+        fsq.run(finMat, null);
+      };
+
+      updateScene = (t, dt) => {
+        lastDt = dt;
+        const { enabled: on, xray: xOn } = propsRef.current;
+        // Drag = look around; otherwise the eye slowly swings between the dark alcove and the sunlit courtyard
+        yaw -= orbit.theta - prevTheta;
+        prevTheta = orbit.theta;
+        if (orbit.dragging) idle = 0;
+        else idle += dt;
+        if (idle > 3 && !orbit.dragging) {
+          swingT += dt;
+          if (swingT > 5.5) {
+            swingT = 0;
+            goalYaw = goalYaw === 0 ? Math.PI : 0;
+          }
+          const diff = Math.atan2(Math.sin(goalYaw - yaw), Math.cos(goalYaw - yaw));
+          yaw += diff * (1 - Math.exp(-1.1 * dt));
+        }
+
+        lampLight.intensity = 2.2 * (0.94 + 0.06 * Math.sin(t * 9.0) * Math.sin(t * 3.7));
+        info.mesh.visible = xOn;
+        info.setText(
+          ['LUMINANCE METER', `Scene L ${sceneL.toFixed(3)} · Target ${tgtEV >= 0 ? '+' : ''}${tgtEV.toFixed(2)} EV`, `Current EV ${curEV >= 0 ? '+' : ''}${curEV.toFixed(2)}`],
+          '#818cf8'
+        );
+
+        const view = Math.cos(yaw) > 0 ? 'BRIGHT EXTERIOR' : 'DARK INTERIOR';
+        const settled = Math.abs(tgtEV - curEV) < 0.05;
+        const state = on ? (settled ? 'ADAPTING (settled)' : 'ADAPTING') : 'LOCKED';
+        return `Current EV ${curEV >= 0 ? '+' : ''}${curEV.toFixed(2)} · Target EV ${tgtEV >= 0 ? '+' : ''}${tgtEV.toFixed(2)} · Adaptation State ${state} · View ${view}`;
+      };
+    } else if (conceptId === 'colour-grading-lut') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x232b3a);
+      floorGrid.visible = false;
+      hemi.intensity = 0.75;
+      keyLight.intensity = 1.8;
+      keyLight.color.set(0xfff4e6);
+      keyLight.shadow.mapSize.set(2048, 2048);
+      keyLight.shadow.camera.left = -11;
+      keyLight.shadow.camera.right = 11;
+      keyLight.shadow.camera.top = 11;
+      keyLight.shadow.camera.bottom = -11;
+      keyLight.shadow.camera.updateProjectionMatrix();
+      keyLight.shadow.bias = -0.0006;
+
+      const mk = (hex: number, rough = 0.7, metal = 0.0) =>
+        new THREE.MeshStandardMaterial({ color: hex, roughness: rough, metalness: metal });
+      const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z);
+        m.castShadow = true;
+        m.receiveShadow = true;
+        scene.add(m);
+        return m;
+      };
+
+      add(new THREE.BoxGeometry(20, 0.3, 20), mk(0x3d4c60, 0.55, 0.1), 0, -0.15, 0);
+      add(new THREE.CylinderGeometry(3.2, 3.4, 0.25, 48), mk(0x56667c, 0.6, 0.1), 0, 0.125, 0);
+
+      // Terracotta colonnade with lintels
+      const terraMat = mk(0xc4623f, 0.8);
+      const capMat = mk(0xd9774f, 0.75);
+      const pillarGeo = new THREE.CylinderGeometry(0.45, 0.5, 4, 24);
+      const capGeo = new THREE.BoxGeometry(1.1, 0.25, 1.1);
+      const lintelGeo = new THREE.BoxGeometry(5.5, 0.3, 0.5);
+      const N_PIL = 6;
+      const RP = 5.5;
+      for (let i = 0; i < N_PIL; i++) {
+        const a = (i / N_PIL) * Math.PI * 2;
+        add(pillarGeo, terraMat, Math.cos(a) * RP, 2, Math.sin(a) * RP);
+        add(capGeo, capMat, Math.cos(a) * RP, 4.12, Math.sin(a) * RP);
+        const m = a + Math.PI / N_PIL;
+        const lint = add(lintelGeo, capMat, Math.cos(m) * RP * Math.cos(Math.PI / N_PIL), 4.4, Math.sin(m) * RP * Math.cos(Math.PI / N_PIL));
+        lint.rotation.y = -(m + Math.PI / 2);
+      }
+
+      // Foliage accents
+      const leafA = mk(0x3a9a4c, 0.9);
+      const leafB = mk(0x5cb85c, 0.9);
+      const trunkMat = mk(0x6b4a2f, 0.9);
+      const bushGeo = new THREE.SphereGeometry(0.65, 20, 14);
+      for (let i = 0; i < N_PIL; i++) {
+        const a = ((i + 0.5) / N_PIL) * Math.PI * 2;
+        const bx = Math.cos(a) * 6.5;
+        const bz = Math.sin(a) * 6.5;
+        add(bushGeo, leafA, bx, 0.55, bz);
+        add(bushGeo, leafB, bx + 0.7, 0.4, bz + 0.3).scale.setScalar(0.7);
+        add(bushGeo, leafB, bx - 0.4, 0.4, bz - 0.7).scale.setScalar(0.6);
+      }
+      const coneGeo = new THREE.ConeGeometry(0.6, 1.7, 20);
+      const trunkGeo = new THREE.CylinderGeometry(0.08, 0.1, 0.7, 10);
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+        add(trunkGeo, trunkMat, Math.cos(a) * 3.0, 0.6, Math.sin(a) * 3.0);
+        add(coneGeo, leafA, Math.cos(a) * 3.0, 1.7, Math.sin(a) * 3.0);
+      }
+
+      // Glowing cyan orb centrepiece + amber lantern posts
+      add(new THREE.CylinderGeometry(0.3, 0.42, 1.2, 20), mk(0x8794a8, 0.4, 0.4), 0, 0.85, 0);
+      const orbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(0.4, 2.4, 3.2) });
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.55, 32, 20), orbMat);
+      orb.position.set(0, 2.0, 0);
+      scene.add(orb);
+      const cyanLight = new THREE.PointLight(0x22d3ee, 22, 0, 2);
+      cyanLight.position.set(0, 2.1, 0);
+      scene.add(cyanLight);
+      const lampPostGeo = new THREE.CylinderGeometry(0.06, 0.08, 2.2, 10);
+      const lampGlowGeo = new THREE.SphereGeometry(0.22, 16, 12);
+      const lampGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(3.5, 2.0, 0.4) });
+      const lampLights: THREE.PointLight[] = [];
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2;
+        const lx = Math.cos(a) * 4.3;
+        const lz = Math.sin(a) * 4.3;
+        add(lampPostGeo, mk(0x2a2f38, 0.5, 0.6), lx, 1.1, lz);
+        const glow = new THREE.Mesh(lampGlowGeo, lampGlowMat);
+        glow.position.set(lx, 2.35, lz);
+        scene.add(glow);
+        const pl = new THREE.PointLight(0xffa726, 12, 0, 2);
+        pl.position.set(lx, 2.35, lz);
+        scene.add(pl);
+        lampLights.push(pl);
+      }
+
+      // Procedural 3D LUTs: a real 32^3 colour cube per look, baked from the grading function
+      const LUT_N = 32;
+      type Look = {
+        name: string;
+        contrast: number;
+        sat: number;
+        lift: number;
+        gamma: number;
+        mix: number[];
+        shadow: number[];
+        mid: number[];
+        high: number[];
+      };
+      const LOOKS: Look[] = [
+        {
+          name: 'Teal & Orange',
+          contrast: 0.55,
+          sat: 1.15,
+          lift: 0.0,
+          gamma: 1.0,
+          mix: [1.05, 0.02, -0.03, 0.0, 1.0, 0.0, -0.05, 0.04, 1.0],
+          shadow: [-0.05, 0.07, 0.1],
+          mid: [0.0, 0.0, 0.0],
+          high: [0.12, 0.05, -0.08],
+        },
+        {
+          name: 'Emerald Noir',
+          contrast: 0.75,
+          sat: 0.45,
+          lift: 0.0,
+          gamma: 1.18,
+          mix: [0.8, 0.18, 0.02, 0.05, 1.0, 0.0, 0.0, 0.2, 0.85],
+          shadow: [-0.03, 0.05, 0.03],
+          mid: [-0.02, 0.04, 0.02],
+          high: [0.02, 0.07, 0.01],
+        },
+        {
+          name: 'Golden Film',
+          contrast: 0.35,
+          sat: 0.9,
+          lift: 0.06,
+          gamma: 0.95,
+          mix: [1.05, 0.05, -0.02, 0.0, 1.0, 0.0, -0.05, 0.0, 0.85],
+          shadow: [0.05, 0.02, -0.02],
+          mid: [0.03, 0.02, -0.02],
+          high: [0.12, 0.08, -0.06],
+        },
+      ];
+      const sstep = (a: number, b: number, x: number) => {
+        const k = Math.min(1, Math.max(0, (x - a) / (b - a)));
+        return k * k * (3 - 2 * k);
+      };
+      const gradeColor = (r: number, g: number, b: number, L: Look): [number, number, number] => {
+        // S-curve film contrast
+        const sc = (x: number) => x + (x * x * (3 - 2 * x) - x) * L.contrast;
+        const c0 = [sc(r), sc(g), sc(b)];
+        // Hue / channel-mixer matrix
+        const m = L.mix;
+        const c = [
+          m[0] * c0[0] + m[1] * c0[1] + m[2] * c0[2],
+          m[3] * c0[0] + m[4] * c0[1] + m[5] * c0[2],
+          m[6] * c0[0] + m[7] * c0[1] + m[8] * c0[2],
+        ];
+        // Shadow / midtone / highlight split-toning by luma
+        const y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        const sw = 1 - sstep(0.05, 0.55, y);
+        const hw = sstep(0.45, 0.95, y);
+        const mw = Math.max(0, 1 - sw - hw);
+        for (let i = 0; i < 3; i++) c[i] += L.shadow[i] * sw + L.mid[i] * mw + L.high[i] * hw;
+        // Saturation about luma, lifted blacks, gamma
+        const y2 = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for (let i = 0; i < 3; i++) {
+          let v = y2 + (c[i] - y2) * L.sat;
+          v = L.lift + Math.max(0, v) * (1 - L.lift);
+          c[i] = Math.min(1, Math.max(0, Math.pow(v, L.gamma)));
+        }
+        return [c[0], c[1], c[2]];
+      };
+      const luts: THREE.Data3DTexture[] = LOOKS.map((L) => {
+        const data = new Uint8Array(LUT_N * LUT_N * LUT_N * 4);
+        for (let bi = 0; bi < LUT_N; bi++) {
+          for (let gi = 0; gi < LUT_N; gi++) {
+            for (let ri = 0; ri < LUT_N; ri++) {
+              const o = ((bi * LUT_N + gi) * LUT_N + ri) * 4;
+              const out = gradeColor(ri / (LUT_N - 1), gi / (LUT_N - 1), bi / (LUT_N - 1), L);
+              data[o] = Math.round(out[0] * 255);
+              data[o + 1] = Math.round(out[1] * 255);
+              data[o + 2] = Math.round(out[2] * 255);
+              data[o + 3] = 255;
+            }
+          }
+        }
+        const tex = new THREE.Data3DTexture(data, LUT_N, LUT_N, LUT_N);
+        tex.format = THREE.RGBAFormat;
+        tex.type = THREE.UnsignedByteType;
+        tex.minFilter = THREE.LinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.wrapS = tex.wrapT = tex.wrapR = THREE.ClampToEdgeWrapping;
+        tex.unpackAlignment = 1;
+        tex.generateMipmaps = false;
+        tex.needsUpdate = true;
+        return tex;
+      });
+
+      const fsq = createFullscreenPass(renderer);
+      const sceneRT = makePostRT(2, 2, { samples: 4, depth: true });
+      const gradeU = {
+        tScene: { value: sceneRT.texture },
+        tLut: { value: luts[0] as THREE.Texture },
+        uOn: { value: 1 },
+        uBlend: { value: 1 },
+        uXray: { value: 0 },
+      };
+      const gradeMat = makePostMaterial(
+        gradeU,
+        `
+          uniform sampler2D tScene;
+          uniform highp sampler3D tLut;
+          uniform float uOn, uBlend, uXray;
+          varying vec2 vUv;
+          vec3 lutSample(vec3 c) {
+            return texture(tLut, clamp(c, 0.0, 1.0) * (31.0 / 32.0) + 0.5 / 32.0).rgb;
+          }
+          void main() {
+            gl_FragColor = vec4(texture2D(tScene, vUv).rgb, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            vec3 raw = gl_FragColor.rgb;
+            vec3 graded = uOn > 0.5 ? mix(raw, lutSample(raw), uBlend) : raw;
+            vec3 col = graded;
+            if (uXray > 0.5) {
+              col = vUv.x < 0.5 ? raw : graded;
+              col = mix(col, vec3(1.0), 1.0 - smoothstep(0.0015, 0.0032, abs(vUv.x - 0.5)));
+              vec2 b = (vUv - vec2(0.7, 0.62)) / vec2(0.27, 0.33);
+              if (b.x >= 0.0 && b.x <= 1.0 && b.y >= 0.0 && b.y <= 1.0) {
+                vec3 curve = uOn > 0.5 ? mix(vec3(b.x), lutSample(vec3(b.x)), uBlend) : vec3(b.x);
+                vec3 p = vec3(0.02, 0.02, 0.04);
+                p += vec3(0.07) * (1.0 - smoothstep(0.0, 0.012, abs(b.y - b.x)));
+                p = mix(p, vec3(1.0, 0.25, 0.25), (1.0 - smoothstep(0.0, 0.013, abs(b.y - curve.r))) * 0.95);
+                p = mix(p, vec3(0.25, 1.0, 0.3), (1.0 - smoothstep(0.0, 0.013, abs(b.y - curve.g))) * 0.95);
+                p = mix(p, vec3(0.3, 0.5, 1.0), (1.0 - smoothstep(0.0, 0.013, abs(b.y - curve.b))) * 0.95);
+                float border = 1.0 - smoothstep(0.0, 0.012, min(min(b.x, 1.0 - b.x), min(b.y, 1.0 - b.y)));
+                col = mix(p, vec3(0.75, 0.78, 1.0), border);
+              }
+            }
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `,
+        true
+      );
+
+      overlayScene = new THREE.Scene();
+      const rawLabel = createLabelSprite(0.62, 0.17);
+      const gradedLabel = createLabelSprite(0.75, 0.17);
+      const curveLabel = createLabelSprite(0.7, 0.15);
+      overlayScene.add(rawLabel.mesh, gradedLabel.mesh, curveLabel.mesh);
+      rawLabel.setText(['RAW'], '#e5e7eb');
+      layoutOverlay = (aspect) => {
+        rawLabel.mesh.position.set(-0.45, -0.78, 0);
+        gradedLabel.mesh.position.set(aspect - 0.5, -0.78, 0);
+        curveLabel.mesh.position.set(aspect * 0.67, 0.14, 0);
+      };
+
+      resizePost = (pw, ph) => {
+        sceneRT.setSize(pw, ph);
+      };
+      disposePost = () => {
+        sceneRT.dispose();
+        gradeMat.dispose();
+        for (const l of luts) l.dispose();
+        fsq.dispose();
+      };
+
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const preset = Math.min(2, Math.max(0, Math.round(p.preset ?? 0)));
+        gradeU.tLut.value = luts[preset];
+        gradeU.uOn.value = on ? 1 : 0;
+        gradeU.uBlend.value = (p.blend ?? 100) / 100;
+        gradeU.uXray.value = xOn ? 1 : 0;
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        fsq.run(gradeMat, null);
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const preset = Math.min(2, Math.max(0, Math.round(p.preset ?? 0)));
+        const blend = Math.round(p.blend ?? 100);
+        orb.position.y = 2.0 + Math.sin(t * 1.3) * 0.12;
+        cyanLight.position.y = orb.position.y + 0.1;
+        cyanLight.intensity = 22 * (0.92 + 0.08 * Math.sin(t * 2.1));
+        lampLights.forEach((l, i) => {
+          l.intensity = 12 * (0.9 + 0.1 * Math.sin(t * 3.0 + i * 1.7));
+        });
+        rawLabel.mesh.visible = xOn;
+        gradedLabel.mesh.visible = xOn;
+        curveLabel.mesh.visible = xOn;
+        gradedLabel.setText([on ? `GRADED · ${LOOKS[preset].name}` : 'GRADED (bypass)'], '#38bdf8');
+        curveLabel.setText(['RGB TONE CURVE'], '#c7d2fe');
+        return on
+          ? `Active Look ${LOOKS[preset].name} · LUT Blend ${blend}% · Grading Mode 3D LUT`
+          : `Active Look — · LUT Blend 0% · Grading Mode BYPASS`;
+      };
+    } else if (conceptId === 'subsurface-scattering-sss') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x06060a);
+      floorGrid.visible = false;
+      hemi.intensity = 0.04;
+      keyLight.visible = false;
+      keyLight.castShadow = false;
+
+      const sssU = {
+        uLightPos: { value: new THREE.Vector3(4.6, 2.4, 0) },
+        uLightCol: { value: new THREE.Color(1.0, 0.72, 0.38) },
+        uOn: { value: 1 },
+        uXray: { value: 0 },
+        uDepth: { value: 1.2 },
+        uBack: { value: 1.6 },
+      };
+      const sssVert = `
+        varying vec3 vN;
+        varying vec3 vP;
+        varying vec3 vLocal;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vP = wp.xyz;
+          vN = normalize(transpose(inverse(mat3(modelMatrix))) * normal);
+          vLocal = position;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `;
+      const sssFrag = `
+        uniform vec3 uLightPos, uLightCol, uAlbedo, uScatterCol;
+        uniform float uOn, uXray, uDepth, uBack, uThin, uSpecPow;
+        varying vec3 vN;
+        varying vec3 vP;
+        varying vec3 vLocal;
+        vec3 heat(float t) {
+          t = clamp(t, 0.0, 1.0);
+          vec3 c = mix(vec3(0.0), vec3(0.28, 0.0, 0.5), smoothstep(0.0, 0.3, t));
+          c = mix(c, vec3(1.0, 0.42, 0.0), smoothstep(0.3, 0.65, t));
+          c = mix(c, vec3(1.0, 0.97, 0.6), smoothstep(0.65, 1.0, t));
+          return c;
+        }
+        void main() {
+          vec3 N = normalize(vN);
+          if (!gl_FrontFacing) N = -N;
+          vec3 V = normalize(cameraPosition - vP);
+          vec3 Lv = uLightPos - vP;
+          float d = length(Lv);
+          vec3 L = Lv / d;
+          vec3 radiance = uLightCol * (3.6 / (1.0 + 0.035 * d * d));
+          float ndl = dot(N, L);
+          float lam = max(ndl, 0.0);
+          vec3 H = normalize(L + V);
+          float spec = pow(max(dot(N, H), 0.0), uSpecPow) * step(0.0, ndl);
+          float ndv = clamp(dot(N, V), 0.0, 1.0);
+          vec3 ambient = vec3(0.012, 0.017, 0.03) * uAlbedo;
+
+          // Thickness mask (1 = thin / transmissive): inherent thinness + thin silhouette edges + vein variation
+          float vein = 0.5 + 0.5 * sin(vLocal.x * 9.0 + sin(vLocal.y * 7.0 + vLocal.z * 5.0) * 2.0);
+          float thick = clamp(uThin * (0.6 + 0.4 * vein) + (1.0 - uThin) * pow(1.0 - ndv, 1.6) * 1.5, 0.0, 1.0);
+
+          float wrap = clamp(uDepth * 0.45, 0.0, 0.95);
+          float wrapD = max((ndl + wrap) / (1.0 + wrap), 0.0);
+          float distortion = 0.15 + 0.3 * uDepth;
+          float tPow = max(1.2, 4.5 - 1.6 * uDepth);
+          float trans = pow(clamp(dot(V, -(L + N * distortion)), 0.0, 1.0), tPow) * thick;
+          float depthGain = clamp(uDepth * 0.8, 0.0, 1.6);
+
+          vec3 col;
+          vec3 sss = vec3(0.0);
+          if (uOn > 0.5) {
+            vec3 bleed = uScatterCol * max(wrapD - lam, 0.0) * radiance * 0.9;
+            vec3 back = uScatterCol * trans * uBack * depthGain * radiance * 1.5;
+            sss = bleed + back;
+            col = uAlbedo * wrapD * radiance + sss + spec * 0.25 * radiance + ambient;
+          } else {
+            col = uAlbedo * lam * radiance + spec * 0.25 * radiance + ambient;
+          }
+          if (uXray > 0.5) {
+            float lum = dot(sss, vec3(0.3333));
+            col = uOn > 0.5 ? heat(1.0 - exp(-lum * 4.0)) : vec3(0.015, 0.015, 0.03);
+          }
+          gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `;
+      const makeSss = (albedo: number, scatter: [number, number, number], thin: number, specPow: number) =>
+        new THREE.ShaderMaterial({
+          uniforms: {
+            ...sssU,
+            uAlbedo: { value: new THREE.Color(albedo) },
+            uScatterCol: { value: new THREE.Vector3(...scatter) },
+            uThin: { value: thin },
+            uSpecPow: { value: specPow },
+          },
+          vertexShader: sssVert,
+          fragmentShader: sssFrag,
+          side: THREE.DoubleSide,
+        });
+      const jadeMat = makeSss(0x2f9a68, [0.25, 1.0, 0.5], 0.18, 60);
+      const jadeLeafMat = makeSss(0x3aa56e, [0.3, 1.0, 0.45], 0.95, 40);
+      const waxLeafMat = makeSss(0xd9a257, [1.0, 0.55, 0.12], 0.95, 24);
+
+      const plinth = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.5, 1.7, 0.7, 48),
+        new THREE.MeshStandardMaterial({ color: 0x1b1a22, roughness: 0.6, metalness: 0.15 })
+      );
+      plinth.position.y = 0.35;
+      scene.add(plinth);
+      const ground = new THREE.Mesh(
+        new THREE.CylinderGeometry(7.5, 7.5, 0.2, 64),
+        new THREE.MeshStandardMaterial({ color: 0x14141a, roughness: 0.55, metalness: 0.15 })
+      );
+      ground.position.y = -0.1;
+      scene.add(ground);
+
+      const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(0.9, 0.32, 220, 36), jadeMat);
+      knot.position.set(0, 2.15, 0);
+      scene.add(knot);
+
+      const leafGeo = new THREE.SphereGeometry(1, 36, 20);
+      const leaves: THREE.Mesh[] = [];
+      const LEAVES = 8;
+      for (let i = 0; i < LEAVES; i++) {
+        const a = (i / LEAVES) * Math.PI * 2;
+        const leaf = new THREE.Mesh(leafGeo, i % 2 === 0 ? jadeLeafMat : waxLeafMat);
+        leaf.scale.set(0.75, 1.15, 0.045);
+        leaf.position.set(Math.cos(a) * 2.9, 1.55, Math.sin(a) * 2.9);
+        leaf.rotation.set(0.1, Math.PI / 2 - a, 0, 'YXZ');
+        leaf.userData = { a, i };
+        scene.add(leaf);
+        leaves.push(leaf);
+      }
+
+      // Orbiting warm rim light (marker + a standard light for the plinth / ground)
+      const markerMat = new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(5, 3.2, 1.4) });
+      const marker = new THREE.Mesh(new THREE.SphereGeometry(0.22, 20, 14), markerMat);
+      scene.add(marker);
+      const glowMat = new THREE.MeshBasicMaterial({
+        color: 0xffa040,
+        transparent: true,
+        opacity: 0.18,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const glow = new THREE.Mesh(new THREE.SphereGeometry(0.55, 20, 14), glowMat);
+      marker.add(glow);
+      const rimLight = new THREE.PointLight(0xffb866, 45, 0, 2);
+      scene.add(rimLight);
+
+      const toV = new THREE.Vector3();
+      const toL = new THREE.Vector3();
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const depth = p.depth ?? 1.2;
+        const back = p.backlight ?? 1.6;
+        sssU.uOn.value = on ? 1 : 0;
+        sssU.uXray.value = xOn ? 1 : 0;
+        sssU.uDepth.value = depth;
+        sssU.uBack.value = back;
+
+        const a = t * 0.7;
+        sssU.uLightPos.value.set(Math.cos(a) * 4.9, 2.3 + Math.sin(a * 1.3) * 0.55, Math.sin(a) * 4.9);
+        marker.position.copy(sssU.uLightPos.value);
+        rimLight.position.copy(sssU.uLightPos.value);
+        knot.rotation.set(Math.sin(t * 0.3) * 0.25, t * 0.35, 0);
+        for (const lf of leaves) {
+          const { a: la, i } = lf.userData as { a: number; i: number };
+          lf.position.y = 1.55 + Math.sin(t * 0.8 + i * 0.9) * 0.12;
+          lf.rotation.x = 0.1 + Math.sin(t * 0.6 + la) * 0.05;
+        }
+
+        // Backlight factor at the knot centre: pow(clamp(V . -(L + N*distortion)), power) * Backlight
+        toV.subVectors(camera.position, knot.position).normalize();
+        toL.subVectors(sssU.uLightPos.value, knot.position).normalize();
+        const tPow = Math.max(1.2, 4.5 - 1.6 * depth);
+        const align = Math.max(0, Math.min(1, -toV.dot(toL)));
+        const factor = Math.pow(align, tPow) * back * Math.min(1.6, depth * 0.8);
+        return on
+          ? `Scatter Depth ${depth.toFixed(2)} · Backlight Factor ${factor.toFixed(2)}× · Material SSS Jade/Wax`
+          : `Scatter Depth — · Backlight Factor 0.00× · Material Opaque`;
       };
     }
 

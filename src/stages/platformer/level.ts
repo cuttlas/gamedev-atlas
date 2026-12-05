@@ -1,4 +1,4 @@
-import type { AttackAnim, Coin, CounterPulseDef, Crate, Dummy, Platform, Rect, SlopeSolver, Vec2 } from './api';
+import type { AttackAnim, Coin, CoreLoopDef, CounterPulseDef, Crate, Dummy, Platform, Rect, SecretDef, SlopeSolver, Vec2 } from './api';
 
 export interface ZoneLabel {
   x: number;
@@ -71,6 +71,16 @@ export interface SceneDef {
    * hit-flash / wobble / squash (Juice scene — the dry OFF baseline).
    */
   sterileUnless?: string;
+  /** Target-range scene: Attack fires a mouse-aimed energy bolt instead of a melee swing (Aim Assist). */
+  aim?: boolean;
+  /** Sprint pads (px rects on the floor): grounded hero runs 1.5× faster while over one (Procedural Animation). */
+  speedPads?: Rect[];
+  /** Floating orbs the procedural head tracks (centres; they bob in the renderer). */
+  orbs?: Vec2[];
+  /** Altar + shard layout (Core Loop). */
+  coreLoop?: CoreLoopDef;
+  /** Hidden treasure alcove behind a traversable false wall (Discoverability). */
+  secret?: SecretDef;
 }
 
 export const WORLD_HEIGHT = 540;
@@ -1125,6 +1135,173 @@ export const SCENES_WAVE5: Record<string, SceneDef> = {
 };
 
 Object.assign(SCENES, SCENES_WAVE5);
+
+// ───────────────────────── Wave 6 scene geometry (shared with concepts) ─────────────────────────
+
+export const AIM_FLOOR_Y = 420;
+
+export const PROC_FLOOR_Y = 420;
+export const PROC_PADS: Rect[] = [
+  { x: 330, y: 414, w: 170, h: 6 },
+  { x: 1180, y: 414, w: 190, h: 6 },
+];
+export const PROC_ORBS: Vec2[] = [
+  { x: 640, y: 300 },
+  { x: 1000, y: 200 },
+  { x: 1560, y: 280 },
+];
+
+/** Bobbing centre of a procedural-animation orb at world time `t` (shared by the renderer and the head-look solver). */
+export function procOrbAt(i: number, t: number): Vec2 {
+  const o = PROC_ORBS[i];
+  return { x: o.x + Math.sin(t * 0.9 + i * 2.1) * 10, y: o.y + Math.sin(t * 2 + i * 1.7) * 7 };
+}
+
+export const CORE_FLOOR_Y = 420;
+export const CORE_ALTAR: Rect = { x: 480, y: 394, w: 100, h: 26 };
+/** Low platforms / floor pickups (reachable at Tier 0) and the high-value crystals gated by tier. */
+export const CORE_LAYOUT: CoreLoopDef = {
+  altar: CORE_ALTAR,
+  shards: [
+    { x: 225, y: 306, value: 1, high: false, tierReq: 0 },
+    { x: 385, y: 314, value: 1, high: false, tierReq: 0 },
+    { x: 755, y: 306, value: 1, high: false, tierReq: 0 },
+    { x: 830, y: 262, value: 3, high: true, tierReq: 1 },
+    { x: 1250, y: 222, value: 3, high: true, tierReq: 2 },
+    { x: 1740, y: 180, value: 3, high: true, tierReq: 3 },
+  ],
+};
+
+export const SECRET_FLOOR_Y = 420;
+export const SECRET_LAYOUT: SecretDef = {
+  mass: { x: 760, y: 150, w: 240, h: 270 },
+  wall: { x: 760, y: 330, w: 200, h: 90 },
+  chest: { x: 880, y: 392, w: 40, h: 28 },
+};
+
+export const SCENES_WAVE6: Record<string, SceneDef> = {
+  'aim-assist-magnetism': {
+    id: 'aim-assist-magnetism',
+    worldWidth: 1100,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 110,
+    spawnY: 340,
+    aim: true,
+    platforms: [
+      { x: 0, y: AIM_FLOOR_Y, w: 1100, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1100, y: 0, w: 40, h: 540, kind: 'solid' },
+      { x: 170, y: 330, w: 130, h: 16, kind: 'ledge' },
+      { x: 360, y: 270, w: 110, h: 16, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · AIM ASSIST',
+        title: 'THE TARGET RANGE',
+        hint: 'Aim with the mouse, fire with Click / J / Z — graze the fast drones',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'procedural-animation': {
+    id: 'procedural-animation',
+    worldWidth: 1760,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 110,
+    spawnY: 340,
+    speedPads: PROC_PADS,
+    orbs: PROC_ORBS,
+    platforms: [
+      { x: 0, y: PROC_FLOOR_Y, w: 1760, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1760, y: 0, w: 40, h: 540, kind: 'solid' },
+      { x: 560, y: 340, w: 150, h: 16, kind: 'ledge' },
+      { x: 900, y: 290, w: 140, h: 16, kind: 'ledge' },
+      { x: 1080, y: 350, w: 110, h: 16, kind: 'ledge' },
+      { x: 1480, y: 330, w: 150, h: 16, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · PROCEDURAL ANIMATION',
+        title: 'THE SHOWCASE TRACK',
+        hint: 'Sprint the pads, hop the decks — watch the rig react to speed, air and the orbs',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'core-loop': {
+    id: 'core-loop',
+    worldWidth: 1960,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 110,
+    spawnY: 340,
+    coreLoop: CORE_LAYOUT,
+    platforms: [
+      { x: 0, y: CORE_FLOOR_Y, w: 1960, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1960, y: 0, w: 40, h: 540, kind: 'solid' },
+      // Low platforms (Tier 0 reach)
+      { x: 170, y: 336, w: 110, h: 14, kind: 'ledge' },
+      { x: 330, y: 344, w: 110, h: 14, kind: 'ledge' },
+      { x: 700, y: 336, w: 110, h: 14, kind: 'ledge' },
+      // High-value platforms — each only reachable with the jump boost of its tier
+      { x: 780, y: 292, w: 100, h: 14, kind: 'ledge' },
+      { x: 1200, y: 252, w: 100, h: 14, kind: 'ledge' },
+      { x: 1690, y: 210, w: 100, h: 14, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · CORE LOOP',
+        title: 'THE UPGRADE ALTAR',
+        hint: 'Grab shards → bank 3 at the altar → jump higher → reach the big crystals',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'discoverability-secrets': {
+    id: 'discoverability-secrets',
+    worldWidth: 1200,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 110,
+    spawnY: 340,
+    secret: SECRET_LAYOUT,
+    platforms: [
+      { x: 0, y: SECRET_FLOOR_Y, w: 1200, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1200, y: 0, w: 40, h: 540, kind: 'solid' },
+      // Overhead slab of the rock mass + the real right-hand pillar (the false wall sits between them)
+      { x: 760, y: 150, w: 240, h: 180, kind: 'solid' },
+      { x: 960, y: 330, w: 40, h: 90, kind: 'solid' },
+      { x: 220, y: 330, w: 130, h: 16, kind: 'ledge' },
+      { x: 420, y: 270, w: 120, h: 16, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · DISCOVERABILITY',
+        title: 'THE STONE CHAMBER',
+        hint: 'Something is hidden in this room — what would make you look twice?',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+};
+
+Object.assign(SCENES, SCENES_WAVE6);
 
 export function getScene(sceneId: string): SceneDef {
   return SCENES[sceneId] ?? SCENES.sandbox;

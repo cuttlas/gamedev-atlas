@@ -40,6 +40,10 @@ Status legend:
 | 86 | `animation-principles-anticipation-follow-through-overshoot` | Animation Principles | `Pending` | Added in Wave 5 |
 | 87 | `inverse-kinematics-ik-foot-planting` | Foot IK | `Pending` | Added in Wave 5 |
 | 88 | `signifiers` | Signifiers | `Pending` | Added in Wave 5 |
+| 101 | `aim-assist-magnetism` | Aim Assist & Magnetism | `Pending` | Added in Wave 6 |
+| 102 | `procedural-animation` | Procedural Animation | `Pending` | Added in Wave 6 |
+| 103 | `core-loop` | Core Loop | `Pending` | Added in Wave 6 |
+| 104 | `discoverability-secrets` | Discoverability & Secrets | `Pending` | Added in Wave 6 |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -68,6 +72,10 @@ Status legend:
 | 90 | `progressive-enhancement` | Progressive Enhancement | `Pending` | Added in Wave 5 |
 | 91 | `gestalt-principles` | Gestalt Principles | `Pending` | Added in Wave 5 |
 | 92 | `jitter-buffer` | Jitter Buffer | `Pending` | Added in Wave 5 |
+| 105 | `server-reconciliation` | Server Reconciliation | `Pending` | Added in Wave 6 |
+| 106 | `snapshot-compression-delta-encoding` | Snapshot Delta Encoding | `Pending` | Added in Wave 6 |
+| 107 | `interest-management-relevancy` | Interest Management | `Pending` | Added in Wave 6 |
+| 108 | `minimap-compass` | Minimap & Compass | `Pending` | Added in Wave 6 |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
@@ -94,6 +102,10 @@ Status legend:
 | 94 | `planar-reflections` | Planar Reflections | `Pending` | Added in Wave 5 |
 | 95 | `film-grain-sensor-noise` | Film Grain & Sensor Noise | `Pending` | Added in Wave 5 |
 | 96 | `thin-film-interference` | Thin-Film Interference | `Pending` | Added in Wave 5 |
+| 109 | `god-rays-light-shafts` | God Rays & Light Shafts | `Pending` | Added in Wave 6 |
+| 110 | `exposure-eye-adaptation` | Exposure & Eye Adaptation | `Pending` | Added in Wave 6 |
+| 111 | `colour-grading-lut` | Color Grading & LUTs | `Pending` | Added in Wave 6 |
+| 112 | `subsurface-scattering-sss` | Subsurface Scattering (SSS) | `Pending` | Added in Wave 6 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 
@@ -133,3 +145,7 @@ Status legend:
 | 98 | `shader-precompilation-pipeline-cache` | PSO Cache & Precompilation | `Pending` | Added in Wave 5 |
 | 99 | `bandwidth-bound-fill-rate-bound` | Bandwidth & Fill-Rate Bound | `Pending` | Added in Wave 5 |
 | 100 | `a-b-captures` | A/B Captures | `Pending` | Added in Wave 5 |
+| 113 | `hierarchical-z-buffer-hzb` | Hierarchical Z-Buffer (HZB) | `Pending` | Added in Wave 6 |
+| 114 | `gpu-driven-rendering` | GPU-Driven Rendering | `Pending` | Added in Wave 6 |
+| 115 | `streaming` | World Streaming | `Pending` | Added in Wave 6 |
+| 116 | `bisecting-regressions` | Bisecting Regressions | `Pending` | Added in Wave 6 |

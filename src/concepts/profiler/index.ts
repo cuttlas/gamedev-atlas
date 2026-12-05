@@ -618,6 +618,92 @@ export const BUILT_PROFILER_CONCEPTS: ProfilerConceptModule[] = [
         'Render both builds from a fixed camera, seed and fixed timestep, save lossless captures, then diff them in CI: compute MSE / PSNR plus a ×8 amplified |A − B| heat map, and fail the build when pixel diff or frame-time delta exceeds a budget.',
     },
   },
+  {
+    id: 'hierarchical-z-buffer-hzb',
+    shortName: 'Hi-Z (HZB)',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'coverage', label: 'Occluder Coverage', min: 15, max: 85, step: 5, defaultValue: 60, unit: '%' },
+      { id: 'mip', label: 'Inspect Mip Level', min: 0, max: 4, step: 1, defaultValue: 2, unit: '' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Dense cities and canyons stay smooth because hundreds of props hidden behind the buildings in front of you cost almost nothing — the GPU never even starts shading them.',
+      whyItWorks:
+        'After the foreground occluders are rendered, their depth buffer is downsampled into a mip chain where every texel stores the MAX (farthest) depth of the 2×2 texels below it. To test a prop you project its bounding box, pick the one mip level where the box covers at most 2×2 texels, and compare its nearest depth against those ≤4 texels: if the prop is farther than the farthest occluder depth in the region, it is provably hidden — an O(1) conservative test instead of testing every pixel. Occluded draws are dropped before vertex and fragment shading ever run.',
+      tryThis:
+        'With Hi-Z OFF, all 120 props are submitted and shading time stacks up behind the walls. Turn it ON and watch most props cull instantly. Drag Occluder Coverage from 15% to 85% to see the culled share climb, then enable X-Ray and sweep Inspect Mip Level 0 → 4 to watch the max-depth pyramid coarsen and the overlay tint blocks of the screen.',
+      examples: ['Unreal Engine HZB occlusion culling', 'Frostbite GPU-driven occlusion culling', 'Assassin’s Creed Unity (GPU depth-pyramid culling)', 'Unity GPU Occlusion Culling (Hi-Z)'],
+      promptTip:
+        'Render the big occluders into a depth buffer, build a max-depth mip pyramid with a compute pass (each texel = max of its 2×2 children), then test each object’s projected AABB against the single mip where it spans ≤2×2 texels and discard it when its nearest depth is farther than that max.',
+    },
+  },
+  {
+    id: 'gpu-driven-rendering',
+    shortName: 'GPU-Driven',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'instances', label: 'Scene Instances', min: 200, max: 4000, step: 100, defaultValue: 1800, unit: '' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Scenes with thousands of objects stop being limited by the CPU: the main thread idles at a fraction of a millisecond while the GPU decides for itself what to draw, and the frame rate stays pinned at 60fps.',
+      whyItWorks:
+        'A CPU-driven renderer loops over every instance for frustum culling, LOD selection and one draw call each — cost scales with N and starves the GPU. In a GPU-driven pipeline the instance data lives in a GPU buffer; the CPU records one DispatchCompute and one DrawIndexedIndirect. A compute shader culls every instance in parallel, atomically compacts the survivors into an indirect-args buffer, and the single indirect multi-draw consumes it without any CPU round trip.',
+      tryThis:
+        'With GPU-Driven OFF, push Scene Instances toward 4000 and watch the CPU bar blow past 16.6ms while the GPU bar is mostly idle. Flip it ON: CPU submit collapses to ~0.4ms and the GPU compute pass takes over. Enable X-Ray to see counts flow through Scene Buffer → Compute Cull → Indirect Args → Single Multi-Draw.',
+      examples: ['Assassin’s Creed Unity', 'Unreal Engine Nanite', 'Ubisoft RedLynx / Trials', 'Unity GPU Resident Drawer'],
+      promptTip:
+        'Keep all instance transforms in a structured GPU buffer, run a compute shader that frustum-culls and LOD-selects each one, atomically append survivors into a compacted instance buffer plus an indirect-args struct, then issue a single DrawIndexedIndirect / ExecuteIndirect so the CPU never touches per-object work.',
+    },
+  },
+  {
+    id: 'streaming',
+    shortName: 'World Streaming',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'radius', label: 'Stream Radius', min: 1, max: 4, step: 1, defaultValue: 2, unit: ' sectors' },
+      { id: 'bandwidth', label: 'I/O Bandwidth', min: 50, max: 400, step: 10, defaultValue: 180, unit: ' MB/s' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'You can cross a huge open world with no loading screens and no stutter — the ground ahead is already there when you arrive, and the memory you left behind quietly disappears.',
+      whyItWorks:
+        'A whole world will never fit in VRAM (100 sectors ≈ 1,200 MB vs a 512 MB budget). A streaming system keeps only sectors within a load radius of the player, loads them asynchronously nearest-first at the disk’s bandwidth, and evicts them only after they pass a larger hysteresis radius so walking back and forth across a boundary never thrashes load/unload. The result is a bounded memory footprint and a steady frame time.',
+      tryThis:
+        'Turn Streaming OFF and watch every sector load until VRAM blows past 512 MB and the frame time thrashes. Turn it ON, then roam with WASD / arrows, click-drag the marker, or enable Auto-Roam. Drop I/O Bandwidth to 50 MB/s and outrun the loader, or raise Stream Radius to 4 and hit the memory budget. X-Ray shows the color-coded tiles and both radius rings.',
+      examples: ['Breath of the Wild / Tears of the Kingdom', 'Grand Theft Auto V', 'Unreal Engine World Partition', 'Minecraft chunk loading'],
+      promptTip:
+        'Divide the world into sectors, async-load those within a load radius nearest-first under an I/O bandwidth and VRAM budget, and evict only sectors beyond load radius + 1 (hysteresis) so crossing a boundary never causes load/unload ping-pong.',
+    },
+  },
+  {
+    id: 'bisecting-regressions',
+    shortName: 'Git Bisect',
+    category: 'production',
+    color: '#F43F5E',
+    stage: 'profiler',
+    params: [
+      { id: 'cost', label: 'Build Test Cost', min: 1, max: 10, step: 1, defaultValue: 4, unit: ' min' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'A mystery 7ms slowdown hiding somewhere in 64 commits is cornered in six builds instead of dozens — a morning of CI time becomes a coffee break.',
+      whyItWorks:
+        'Performance is monotonic across history: every commit before the culprit is GOOD and every commit after it is BAD. Testing the middle commit mid = floor((lo + hi) / 2) tells you which half contains the culprit, eliminating half the remaining history with each build. That is O(log N): 64 commits need at most 6 builds, while a linear scan from the newest commit needs O(N). A deterministic performance test (fixed seed, fixed camera) makes the verdict trustworthy.',
+      tryThis:
+        'With Bisect OFF, press Step Next Build (or Auto-Run) and watch the linear scan crawl backward one commit at a time. Switch Bisect ON, hit New Random Culprit, and step: the interval [lo, mid, hi] halves every build. Raise Build Test Cost to see the CI minutes saved grow, and use X-Ray for the eliminated ranges and complexity comparison.',
+      examples: ['git bisect run with a perf-test script', 'Chromium & Firefox regression range finders', 'Unreal / Unity nightly perf-capture bisecting', 'Perforce + Jenkins automated bisect'],
+      promptTip:
+        'Write a deterministic performance test that exits non-zero when frame time exceeds a threshold, then drive `git bisect start <bad> <good>` and `git bisect run ./perf_check.sh` so CI finds the first bad commit in ⌈log₂ N⌉ builds.',
+    },
+  },
 ];
 
 export const BUILT_PROFILER_MAP = new Map<string, ProfilerConceptModule>(

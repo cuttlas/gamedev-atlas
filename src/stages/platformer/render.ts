@@ -1,9 +1,613 @@
-import { DEFAULT_LEG_REACH, solveFootRig, type Platform, type Vec2, type WorldSnapshot } from './api';
-import { WORLD_HEIGHT, type SceneDef } from './level';
+import {
+  AIM,
+  CORE_MAX_TIER,
+  CORE_SHARDS_PER_TIER,
+  DEFAULT_LEG_REACH,
+  solveFootRig,
+  type Platform,
+  type Vec2,
+  type WorldSnapshot,
+} from './api';
+import { WORLD_HEIGHT, procOrbAt, type SceneDef } from './level';
 import type { PlatformerSim } from './sim';
 
 const ANIM_ID = 'animation-principles-anticipation-follow-through-overshoot';
 const FOOT_IK_ID = 'inverse-kinematics-ik-foot-planting';
+const PROC_ID = 'procedural-animation';
+const CORE_ID = 'core-loop';
+const SECRET_ID = 'discoverability-secrets';
+
+// ───────────────────────── Pointer plumbing (Aim Assist) ─────────────────────────
+
+interface CanvasPointer {
+  cx: number;
+  cy: number;
+  inside: boolean;
+}
+const pointerByCanvas = new WeakMap<HTMLCanvasElement, CanvasPointer>();
+
+/** Lazily tracks the cursor over a stage canvas (CSS px relative to the canvas) — no host wiring needed. */
+function trackPointer(canvas: HTMLCanvasElement): CanvasPointer {
+  const existing = pointerByCanvas.get(canvas);
+  if (existing) return existing;
+  const ptr: CanvasPointer = { cx: 0, cy: 0, inside: false };
+  pointerByCanvas.set(canvas, ptr);
+  const host: HTMLElement = canvas.parentElement ?? canvas;
+  const move = (e: PointerEvent) => {
+    const r = canvas.getBoundingClientRect();
+    ptr.cx = e.clientX - r.left;
+    ptr.cy = e.clientY - r.top;
+    ptr.inside = ptr.cx >= 0 && ptr.cy >= 0 && ptr.cx <= r.width && ptr.cy <= r.height;
+  };
+  host.addEventListener('pointermove', move);
+  host.addEventListener('pointerenter', move);
+  host.addEventListener('pointerleave', () => {
+    ptr.inside = false;
+  });
+  return ptr;
+}
+
+// ───────────────────────── Procedural-animation hero rig ─────────────────────────
+
+export interface RigLimb {
+  /** Upper-bone angle from vertical (rad, + = forward in facing direction). */
+  a: number;
+  /** Knee / elbow bend (rad, ≥ 0 folds the lower bone backward). */
+  bend: number;
+}
+
+export interface ProcRigPose {
+  /** Feet centre in world space. */
+  x: number;
+  y: number;
+  facing: 1 | -1;
+  /** Torso lean about the hip (rad, + = leaning forward). */
+  lean: number;
+  /** Body lift (px, + = up) — stride bob / crouch. */
+  lift: number;
+  legBack: RigLimb;
+  legFront: RigLimb;
+  armBack: RigLimb;
+  armFront: RigLimb;
+  /** Head tilt relative to the torso (rad). */
+  headTilt: number;
+  /** Pupil offset (−1..1 each axis, in facing-local space). */
+  look: Vec2;
+  /** World-space spring nodes of the trailing scarf / antenna, or null for the rigid un-animated stubs. */
+  scarf: Vec2[] | null;
+  antenna: Vec2[] | null;
+}
+
+export const RIG_DIM = { thigh: 8.5, shin: 8.5, upperArm: 7, foreArm: 6.5, torso: 13, headR: 6.5 } as const;
+
+/** Pose of a perfectly rigid rig: zero tilt, zero stride, zero head-look, zero secondary motion. */
+export function staticRigPose(x: number, y: number, facing: 1 | -1): ProcRigPose {
+  const z: RigLimb = { a: 0, bend: 0 };
+  return { x, y, facing, lean: 0, lift: 0, legBack: z, legFront: z, armBack: z, armFront: z, headTilt: 0, look: { x: 0, y: 0 }, scarf: null, antenna: null };
+}
+
+function twoBone(ox: number, oy: number, l1: number, l2: number, limb: RigLimb) {
+  const kx = ox + Math.sin(limb.a) * l1;
+  const ky = oy + Math.cos(limb.a) * l1;
+  const a2 = limb.a - limb.bend;
+  return { kx, ky, fx: kx + Math.sin(a2) * l2, fy: ky + Math.cos(a2) * l2 };
+}
+
+function strokeBone(ctx: CanvasRenderingContext2D, pts: number[], fill: string, w: number) {
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const [col, lw] of [['#070914', w + 3], [fill, w]] as const) {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.moveTo(pts[0], pts[1]);
+    for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+    ctx.stroke();
+  }
+}
+
+function strokeRibbon(ctx: CanvasRenderingContext2D, nodes: Vec2[], fill: string, w0: number, w1: number) {
+  if (nodes.length < 2) return;
+  const L: number[][] = [];
+  const R: number[][] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const a = nodes[Math.max(0, i - 1)];
+    const b = nodes[Math.min(nodes.length - 1, i + 1)];
+    let tx = b.x - a.x;
+    let ty = b.y - a.y;
+    const tl = Math.hypot(tx, ty) || 1;
+    tx /= tl;
+    ty /= tl;
+    const wd = w0 + (w1 - w0) * (i / (nodes.length - 1));
+    L.push([nodes[i].x - ty * wd, nodes[i].y + tx * wd]);
+    R.push([nodes[i].x + ty * wd, nodes[i].y - tx * wd]);
+  }
+  ctx.beginPath();
+  ctx.moveTo(L[0][0], L[0][1]);
+  for (const [x, y] of L) ctx.lineTo(x, y);
+  for (let i = R.length - 1; i >= 0; i--) ctx.lineTo(R[i][0], R[i][1]);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.strokeStyle = '#070914';
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
+  ctx.fill();
+  ctx.stroke();
+}
+
+/** Multi-part articulated hero: head, torso, two arms, two 2-bone legs, scarf + antenna. Used for both the rigid OFF rig and the procedural ON rig. */
+export function drawProcRig(ctx: CanvasRenderingContext2D, rig: ProcRigPose) {
+  const { thigh, shin, upperArm, foreArm, torso, headR } = RIG_DIM;
+  const f = rig.facing;
+  const hipY = rig.y - (thigh + shin) - rig.lift;
+  const CREAM = '#FAF6E8';
+  const SHADE = '#CFC6B1';
+
+  // Ground shadow
+  ctx.fillStyle = 'rgba(7, 9, 20, 0.5)';
+  ctx.beginPath();
+  ctx.ellipse(rig.x, rig.y + 1, 15 - rig.lift * 0.4, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Scarf behind the body (spring nodes in world space, else a rigid horizontal stub)
+  const neck = { x: rig.x, y: hipY - torso + 2 };
+  if (rig.scarf) {
+    strokeRibbon(ctx, [{ x: neck.x - f * 3, y: neck.y + 1 }, ...rig.scarf], '#FF3366', 3.4, 1.2);
+  } else {
+    ctx.fillStyle = '#FF3366';
+    ctx.strokeStyle = '#070914';
+    ctx.lineWidth = 2;
+    ctx.fillRect(Math.min(neck.x - f * 3, neck.x - f * 17), neck.y - 2, 14, 6);
+    ctx.strokeRect(Math.min(neck.x - f * 3, neck.x - f * 17), neck.y - 2, 14, 6);
+  }
+
+  ctx.save();
+  ctx.translate(rig.x, hipY);
+  ctx.scale(f, 1);
+
+  // Back limbs
+  const lb = twoBone(0, 0, thigh, shin, rig.legBack);
+  strokeBone(ctx, [0, 0, lb.kx, lb.ky, lb.fx, lb.fy], SHADE, 4.4);
+  ctx.fillStyle = '#2A2A33';
+  ctx.fillRect(lb.fx - 3, lb.fy - 2, 8, 4);
+
+  // Torso + head, rotated about the hip by the lean
+  ctx.save();
+  ctx.rotate(rig.lean);
+  const sx = 0;
+  const sy = -torso + 3;
+  const ab = twoBone(sx, sy, upperArm, foreArm, rig.armBack);
+  strokeBone(ctx, [sx, sy, ab.kx, ab.ky, ab.fx, ab.fy], SHADE, 3.6);
+
+  ctx.fillStyle = CREAM;
+  ctx.strokeStyle = '#070914';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.roundRect(-6.5, -torso, 13, torso + 1, 3);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#E85D3F';
+  ctx.fillRect(-6.5, -3, 13, 3);
+
+  // Head
+  ctx.save();
+  ctx.translate(0, -torso - headR + 2);
+  ctx.rotate(rig.headTilt);
+  const ant = rig.antenna;
+  if (!ant) {
+    ctx.strokeStyle = '#070914';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, -headR + 1);
+    ctx.lineTo(0, -headR - 6);
+    ctx.stroke();
+    ctx.fillStyle = '#FF3366';
+    ctx.fillRect(-2, -headR - 9, 4, 4);
+  }
+  ctx.fillStyle = CREAM;
+  ctx.strokeStyle = '#070914';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.arc(0, 0, headR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // Visor
+  ctx.fillStyle = '#0D1026';
+  ctx.fillRect(-1, -3.2, 8.5, 6);
+  ctx.fillStyle = '#00E5FF';
+  ctx.fillRect(2.6 + rig.look.x * 2.1, -1.6 + rig.look.y * 1.6, 3, 3);
+  ctx.restore();
+
+  const af = twoBone(sx, sy, upperArm, foreArm, rig.armFront);
+  strokeBone(ctx, [sx, sy, af.kx, af.ky, af.fx, af.fy], CREAM, 3.6);
+  ctx.restore();
+
+  // Front leg
+  const lf = twoBone(0, 0, thigh, shin, rig.legFront);
+  strokeBone(ctx, [0, 0, lf.kx, lf.ky, lf.fx, lf.fy], CREAM, 4.6);
+  ctx.fillStyle = '#E85D3F';
+  ctx.strokeStyle = '#070914';
+  ctx.lineWidth = 1.5;
+  ctx.fillRect(lf.fx - 3, lf.fy - 2, 8, 4);
+  ctx.strokeRect(lf.fx - 3, lf.fy - 2, 8, 4);
+  ctx.restore();
+
+  // Antenna spring chain (world space, drawn after the head so it springs over it)
+  if (ant && ant.length > 1) {
+    ctx.strokeStyle = '#070914';
+    ctx.lineWidth = 3.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(ant[0].x, ant[0].y);
+    for (let i = 1; i < ant.length; i++) ctx.lineTo(ant[i].x, ant[i].y);
+    ctx.stroke();
+    ctx.strokeStyle = '#FFB3A1';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    const tip = ant[ant.length - 1];
+    ctx.fillStyle = '#FF3366';
+    ctx.strokeStyle = '#070914';
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(tip.x - 2.5, tip.y - 2.5, 5, 5);
+    ctx.strokeRect(tip.x - 2.5, tip.y - 2.5, 5, 5);
+  }
+}
+
+/** Sprint pads + bobbing orbs on the procedural-animation showcase track. */
+function drawProcTrack(ctx: CanvasRenderingContext2D, scene: SceneDef, world: WorldSnapshot) {
+  const t = world.time;
+  for (const pad of scene.speedPads ?? []) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pad.x, pad.y - 2, pad.w, pad.h + 2);
+    ctx.clip();
+    ctx.fillStyle = '#E85D3F';
+    ctx.fillRect(pad.x, pad.y - 2, pad.w, pad.h + 2);
+    ctx.fillStyle = '#070914';
+    const shift = (t * 70) % 22;
+    for (let x = pad.x - 22 + shift; x < pad.x + pad.w; x += 22) {
+      ctx.beginPath();
+      ctx.moveTo(x, pad.y + pad.h);
+      ctx.lineTo(x + 7, pad.y + pad.h);
+      ctx.lineTo(x + 13, pad.y - 2);
+      ctx.lineTo(x + 6, pad.y - 2);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.fillStyle = 'rgba(232, 93, 63, 0.7)';
+    ctx.font = '700 10px "Silkscreen", monospace';
+    ctx.fillText('SPRINT PAD', pad.x + pad.w / 2 - 34, pad.y + 30);
+  }
+  for (let i = 0; i < (scene.orbs?.length ?? 0); i++) {
+    const o = procOrbAt(i, t);
+    const pulse = 0.5 + 0.5 * Math.sin(t * 3 + i);
+    const glow = ctx.createRadialGradient(o.x, o.y, 2, o.x, o.y, 30);
+    glow.addColorStop(0, 'rgba(0, 229, 255, 0.55)');
+    glow.addColorStop(1, 'rgba(0, 229, 255, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(o.x - 32, o.y - 32, 64, 64);
+    ctx.strokeStyle = `rgba(0, 229, 255, ${0.35 + pulse * 0.3})`;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(o.x - 12 - pulse * 2, o.y - 12 - pulse * 2, 24 + pulse * 4, 24 + pulse * 4);
+    ctx.fillStyle = '#050507';
+    ctx.fillRect(o.x - 7, o.y - 7, 14, 14);
+    ctx.fillStyle = '#00E5FF';
+    ctx.fillRect(o.x - 5, o.y - 5, 10, 10);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(o.x - 3, o.y - 3, 3, 3);
+  }
+}
+
+// ───────────────────────── Aim Assist range ─────────────────────────
+
+function drawAimRange(ctx: CanvasRenderingContext2D, scene: SceneDef, world: WorldSnapshot) {
+  const a = world.aim;
+  if (!a) return;
+  // Floor distance ticks
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  ctx.font = '700 9px "Silkscreen", monospace';
+  for (let x = 200; x < scene.worldWidth; x += 200) {
+    ctx.fillRect(x, 420, 2, 8);
+    ctx.fillText(`${x - 110}`, x - 8, 444);
+  }
+  const t = world.time;
+  // Drones
+  for (let i = 0; i < a.drones.length; i++) {
+    const d = a.drones[i];
+    const flash = d.hitFlash > 0;
+    ctx.save();
+    ctx.translate(d.x, d.y);
+    // Hover glow
+    const glow = ctx.createRadialGradient(0, 0, 3, 0, 0, 30);
+    glow.addColorStop(0, flash ? 'rgba(255,255,255,0.65)' : 'rgba(232, 93, 63, 0.4)');
+    glow.addColorStop(1, 'rgba(232, 93, 63, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(-32, -32, 64, 64);
+    // Rotor bars
+    const spin = Math.sin(t * 40 + i) * 6;
+    ctx.fillStyle = '#9A8F82';
+    ctx.fillRect(-20 - spin * 0.2, -13, 14 + spin * 0.4, 3);
+    ctx.fillRect(6 - spin * 0.2, -13, 14 + spin * 0.4, 3);
+    // Body
+    ctx.fillStyle = flash ? '#FFFFFF' : '#2A2A33';
+    ctx.fillRect(-13, -9, 26, 18);
+    ctx.fillStyle = flash ? '#FFE3A1' : '#E85D3F';
+    ctx.fillRect(-13, -9, 26, 4);
+    ctx.fillStyle = '#050507';
+    ctx.fillRect(-7, -2, 14, 8);
+    ctx.fillStyle = flash ? '#FF3366' : '#FFD426';
+    ctx.fillRect(-3 + Math.sin(t * 3 + i) * 3, 0, 5, 4);
+    ctx.strokeStyle = '#050507';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(-13, -9, 26, 18);
+    ctx.restore();
+  }
+  // Bolts
+  for (const b of a.bolts) {
+    const locked = b.lock >= 0;
+    const col = locked ? '#FDE68A' : '#38D9E8';
+    for (let k = 0; k < b.trail.length; k++) {
+      const q = b.trail[k];
+      const f = (k + 1) / (b.trail.length + 1);
+      ctx.globalAlpha = f * 0.55;
+      ctx.fillStyle = col;
+      ctx.fillRect(q.x - 2.5 * f, q.y - 2.5 * f, 5 * f, 5 * f);
+    }
+    ctx.globalAlpha = 1;
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    ctx.rotate(b.heading);
+    ctx.fillStyle = locked ? 'rgba(253, 230, 138, 0.35)' : 'rgba(56, 217, 232, 0.35)';
+    ctx.fillRect(-14, -5, 26, 10);
+    ctx.fillStyle = col;
+    ctx.fillRect(-10, -2.5, 18, 5);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(-2, -1.5, 8, 3);
+    ctx.restore();
+  }
+  // Barrel + muzzle flash
+  const p = world.player;
+  const mx = p.x + p.w / 2;
+  const my = p.y + p.h / 2 + AIM.muzzleDy;
+  ctx.save();
+  ctx.translate(mx, my);
+  ctx.rotate(a.aimAngle);
+  ctx.fillStyle = '#050507';
+  ctx.fillRect(2, -4.5, 22, 9);
+  ctx.fillStyle = '#E85D3F';
+  ctx.fillRect(4, -3, 18, 6);
+  ctx.fillStyle = '#FFB3A1';
+  ctx.fillRect(4, -3, 18, 2);
+  if (a.muzzleFlash > 0) {
+    ctx.fillStyle = `rgba(255, 245, 200, ${a.muzzleFlash})`;
+    ctx.fillRect(22, -7 * a.muzzleFlash, 14 * a.muzzleFlash + 4, 14 * a.muzzleFlash);
+  }
+  ctx.restore();
+  // Cursor reticle
+  if (world.pointer.active) {
+    const { x, y } = world.pointer;
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x - 11, y);
+    ctx.lineTo(x - 4, y);
+    ctx.moveTo(x + 4, y);
+    ctx.lineTo(x + 11, y);
+    ctx.moveTo(x, y - 11);
+    ctx.lineTo(x, y - 4);
+    ctx.moveTo(x, y + 4);
+    ctx.lineTo(x, y + 11);
+    ctx.stroke();
+    ctx.fillStyle = '#E85D3F';
+    ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
+  }
+}
+
+// ───────────────────────── Core Loop arena ─────────────────────────
+
+function drawCoreLoopArena(ctx: CanvasRenderingContext2D, scene: SceneDef, world: WorldSnapshot, on: boolean) {
+  const c = world.core;
+  const def = scene.coreLoop;
+  if (!c || !def) return;
+  const t = world.time;
+  const al = def.altar;
+  const ax = al.x + al.w / 2;
+  const live = on && c.upgradeFlash > 0;
+  const accent = on ? '#F59E0B' : '#6B7280';
+
+  // Altar beam + pedestal
+  const beam = ctx.createLinearGradient(0, al.y - 140, 0, al.y);
+  beam.addColorStop(0, 'rgba(245, 158, 11, 0)');
+  beam.addColorStop(1, on ? `rgba(245, 158, 11, ${0.2 + (live ? 0.35 : 0)})` : 'rgba(107, 114, 128, 0.1)');
+  ctx.fillStyle = beam;
+  ctx.fillRect(ax - 26, al.y - 140, 52, 140);
+  ctx.fillStyle = '#050507';
+  ctx.fillRect(al.x - 3, al.y - 3, al.w + 6, al.h + 3);
+  ctx.fillStyle = '#25252E';
+  ctx.fillRect(al.x, al.y, al.w, al.h);
+  ctx.fillStyle = live ? '#FFFFFF' : accent;
+  ctx.fillRect(al.x, al.y, al.w, 5);
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(al.x + 8, al.y + 10, al.w - 16, 3);
+  // Slots for the 3 shards of the next tier
+  for (let k = 0; k < CORE_SHARDS_PER_TIER; k++) {
+    const filled = k < Math.min(c.carried, CORE_SHARDS_PER_TIER);
+    ctx.fillStyle = '#050507';
+    ctx.fillRect(al.x + 18 + k * 26 - 1, al.y + 14, 14, 10);
+    ctx.fillStyle = filled ? '#FDE68A' : '#3A3A44';
+    ctx.fillRect(al.x + 18 + k * 26, al.y + 15, 12, 8);
+  }
+  ctx.font = '700 10px "Silkscreen", monospace';
+  ctx.fillStyle = accent;
+  ctx.fillText(on ? 'UPGRADE ALTAR' : 'ALTAR (NO LINK)', ax - (on ? 44 : 52), al.y - 10);
+  if (!on && c.deadEndFlash > 0) {
+    ctx.globalAlpha = Math.min(1, c.deadEndFlash);
+    ctx.fillStyle = '#FF3366';
+    ctx.fillText('NOTHING HAPPENS — DEAD END', ax - 78, al.y - 28 - (1.2 - c.deadEndFlash) * 14);
+    ctx.globalAlpha = 1;
+  }
+  if (on && c.atAltar && c.tier < CORE_MAX_TIER && c.carried > 0 && c.carried < CORE_SHARDS_PER_TIER) {
+    ctx.fillStyle = '#FDE68A';
+    ctx.fillText(`NEED ${CORE_SHARDS_PER_TIER - c.carried} MORE`, ax - 36, al.y - 28);
+  }
+
+  // Shards / crystals
+  for (const sh of c.shards) {
+    if (sh.collected) {
+      ctx.strokeStyle = 'rgba(253, 230, 138, 0.2)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([3, 4]);
+      const r = sh.high ? 13 : 9;
+      ctx.strokeRect(sh.x - r, sh.y - r, r * 2, r * 2);
+      ctx.setLineDash([]);
+      continue;
+    }
+    const bob = Math.sin(sh.age * 2.4) * 3;
+    const r = sh.high ? 15 : 10;
+    const w = Math.max(2, Math.abs(Math.cos(sh.age * 2.2)) * r);
+    const glow = ctx.createRadialGradient(sh.x, sh.y + bob, 2, sh.x, sh.y + bob, r * 2.6);
+    glow.addColorStop(0, sh.high ? 'rgba(255, 51, 102, 0.5)' : 'rgba(253, 230, 138, 0.5)');
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(sh.x - r * 2.6, sh.y + bob - r * 2.6, r * 5.2, r * 5.2);
+    ctx.beginPath();
+    ctx.moveTo(sh.x, sh.y + bob - r * 1.25);
+    ctx.lineTo(sh.x + w, sh.y + bob);
+    ctx.lineTo(sh.x, sh.y + bob + r * 1.25);
+    ctx.lineTo(sh.x - w, sh.y + bob);
+    ctx.closePath();
+    ctx.fillStyle = sh.high ? '#FF3366' : '#FDE68A';
+    ctx.fill();
+    ctx.strokeStyle = '#050507';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillRect(sh.x - 1.5, sh.y + bob - r * 0.8, 3, r * 0.7);
+    if (sh.high) {
+      const open = on && c.tier >= sh.tierReq;
+      ctx.font = '700 9px "Silkscreen", monospace';
+      ctx.fillStyle = open ? '#34D399' : '#FF3366';
+      ctx.fillText(open ? `T${sh.tierReq} · OPEN` : `T${sh.tierReq} JUMP`, sh.x - 22, sh.y + bob - r * 1.25 - 8);
+    }
+  }
+  // Shards the hero carries orbit it (real state in both ON and OFF)
+  const p = world.player;
+  const n = Math.min(c.carried, 9);
+  for (let k = 0; k < n; k++) {
+    const ang = t * 3 + (k / Math.max(1, n)) * Math.PI * 2;
+    const ox = p.x + p.w / 2 + Math.cos(ang) * 26;
+    const oy = p.y + p.h / 2 + Math.sin(ang) * 10 - 4;
+    ctx.fillStyle = '#FDE68A';
+    ctx.strokeStyle = '#050507';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(ox, oy - 5);
+    ctx.lineTo(ox + 3.5, oy);
+    ctx.lineTo(ox, oy + 5);
+    ctx.lineTo(ox - 3.5, oy);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+
+// ───────────────────────── Discoverability: false wall + alcove ─────────────────────────
+
+function drawStone(ctx: CanvasRenderingContext2D, r: { x: number; y: number; w: number; h: number }) {
+  ctx.fillStyle = '#1B1B22';
+  ctx.fillRect(r.x, r.y, r.w, r.h);
+  // Masonry courses: horizontal joints every 30px, vertical joints staggered per course
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.055)';
+  ctx.lineWidth = 1;
+  let course = 0;
+  for (let y = r.y + 30; y < r.y + r.h; y += 30, course++) {
+    ctx.beginPath();
+    ctx.moveTo(r.x, y);
+    ctx.lineTo(r.x + r.w, y);
+    ctx.stroke();
+    for (let x = r.x + 36 + (course % 2) * 18; x < r.x + r.w; x += 36) {
+      ctx.beginPath();
+      ctx.moveTo(x, y - 30);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+    }
+  }
+}
+
+function drawSecretRock(
+  ctx: CanvasRenderingContext2D,
+  scene: SceneDef,
+  world: WorldSnapshot,
+  xrayOn: boolean
+) {
+  const def = scene.secret;
+  const st = world.secret;
+  if (!def || !st) return;
+  const { mass, wall, chest } = def;
+
+  // Hidden alcove interior (always drawn, then covered by stone)
+  ctx.fillStyle = '#08080B';
+  ctx.fillRect(wall.x, wall.y, wall.w, wall.h);
+  const warm = ctx.createRadialGradient(chest.x + chest.w / 2, chest.y, 4, chest.x + chest.w / 2, chest.y, 110);
+  warm.addColorStop(0, `rgba(253, 230, 138, ${0.28 + st.chestFlash * 0.4})`);
+  warm.addColorStop(1, 'rgba(253, 230, 138, 0)');
+  ctx.fillStyle = warm;
+  ctx.fillRect(wall.x, wall.y, wall.w, wall.h);
+  // Chest
+  const cx = chest.x;
+  const cy = chest.y;
+  ctx.fillStyle = '#050507';
+  ctx.fillRect(cx - 2, cy - 2, chest.w + 4, chest.h + 2);
+  ctx.fillStyle = '#92400E';
+  ctx.fillRect(cx, cy + 8, chest.w, chest.h - 8);
+  ctx.fillStyle = '#F59E0B';
+  ctx.fillRect(cx, cy + 8, chest.w, 4);
+  if (st.chestOpen) {
+    ctx.fillStyle = '#B45309';
+    ctx.fillRect(cx, cy - 8, chest.w, 6);
+    ctx.fillStyle = '#FDE68A';
+    ctx.fillRect(cx + 4, cy + 4, chest.w - 8, 5);
+    ctx.fillStyle = `rgba(253, 230, 138, ${0.3 + st.chestFlash * 0.5})`;
+    ctx.fillRect(cx + chest.w / 2 - 3, cy - 60, 6, 56);
+  } else {
+    ctx.fillStyle = '#B45309';
+    ctx.fillRect(cx, cy, chest.w, 10);
+    ctx.fillStyle = '#FDE68A';
+    ctx.fillRect(cx + chest.w / 2 - 3, cy + 7, 6, 6);
+  }
+  ctx.strokeStyle = '#050507';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(cx, cy + (st.chestOpen ? -8 : 0), chest.w, chest.h + (st.chestOpen ? 8 : 0));
+
+  // Stone mass minus the false-wall region (always fully opaque)
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(mass.x, mass.y, mass.w, mass.h);
+  ctx.rect(wall.x, wall.y, wall.w, wall.h);
+  ctx.clip('evenodd');
+  drawStone(ctx, mass);
+  ctx.restore();
+  // False wall: pixel-identical stone, fading out as you walk into it (or under X-Ray)
+  let stoneA = 1 - st.reveal * 0.9;
+  if (xrayOn) stoneA = Math.min(stoneA, 0.3);
+  ctx.save();
+  ctx.globalAlpha = stoneA;
+  ctx.beginPath();
+  ctx.rect(wall.x, wall.y, wall.w, wall.h);
+  ctx.clip();
+  drawStone(ctx, mass);
+  ctx.restore();
+  // Top cap + outline: identical to the other solid blocks
+  ctx.fillStyle = '#34D399';
+  ctx.fillRect(mass.x, mass.y, mass.w, 8);
+  ctx.fillStyle = '#A7F3D0';
+  ctx.fillRect(mass.x, mass.y, mass.w, 3);
+  ctx.strokeStyle = '#050507';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(mass.x, mass.y, mass.w, mass.h);
+}
 
 /** Solid hillside polygon + glowing top trim for slope scenes. */
 function drawTerrain(ctx: CanvasRenderingContext2D, terrain: Vec2[], camX: number, viewW: number) {
@@ -488,6 +1092,14 @@ export function renderPlatformer(
   const camX = world.camera.x;
   const camY = world.camera.y;
 
+  // Cursor → world space (Aim Assist reads it on the next sim tick)
+  if (scene.aim && ctx.canvas) {
+    const ptr = trackPointer(ctx.canvas);
+    world.pointer.active = ptr.inside;
+    world.pointer.x = camX + ptr.cx / scaleY;
+    world.pointer.y = camY + ptr.cy / scaleY;
+  }
+
   if (Math.abs(world.camera.shakeAngle) > 0.0001) {
     ctx.translate(viewWorldW / 2, WORLD_HEIGHT / 2);
     ctx.rotate(world.camera.shakeAngle);
@@ -605,6 +1217,10 @@ export function renderPlatformer(
   for (const plat of scene.platforms) {
     if (plat.x < 0 || plat.x >= scene.worldWidth) continue; // skip invisible boundary walls
     if (plat.role) continue; // interactive elements are drawn by the Affordance pass
+    if (scene.secret) {
+      const m = scene.secret.mass;
+      if (plat.x >= m.x && plat.x + plat.w <= m.x + m.w && plat.y >= m.y) continue; // drawn as one stone mass
+    }
 
     if (plat.kind === 'ledge') {
       // Floating deck
@@ -654,6 +1270,11 @@ export function renderPlatformer(
 
   if (scene.id === 'signifiers') drawSignifiersBase(ctx, scene);
   if (scene.id === ANIM_ID) drawAnimCourse(ctx);
+  if (scene.id === PROC_ID) drawProcTrack(ctx, scene, world);
+  if (scene.id === CORE_ID) drawCoreLoopArena(ctx, scene, world, !!sim.runtimes.get(CORE_ID)?.enabled);
+  if (scene.id === SECRET_ID) {
+    drawSecretRock(ctx, scene, world, xray && !!sim.runtimes.get(SECRET_ID)?.enabled);
+  }
 
   drawPulse(ctx, scene, world);
 
@@ -794,6 +1415,13 @@ export function renderPlatformer(
     ctx.restore();
     heroDone = true;
   }
+  if (!heroDone && scene.id === PROC_ID) {
+    // Procedural Animation OFF: a rigid, un-animated multi-part rig (zero tilt / stride / head-look / spring)
+    ctx.save();
+    drawProcRig(ctx, staticRigPose(p.x + p.w / 2, p.y + p.h + p.stepVisualY, p.facing));
+    ctx.restore();
+    heroDone = true;
+  }
   if (!heroDone) {
 
   ctx.save();
@@ -871,6 +1499,8 @@ export function renderPlatformer(
     ctx.stroke();
     ctx.restore();
   }
+
+  if (scene.aim) drawAimRange(ctx, scene, world);
 
   // Always-on world-space concept layers (popups, signifiers, beams) — independent of X-Ray
   for (const rt of sim.runtimes.values()) {

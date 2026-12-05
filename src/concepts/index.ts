@@ -1,6 +1,7 @@
 import type { PlatformerConceptModule } from '../stages/platformer/api';
 import { accelerationCurvesConcept } from './accelerationCurves';
 import { affordanceConcept } from './affordance';
+import { aimAssistConcept } from './aimAssist';
 import { airControlConcept } from './airControl';
 import { animationCancellingConcept } from './animationCancelling';
 import { animPrinciplesConcept } from './animPrinciples';
@@ -8,7 +9,9 @@ import { apexHangConcept } from './apexHang';
 import { cameraDampingConcept } from './cameraDamping';
 import { cameraLookAheadConcept } from './cameraLookAhead';
 import { cornerCorrectionConcept } from './cornerCorrection';
+import { coreLoopConcept } from './coreLoop';
 import { coyoteTimeConcept } from './coyoteTime';
+import { discoverabilitySecretsConcept } from './discoverabilitySecrets';
 import { decelerationFrictionConcept } from './decelerationCurves';
 import { easingCurvesConcept } from './easingCurves';
 import { fastFallConcept } from './fastFall';
@@ -21,6 +24,7 @@ import { juiceConcept } from './juice';
 import { ledgeForgivenessConcept } from './ledgeForgiveness';
 import { screenShakeConcept } from './screenShake';
 import { sfxVariationConcept } from './sfxVariation';
+import { proceduralAnimConcept } from './proceduralAnim';
 import { signifiersConcept } from './signifiers';
 import { slopeHandlingConcept } from './slopeHandling';
 import { squashAndStretchConcept } from './squashAndStretch';
@@ -55,6 +59,10 @@ export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   animPrinciplesConcept,
   footIkConcept,
   signifiersConcept,
+  aimAssistConcept,
+  proceduralAnimConcept,
+  coreLoopConcept,
+  discoverabilitySecretsConcept,
 ];
 
 export const BUILT_CONCEPT_MAP = new Map<string, PlatformerConceptModule<any>>(

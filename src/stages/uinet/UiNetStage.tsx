@@ -7722,6 +7722,1648 @@ const JitterBufferLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 };
 
 /* ============================================================================
+   WAVE 6 LABS: Server Reconciliation, Delta Encoding, Interest Management, Minimap & Compass
+   ============================================================================ */
+
+interface NetBtn {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const netDrawBtn = (
+  ctx: CanvasRenderingContext2D,
+  b: NetBtn,
+  label: string,
+  on: boolean,
+  accent: string
+) => {
+  ctx.fillStyle = NET_PANEL_2;
+  ctx.fillRect(b.x, b.y, b.w, b.h);
+  if (on) {
+    ctx.globalAlpha = 0.2;
+    ctx.fillStyle = accent;
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.globalAlpha = 1;
+  }
+  ctx.strokeStyle = on ? accent : NET_LINE;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1);
+  ctx.fillStyle = on ? '#ffffff' : 'rgba(220,218,226,0.85)';
+  ctx.font = '700 10px "Silkscreen", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, b.x + b.w / 2, b.y + b.h / 2 + 1);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+};
+
+const netPointerLocal = (canvas: HTMLCanvasElement, e: PointerEvent) => {
+  const r = canvas.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+};
+
+const netBtnAt = (btns: NetBtn[], x: number, y: number): NetBtn | null => {
+  for (const b of btns) {
+    if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b;
+  }
+  return null;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 22: SERVER RECONCILIATION (rewind to authoritative state, replay unacked inputs)
+   ---------------------------------------------------------------------------- */
+const RC_DT = 1 / 60;
+const RC_SPEED = 230; // px/s
+const RC_HALF = 11;
+const RC_SNAP_EVERY = 3; // server sends a snapshot every 3rd processed input (20 Hz)
+
+const ServerReconciliationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rtt = params.rtt ?? 180;
+  const propsRef = useRef({ enabled, rtt, xray, onReadout });
+  propsRef.current = { enabled, rtt, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const keys = attachNetKeys();
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = 'default';
+
+    interface Inp {
+      seq: number;
+      dx: number;
+      dy: number;
+    }
+    interface ToServer {
+      at: number;
+      inp: Inp;
+    }
+    interface ToClient {
+      at: number;
+      x: number;
+      y: number;
+      ack: number;
+    }
+    type P = { x: number; y: number };
+
+    let arena = { x0: 20, y0: 98, x1: 700, y1: 380 };
+    const applyInput = (p: P, dx: number, dy: number) => {
+      p.x = Math.max(arena.x0 + RC_HALF, Math.min(arena.x1 - RC_HALF, p.x + dx * RC_SPEED * RC_DT));
+      p.y = Math.max(arena.y0 + RC_HALF, Math.min(arena.y1 - RC_HALF, p.y + dy * RC_SPEED * RC_DT));
+    };
+
+    let inited = false;
+    const client: P = { x: 0, y: 0 };
+    const server: P = { x: 0, y: 0 };
+    const ghost: P = { x: 0, y: 0 }; // last snapshot that actually reached the client
+    let ghostAck = 0;
+    let seq = 0;
+    let unacked: Inp[] = [];
+    let toServer: ToServer[] = [];
+    let toClient: ToClient[] = [];
+    let serverProcessed = 0;
+    let lastAckSeen = 0;
+    let serverDir: P = { x: 0, y: 0 };
+    let patrol = true;
+    let patrolA = 0;
+    let pushQueued = false;
+    let pushFlash = -9999;
+    let pushAt: P = { x: 0, y: 0 };
+    let replayPath: { pts: P[]; t: number } | null = null;
+    let scar: { from: P; to: P; t: number; lost: number } | null = null;
+    let replayStamps: number[] = [];
+    let deltaHold = 0;
+    let totalLostPx = 0;
+    const trail: P[] = [];
+    let btns: NetBtn[] = [];
+
+    const onDown = (e: PointerEvent) => {
+      const pt = netPointerLocal(canvas, e);
+      const b = netBtnAt(btns, pt.x, pt.y);
+      if (!b) return;
+      if (b.id === 'push') {
+        pushQueued = true;
+        soundEngine.playKnobTick(0.9);
+      } else if (b.id === 'patrol') {
+        patrol = !patrol;
+        soundEngine.playKnobTick(0.6);
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    let rafId = 0;
+    let last = performance.now();
+    let acc = 0;
+    let frame = 0;
+
+    const loop = (now: number) => {
+      const { enabled: on, rtt: R, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+      arena = { x0: 20, y0: 98, x1: w - 20, y1: h - 112 };
+      if (!inited) {
+        inited = true;
+        const cx = (arena.x0 + arena.x1) / 2;
+        const cy = (arena.y0 + arena.y1) / 2;
+        client.x = server.x = ghost.x = cx;
+        client.y = server.y = ghost.y = cy;
+      }
+      acc += Math.min(0.1, (now - last) / 1000);
+      last = now;
+
+      // ---- server: external pushback (knockback / collision) lands on the authority only
+      if (pushQueued) {
+        pushQueued = false;
+        const m = Math.hypot(serverDir.x, serverDir.y);
+        const ux = m > 0.01 ? -serverDir.x / m : 0;
+        const uy = m > 0.01 ? -serverDir.y / m : -1;
+        server.x = Math.max(arena.x0 + RC_HALF, Math.min(arena.x1 - RC_HALF, server.x + ux * 120));
+        server.y = Math.max(arena.y0 + RC_HALF, Math.min(arena.y1 - RC_HALF, server.y + uy * 120));
+        pushFlash = now;
+        pushAt = { x: server.x, y: server.y };
+      }
+
+      // ---- fixed 60 Hz client step: sample input, predict, buffer, ship to server
+      while (acc >= RC_DT) {
+        acc -= RC_DT;
+        let { dx, dy } = keys.axis();
+        const manual = dx !== 0 || dy !== 0;
+        if (!manual && patrol && now - keys.state.lastActivity > 500) {
+          patrolA += 1.5 * RC_DT;
+          dx = Math.cos(patrolA);
+          dy = Math.sin(patrolA);
+        } else {
+          const m = Math.hypot(dx, dy);
+          if (m > 0) {
+            dx /= m;
+            dy /= m;
+          }
+        }
+        seq += 1;
+        const inp: Inp = { seq, dx, dy };
+        applyInput(client, dx, dy);
+        unacked.push(inp);
+        toServer.push({ at: now + R / 2, inp });
+      }
+
+      // ---- server: process inputs that have arrived, emit 20 Hz snapshots
+      if (toServer.some((s) => s.at <= now)) {
+        const due = toServer.filter((s) => s.at <= now).sort((a, b) => a.inp.seq - b.inp.seq);
+        toServer = toServer.filter((s) => s.at > now);
+        for (const s of due) {
+          applyInput(server, s.inp.dx, s.inp.dy);
+          serverProcessed = s.inp.seq;
+          if (s.inp.dx !== 0 || s.inp.dy !== 0) serverDir = { x: s.inp.dx, y: s.inp.dy };
+          if (s.inp.seq % RC_SNAP_EVERY === 0) {
+            toClient.push({ at: now + R / 2, x: server.x, y: server.y, ack: s.inp.seq });
+          }
+        }
+      }
+
+      // ---- client: authoritative snapshots arrive (a full RTT after the inputs they acknowledge)
+      if (toClient.some((s) => s.at <= now)) {
+        const due = toClient.filter((s) => s.at <= now).sort((a, b) => a.ack - b.ack);
+        toClient = toClient.filter((s) => s.at > now);
+        for (const snap of due) {
+          if (snap.ack < lastAckSeen) continue;
+          lastAckSeen = snap.ack;
+          ghost.x = snap.x;
+          ghost.y = snap.y;
+          ghostAck = snap.ack;
+          const before = { x: client.x, y: client.y };
+          while (unacked.length && unacked[0].seq <= snap.ack) unacked.shift();
+          if (on) {
+            // rewind to the authoritative state, then replay every unacknowledged input at once
+            const p: P = { x: snap.x, y: snap.y };
+            const pts: P[] = [{ x: p.x, y: p.y }];
+            for (const inp of unacked) {
+              applyInput(p, inp.dx, inp.dy);
+              pts.push({ x: p.x, y: p.y });
+            }
+            client.x = p.x;
+            client.y = p.y;
+            replayPath = { pts, t: now };
+            replayStamps.push(now);
+          } else {
+            // naive: trust the (old) server position, forget what we pressed since
+            client.x = snap.x;
+            client.y = snap.y;
+          }
+          const moved = Math.hypot(client.x - before.x, client.y - before.y);
+          deltaHold = Math.max(deltaHold, moved);
+          if (!on && moved > 0.5) {
+            totalLostPx += moved;
+            scar = { from: before, to: { x: client.x, y: client.y }, t: now, lost: unacked.length };
+          }
+        }
+      }
+      deltaHold *= 0.94;
+      replayStamps = replayStamps.filter((t) => t > now - 1000);
+      trail.push({ x: client.x, y: client.y });
+      if (trail.length > 50) trail.shift();
+
+      // ---------------------------------------------------------------- render
+      netBackdrop(ctx, w, h, 'SCENE · SERVER RECONCILIATION', 'ARENA PATROL', 'WASD / Arrows to steer — idle for 0.5s and the auto-patrol takes over.');
+      btns = [
+        { id: 'push', x: w - 18 - 190 - 8 - 130, y: 14, w: 190, h: 26 },
+        { id: 'patrol', x: w - 18 - 130, y: 14, w: 130, h: 26 },
+      ];
+      netDrawBtn(ctx, btns[0], 'INJECT SERVER PUSHBACK', now - pushFlash < 300, '#f5b82e');
+      netDrawBtn(ctx, btns[1], patrol ? 'AUTO-PATROL: ON' : 'AUTO-PATROL: OFF', patrol, NET_CYAN);
+
+      const accent = on ? NET_CYAN : '#f45b7a';
+      ctx.fillStyle = accent;
+      ctx.font = '700 11px "Silkscreen", monospace';
+      ctx.fillText(
+        on ? 'RECONCILIATION ON · REWIND + REPLAY' : 'RECONCILIATION OFF · NAIVE SNAP TO OLD SERVER STATE',
+        18,
+        92
+      );
+
+      ctx.fillStyle = 'rgba(19,19,24,0.9)';
+      ctx.fillRect(arena.x0, arena.y0, arena.x1 - arena.x0, arena.y1 - arena.y0);
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(arena.x0 + 0.5, arena.y0 + 0.5, arena.x1 - arena.x0 - 1, arena.y1 - arena.y0 - 1);
+
+      // trail
+      for (let i = 1; i < trail.length; i++) {
+        const a = trail[i - 1];
+        const b = trail[i];
+        const al = i / trail.length;
+        ctx.strokeStyle = on ? `rgba(6,182,212,${al * 0.4})` : `rgba(244,91,122,${al * 0.4})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+
+      // naive-snap scar: the position jump that just erased your inputs
+      if (scar && now - scar.t < 450) {
+        const al = 1 - (now - scar.t) / 450;
+        ctx.strokeStyle = `rgba(244,91,122,${al})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(scar.from.x, scar.from.y);
+        ctx.lineTo(scar.to.x, scar.to.y);
+        ctx.stroke();
+        ctx.fillStyle = `rgba(244,91,122,${al})`;
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText(`-${scar.lost} INPUTS ERASED`, scar.to.x + 16, scar.to.y - 14);
+      }
+
+      // green replay arc: authoritative state → reconciled client state
+      if (xOn && replayPath && now - replayPath.t < 700) {
+        const al = 1 - (now - replayPath.t) / 700;
+        ctx.strokeStyle = `rgba(52,211,153,${0.25 + al * 0.75})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        replayPath.pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+        ctx.stroke();
+        const a = replayPath.pts[0];
+        ctx.fillStyle = `rgba(52,211,153,${al})`;
+        ctx.beginPath();
+        ctx.arc(a.x, a.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // X-ray: authoritative ghost (RTT ago) + true server position
+      if (xOn) {
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(ghost.x - RC_HALF, ghost.y - RC_HALF, RC_HALF * 2, RC_HALF * 2);
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(255,255,255,0.8)';
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.fillText(`SERVER GHOST · ack #${ghostAck}`, ghost.x + 16, ghost.y + 4);
+        ctx.strokeStyle = 'rgba(245,184,46,0.8)';
+        ctx.strokeRect(server.x - 5, server.y - 5, 10, 10);
+        ctx.fillStyle = 'rgba(245,184,46,0.9)';
+        ctx.fillText('SERVER NOW', server.x + 10, server.y - 8);
+      }
+      if (now - pushFlash < 600) {
+        const al = 1 - (now - pushFlash) / 600;
+        ctx.strokeStyle = `rgba(245,184,46,${al})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(pushAt.x, pushAt.y, 10 + (1 - al) * 40, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // client avatar
+      ctx.fillStyle = on ? NET_CYAN : '#f45b7a';
+      ctx.strokeStyle = '#050507';
+      ctx.lineWidth = 2.5;
+      ctx.fillRect(client.x - RC_HALF, client.y - RC_HALF, RC_HALF * 2, RC_HALF * 2);
+      ctx.strokeRect(client.x - RC_HALF, client.y - RC_HALF, RC_HALF * 2, RC_HALF * 2);
+      ctx.fillStyle = '#050507';
+      ctx.font = '700 9px "Silkscreen", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('YOU', client.x, client.y + 3);
+      ctx.textAlign = 'left';
+
+      // X-ray: unacknowledged input ring buffer
+      const stripY = h - 100;
+      if (xOn) {
+        ctx.fillStyle = 'rgba(19,19,24,0.92)';
+        ctx.fillRect(18, stripY, w - 36, 54);
+        ctx.strokeStyle = NET_LINE;
+        ctx.strokeRect(18.5, stripY + 0.5, w - 37, 53);
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillStyle = on ? NET_CYAN : '#f45b7a';
+        ctx.fillText(
+          on ? 'UNACKED INPUT BUFFER · REPLAYED ON EVERY SNAPSHOT' : 'UNACKED INPUT BUFFER · DISCARDED BY THE NAIVE SNAP',
+          28,
+          stripY + 14
+        );
+        const cellW = 12;
+        const cap = Math.max(4, Math.floor((w - 70) / cellW));
+        const shown = unacked.slice(-cap);
+        shown.forEach((inp, i) => {
+          const cx = 28 + i * cellW;
+          const moving = inp.dx !== 0 || inp.dy !== 0;
+          ctx.fillStyle = on ? (moving ? NET_CYAN : 'rgba(6,182,212,0.4)') : moving ? '#f45b7a' : 'rgba(244,91,122,0.4)';
+          ctx.fillRect(cx, stripY + 22, cellW - 2, 20);
+        });
+        ctx.fillStyle = 'rgba(220,218,226,0.75)';
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        if (shown.length) {
+          ctx.fillText(`#${shown[0].seq}`, 28, stripY + 51);
+          ctx.textAlign = 'right';
+          ctx.fillText(`#${shown[shown.length - 1].seq}${unacked.length > cap ? `  (+${unacked.length - cap} older)` : ''}`, 28 + shown.length * cellW - 2, stripY + 51);
+          ctx.textAlign = 'left';
+        }
+      }
+
+      const unackedN = unacked.length;
+      const rps = replayStamps.length;
+      ctx.font = '600 12px "JetBrains Mono", monospace';
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(
+        `UNACKED ${unackedN}   REPLAYS/s ${rps}   Δ ${deltaHold.toFixed(1)}px   RTT ${Math.round(R)}ms`,
+        18,
+        h - 16
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(`UNACKED ${unackedN} · REPLAYS/s ${rps} · Δ ${deltaHold.toFixed(1)}px · RTT ${Math.round(R)}ms${on ? '' : ` · LOST ${Math.round(totalLostPx)}px`}`);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+      keys.detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 23: SNAPSHOT COMPRESSION / DELTA ENCODING (dirty mask + quantized deltas vs acked baseline)
+   ---------------------------------------------------------------------------- */
+const SD_TICK = 1000 / 30;
+const SD_MAX = 120;
+const SD_ACK_LAG = 4; // ticks until the client's ack lets the server advance the baseline
+const SD_HIST = 8;
+const SD_FULL_BYTES = 32;
+const SD_HEADER_BITS = 64; // tick(32) + baselineTick(16) + entityCount(16)
+const SD_FIELD_BITS = 27; // x(10) + y(10) + facing(6) + hpChanged(1)
+const SD_HP_BITS = 7;
+const SD_BUDGET = 64; // KB/s
+
+const SnapshotDeltaLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const count = params.entities ?? 75;
+  const propsRef = useRef({ enabled, count, xray, onReadout });
+  propsRef.current = { enabled, count, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    interface Ent {
+      u: number;
+      v: number;
+      vx: number;
+      vy: number;
+      active: boolean;
+      until: number;
+      hp: number;
+      team: number;
+      face: number;
+    }
+    const ents: Ent[] = [];
+    // quantized state: [qx, qy, qface, hp] per entity
+    const hist: Int16Array[] = [];
+    for (let i = 0; i < SD_HIST; i++) hist.push(new Int16Array(SD_MAX * 4));
+    const dirtyFlags = new Uint8Array(SD_MAX);
+
+    let rnd = 4242;
+    const rand = () => netHash01(rnd++);
+    const quant = (e: Ent, out: Int16Array, i: number) => {
+      out[i * 4] = Math.round(e.u * 1023);
+      out[i * 4 + 1] = Math.round(e.v * 1023);
+      out[i * 4 + 2] = e.face;
+      out[i * 4 + 3] = e.hp;
+    };
+    const setActivity = (e: Ent, now: number) => {
+      e.active = rand() < 0.25;
+      e.until = now + 1500 + rand() * 2500;
+      if (e.active) {
+        const a = rand() * Math.PI * 2;
+        const sp = 0.07 + rand() * 0.07;
+        e.vx = Math.cos(a) * sp;
+        e.vy = Math.sin(a) * sp;
+        e.face = Math.round(((a / (Math.PI * 2) + 1) % 1) * 63);
+      } else {
+        e.vx = 0;
+        e.vy = 0;
+      }
+    };
+    for (let i = 0; i < SD_MAX; i++) {
+      const e: Ent = {
+        u: 0.03 + rand() * 0.94,
+        v: 0.03 + rand() * 0.94,
+        vx: 0,
+        vy: 0,
+        active: false,
+        until: 0,
+        hp: 100,
+        team: i % 2,
+        face: Math.floor(rand() * 64),
+      };
+      ents.push(e);
+    }
+    const t0 = performance.now();
+    ents.forEach((e) => setActivity(e, t0));
+    for (let k = 0; k < SD_HIST; k++) ents.forEach((e, i) => quant(e, hist[k], i));
+
+    let tick = 0;
+    let nextTick = t0;
+    let dirtyN = 0;
+    let bytesNow = 0;
+    const bwWindow: number[] = [];
+    let lastBreak = { header: 0, mask: 0, payload: 0, full: 0 };
+    let rafId = 0;
+    let frame = 0;
+    let lastFrameT = t0;
+
+    const loop = (now: number) => {
+      const { enabled: on, count: N0, xray: xOn, onReadout: report } = propsRef.current;
+      const N = Math.max(1, Math.min(SD_MAX, Math.round(N0)));
+      const { w, h } = netPrep(canvas, ctx);
+      const ar = { x0: 18, y0: 98, x1: w - 18, y1: h - 134 };
+      const aw = Math.max(40, ar.x1 - ar.x0);
+      const ah = Math.max(40, ar.y1 - ar.y0);
+      if (now - lastFrameT > 500) nextTick = now;
+      lastFrameT = now;
+
+      // ---- fixed 30 Hz server simulation + snapshot encode
+      let guard = 0;
+      while (nextTick <= now && guard++ < 6) {
+        const dt = SD_TICK / 1000;
+        for (let i = 0; i < SD_MAX; i++) {
+          const e = ents[i];
+          if (now >= e.until) setActivity(e, nextTick);
+          if (e.active) {
+            e.u += e.vx * dt;
+            e.v += e.vy * dt;
+            if (e.u < 0.02 || e.u > 0.98) {
+              e.vx = -e.vx;
+              e.u = Math.max(0.02, Math.min(0.98, e.u));
+            }
+            if (e.v < 0.02 || e.v > 0.98) {
+              e.vy = -e.vy;
+              e.v = Math.max(0.02, Math.min(0.98, e.v));
+            }
+            e.face = Math.round((((Math.atan2(e.vy, e.vx) / (Math.PI * 2)) % 1) + 1) % 1 * 63);
+            if (rand() < 0.05) {
+              e.hp -= 1 + Math.floor(rand() * 6);
+              if (e.hp <= 0) e.hp = 100;
+            }
+          }
+        }
+        tick += 1;
+        const cur = hist[tick % SD_HIST];
+        const base = hist[(tick - SD_ACK_LAG + SD_HIST * 4) % SD_HIST];
+        let d = 0;
+        let hpc = 0;
+        for (let i = 0; i < SD_MAX; i++) {
+          quant(ents[i], cur, i);
+          if (i >= N) {
+            dirtyFlags[i] = 0;
+            continue;
+          }
+          const hpDiff = cur[i * 4 + 3] !== base[i * 4 + 3];
+          const posDiff =
+            cur[i * 4] !== base[i * 4] || cur[i * 4 + 1] !== base[i * 4 + 1] || cur[i * 4 + 2] !== base[i * 4 + 2];
+          const dirty = hpDiff || posDiff;
+          dirtyFlags[i] = dirty ? 1 : 0;
+          if (dirty) d += 1;
+          if (hpDiff) hpc += 1;
+        }
+        dirtyN = d;
+        const fullBytes = SD_FULL_BYTES * N;
+        const headerBits = SD_HEADER_BITS;
+        const maskBits = N;
+        const payloadBits = d * SD_FIELD_BITS + hpc * SD_HP_BITS;
+        const deltaBytes = Math.ceil((headerBits + maskBits + payloadBits) / 8);
+        bytesNow = on ? deltaBytes : fullBytes;
+        lastBreak = {
+          header: headerBits / 8,
+          mask: maskBits / 8,
+          payload: payloadBits / 8,
+          full: fullBytes,
+        };
+        bwWindow.push(bytesNow);
+        if (bwWindow.length > 30) bwWindow.shift();
+        nextTick += SD_TICK;
+      }
+
+      const avgBytes = bwWindow.length ? bwWindow.reduce((a, b) => a + b, 0) / bwWindow.length : 0;
+      const kbps = (avgBytes * 30) / 1000;
+      const fullKbps = (SD_FULL_BYTES * N * 30) / 1000;
+      const ratio = fullKbps / Math.max(0.001, kbps);
+      const over = kbps > SD_BUDGET;
+
+      // ---------------------------------------------------------------- render
+      netBackdrop(ctx, w, h, 'SCENE · SNAPSHOT DELTA ENCODING', 'THE BATTLEGROUND', 'Roughly a quarter of the units fight; the rest stand idle.');
+      const accent = on ? NET_CYAN : '#f45b7a';
+      ctx.fillStyle = accent;
+      ctx.font = '700 11px "Silkscreen", monospace';
+      ctx.fillText(
+        on ? 'DELTA ENCODING ON · DIRTY MASK + 10-BIT DELTAS' : 'FULL SNAPSHOTS · 32 B × EVERY ENTITY × 30 Hz',
+        18,
+        92
+      );
+
+      ctx.fillStyle = 'rgba(19,19,24,0.9)';
+      ctx.fillRect(ar.x0, ar.y0, aw, ah);
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ar.x0 + 0.5, ar.y0 + 0.5, aw - 1, ah - 1);
+
+      for (let i = 0; i < N; i++) {
+        const e = ents[i];
+        const x = ar.x0 + e.u * aw;
+        const y = ar.y0 + e.v * ah;
+        const dirty = dirtyFlags[i] === 1;
+        let col: string;
+        if (xOn) {
+          col = on ? (dirty ? NET_CYAN : 'rgba(110,110,122,0.55)') : '#f45b7a';
+        } else {
+          col = e.team === 0 ? '#e8e8ee' : '#a78bfa';
+          if (!e.active) col = e.team === 0 ? 'rgba(232,232,238,0.55)' : 'rgba(167,139,250,0.55)';
+        }
+        if (xOn && on && dirty) {
+          ctx.strokeStyle = 'rgba(6,182,212,0.45)';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x - 7.5, y - 7.5, 15, 15);
+        }
+        ctx.fillStyle = col;
+        ctx.fillRect(x - 3.5, y - 3.5, 7, 7);
+        if (e.active && !xOn) {
+          ctx.strokeStyle = 'rgba(245,184,46,0.7)';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x - 6.5, y - 6.5, 13, 13);
+        }
+      }
+
+      // bandwidth vs budget
+      const barX = 18;
+      const barW = w - 36;
+      const barY = h - 100;
+      const scaleMax = Math.max(SD_BUDGET * 1.5, kbps * 1.05);
+      ctx.fillStyle = '#e8e8ee';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText(`BANDWIDTH ${kbps.toFixed(1)} / ${SD_BUDGET} KB/s BUDGET`, barX, barY - 6);
+      ctx.fillStyle = '#050507';
+      ctx.fillRect(barX, barY, barW, 14);
+      ctx.fillStyle = over ? '#f45b7a' : kbps > SD_BUDGET * 0.7 ? '#f5b82e' : '#34d399';
+      ctx.fillRect(barX, barY, barW * Math.min(1, kbps / scaleMax), 14);
+      const capX = barX + barW * (SD_BUDGET / scaleMax);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(capX, barY - 4);
+      ctx.lineTo(capX, barY + 18);
+      ctx.stroke();
+      if (over) {
+        ctx.fillStyle = '#f45b7a';
+        ctx.textAlign = 'right';
+        ctx.fillText(`OVER CAP +${Math.round(((kbps - SD_BUDGET) / SD_BUDGET) * 100)}%`, barX + barW, barY - 6);
+        ctx.textAlign = 'left';
+      }
+
+      // packet bit breakdown
+      if (xOn) {
+        const py = h - 62;
+        const tot = Math.max(1, lastBreak.full);
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillStyle = 'rgba(220,218,226,0.8)';
+        ctx.fillText(
+          on
+            ? `PACKET ${bytesNow} B of ${lastBreak.full} B FULL`
+            : `PACKET ${lastBreak.full} B · NOTHING SAVED`,
+          barX,
+          py - 5
+        );
+        ctx.fillStyle = '#050507';
+        ctx.fillRect(barX, py, barW, 12);
+        if (on) {
+          let cx = barX;
+          const seg = (bytes: number, color: string, label: string) => {
+            const sw = (bytes / tot) * barW;
+            ctx.fillStyle = color;
+            ctx.fillRect(cx, py, Math.max(1, sw), 12);
+            if (sw > 52) {
+              ctx.fillStyle = '#050507';
+              ctx.font = '700 8px "Silkscreen", monospace';
+              ctx.fillText(label, cx + 3, py + 9);
+            }
+            cx += sw;
+          };
+          seg(lastBreak.header, '#60a5fa', 'HEADER');
+          seg(lastBreak.mask, '#f5b82e', 'DIRTY MASK');
+          seg(lastBreak.payload, NET_CYAN, 'DELTA PAYLOAD');
+          const saved = Math.max(0, lastBreak.full - bytesNow);
+          const sw = (saved / tot) * barW;
+          ctx.fillStyle = 'rgba(52,211,153,0.2)';
+          ctx.fillRect(cx, py, sw, 12);
+          ctx.fillStyle = '#34d399';
+          ctx.font = '700 8px "Silkscreen", monospace';
+          ctx.fillText(`SAVED BYTES ${saved}`, cx + 6, py + 9);
+        } else {
+          ctx.fillStyle = '#f45b7a';
+          ctx.fillRect(barX, py, barW, 12);
+          ctx.fillStyle = '#050507';
+          ctx.font = '700 8px "Silkscreen", monospace';
+          ctx.fillText(`FULL SNAPSHOT · ${N} × 32 B`, barX + 4, py + 9);
+        }
+      }
+
+      ctx.font = '600 12px "JetBrains Mono", monospace';
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(
+        `BANDWIDTH ${kbps.toFixed(1)} KB/s   RATIO ${ratio.toFixed(1)}×   DIRTY ${on ? dirtyN : N}/${N}   PACKET ${bytesNow} B`,
+        18,
+        h - 16
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(`${kbps.toFixed(1)} KB/s · ${ratio.toFixed(1)}× · DIRTY ${on ? dirtyN : N}/${N} · ${bytesNow} B`);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 24: INTEREST MANAGEMENT / RELEVANCY (spatial-hash grid + hysteresis radius)
+   ---------------------------------------------------------------------------- */
+const IM_COUNT = 80;
+const IM_CELL = 64;
+const IM_BYTES = 32; // bytes per replicated entity per tick
+const IM_HZ = 20;
+
+const InterestManagementLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const radius = params.radius ?? 125;
+  const propsRef = useRef({ enabled, radius, xray, onReadout });
+  propsRef.current = { enabled, radius, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const keys = attachNetKeys();
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = 'grab';
+
+    interface Npc {
+      x: number;
+      y: number;
+      a: number;
+      sp: number;
+      team: number;
+    }
+    let rnd = 777;
+    const rand = () => netHash01(rnd++);
+    let arena = { x0: 18, y0: 98, x1: 760, y1: 460 };
+    const npcs: Npc[] = [];
+    let inited = false;
+    const player = { x: 0, y: 0 };
+    const rel = new Uint8Array(IM_COUNT);
+    let dragging = false;
+    let target = { x: 0, y: 0 };
+
+    const onDown = (e: PointerEvent) => {
+      const p = netPointerLocal(canvas, e);
+      dragging = true;
+      target = p;
+      canvas.style.cursor = 'grabbing';
+      canvas.setPointerCapture(e.pointerId);
+    };
+    const onMove = (e: PointerEvent) => {
+      if (dragging) target = netPointerLocal(canvas, e);
+    };
+    const onUp = (e: PointerEvent) => {
+      dragging = false;
+      canvas.style.cursor = 'grab';
+      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+    };
+    canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerup', onUp);
+    canvas.addEventListener('pointercancel', onUp);
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+    let savedSmooth = 0;
+
+    const loop = (now: number) => {
+      const { enabled: on, radius: R, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+      arena = { x0: 18, y0: 98, x1: w - 18, y1: h - 46 };
+      const aw = arena.x1 - arena.x0;
+      const ah = arena.y1 - arena.y0;
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      if (!inited) {
+        inited = true;
+        player.x = arena.x0 + aw / 2;
+        player.y = arena.y0 + ah / 2;
+        target = { x: player.x, y: player.y };
+        for (let i = 0; i < IM_COUNT; i++) {
+          npcs.push({
+            x: arena.x0 + 10 + rand() * Math.max(10, aw - 20),
+            y: arena.y0 + 10 + rand() * Math.max(10, ah - 20),
+            a: rand() * Math.PI * 2,
+            sp: 22 + rand() * 38,
+            team: i % 2,
+          });
+        }
+      }
+
+      // ---- player movement (keys or click-drag)
+      const ax = keys.axis();
+      if (ax.dx !== 0 || ax.dy !== 0) {
+        const m = Math.hypot(ax.dx, ax.dy);
+        player.x += (ax.dx / m) * 230 * dt;
+        player.y += (ax.dy / m) * 230 * dt;
+        target = { x: player.x, y: player.y };
+      } else if (dragging) {
+        const dx = target.x - player.x;
+        const dy = target.y - player.y;
+        const d = Math.hypot(dx, dy);
+        if (d > 1) {
+          const s = Math.min(d, 420 * dt);
+          player.x += (dx / d) * s;
+          player.y += (dy / d) * s;
+        }
+      }
+      player.x = Math.max(arena.x0 + 8, Math.min(arena.x1 - 8, player.x));
+      player.y = Math.max(arena.y0 + 8, Math.min(arena.y1 - 8, player.y));
+
+      // ---- wander
+      for (const n of npcs) {
+        n.a += (rand() - 0.5) * 3 * dt;
+        n.x += Math.cos(n.a) * n.sp * dt;
+        n.y += Math.sin(n.a) * n.sp * dt;
+        if (n.x < arena.x0 + 4 || n.x > arena.x1 - 4) {
+          n.a = Math.PI - n.a;
+          n.x = Math.max(arena.x0 + 4, Math.min(arena.x1 - 4, n.x));
+        }
+        if (n.y < arena.y0 + 4 || n.y > arena.y1 - 4) {
+          n.a = -n.a;
+          n.y = Math.max(arena.y0 + 4, Math.min(arena.y1 - 4, n.y));
+        }
+      }
+
+      // ---- server relevancy: spatial hash grid, query only the cells under the interest circle
+      const hyst = Math.max(14, R * 0.18);
+      const outer = R + hyst;
+      const cols = Math.ceil(aw / IM_CELL);
+      const rows = Math.ceil(ah / IM_CELL);
+      const grid = new Map<number, number[]>();
+      npcs.forEach((n, i) => {
+        const cx = Math.floor((n.x - arena.x0) / IM_CELL);
+        const cy = Math.floor((n.y - arena.y0) / IM_CELL);
+        const key = cy * cols + cx;
+        const bucket = grid.get(key);
+        if (bucket) bucket.push(i);
+        else grid.set(key, [i]);
+      });
+      const activeCells: number[] = [];
+      const cMinX = Math.max(0, Math.floor((player.x - outer - arena.x0) / IM_CELL));
+      const cMaxX = Math.min(cols - 1, Math.floor((player.x + outer - arena.x0) / IM_CELL));
+      const cMinY = Math.max(0, Math.floor((player.y - outer - arena.y0) / IM_CELL));
+      const cMaxY = Math.min(rows - 1, Math.floor((player.y + outer - arena.y0) / IM_CELL));
+      const nextRel = new Uint8Array(IM_COUNT);
+      for (let cy = cMinY; cy <= cMaxY; cy++) {
+        for (let cx = cMinX; cx <= cMaxX; cx++) {
+          const rx = arena.x0 + cx * IM_CELL;
+          const ry = arena.y0 + cy * IM_CELL;
+          const nx = Math.max(rx, Math.min(player.x, rx + IM_CELL));
+          const ny = Math.max(ry, Math.min(player.y, ry + IM_CELL));
+          if (Math.hypot(nx - player.x, ny - player.y) > outer) continue;
+          activeCells.push(cy * cols + cx);
+          const bucket = grid.get(cy * cols + cx);
+          if (!bucket) continue;
+          for (const i of bucket) {
+            const d = Math.hypot(npcs[i].x - player.x, npcs[i].y - player.y);
+            if (rel[i] ? d <= outer : d <= R) nextRel[i] = 1;
+          }
+        }
+      }
+      let replicated = 0;
+      for (let i = 0; i < IM_COUNT; i++) {
+        rel[i] = on ? nextRel[i] : 1;
+        replicated += rel[i];
+      }
+      const savedPct = (1 - replicated / IM_COUNT) * 100;
+      savedSmooth += (savedPct - savedSmooth) * 0.2;
+      const kbps = (replicated * IM_BYTES * IM_HZ) / 1000;
+
+      // ---------------------------------------------------------------- render
+      netBackdrop(ctx, w, h, 'SCENE · INTEREST MANAGEMENT', 'OPEN WORLD', 'WASD / Arrows or click-drag to move your avatar.');
+      ctx.fillStyle = 'rgba(19,19,24,0.9)';
+      ctx.fillRect(arena.x0, arena.y0, aw, ah);
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(arena.x0 + 0.5, arena.y0 + 0.5, aw - 1, ah - 1);
+
+      if (xOn) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(arena.x0, arena.y0, aw, ah);
+        ctx.clip();
+        ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+        ctx.lineWidth = 1;
+        for (let c = 0; c <= cols; c++) {
+          ctx.beginPath();
+          ctx.moveTo(arena.x0 + c * IM_CELL, arena.y0);
+          ctx.lineTo(arena.x0 + c * IM_CELL, arena.y1);
+          ctx.stroke();
+        }
+        for (let r = 0; r <= rows; r++) {
+          ctx.beginPath();
+          ctx.moveTo(arena.x0, arena.y0 + r * IM_CELL);
+          ctx.lineTo(arena.x1, arena.y0 + r * IM_CELL);
+          ctx.stroke();
+        }
+        if (on) {
+          for (const key of activeCells) {
+            const cx = key % cols;
+            const cy = Math.floor(key / cols);
+            ctx.fillStyle = 'rgba(6,182,212,0.1)';
+            ctx.fillRect(arena.x0 + cx * IM_CELL, arena.y0 + cy * IM_CELL, IM_CELL, IM_CELL);
+            ctx.strokeStyle = 'rgba(6,182,212,0.45)';
+            ctx.strokeRect(arena.x0 + cx * IM_CELL + 0.5, arena.y0 + cy * IM_CELL + 0.5, IM_CELL - 1, IM_CELL - 1);
+          }
+        }
+        ctx.restore();
+      }
+
+      // relevancy rings
+      if (on) {
+        ctx.strokeStyle = NET_CYAN;
+        ctx.lineWidth = xOn ? 2 : 1.5;
+        ctx.beginPath();
+        ctx.arc(player.x, player.y, R, 0, Math.PI * 2);
+        ctx.stroke();
+        if (xOn) {
+          ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = 'rgba(6,182,212,0.6)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(player.x, player.y, outer, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = 'rgba(6,182,212,0.9)';
+          ctx.font = '600 9.5px "JetBrains Mono", monospace';
+          ctx.fillText(`ENTER ${Math.round(R)}px`, player.x + R * 0.72 + 4, player.y - R * 0.72 - 4);
+          ctx.fillText(`LEAVE ${Math.round(outer)}px`, player.x + outer * 0.72 + 4, player.y + outer * 0.72 + 12);
+        }
+      }
+
+      npcs.forEach((n, i) => {
+        const live = rel[i] === 1;
+        const base = n.team === 0 ? '232,232,238' : '167,139,250';
+        let alpha = 1;
+        if (on && !live) alpha = xOn ? 0.22 : 0.14;
+        ctx.fillStyle = `rgba(${on && !live ? '130,130,140' : base},${alpha})`;
+        ctx.fillRect(n.x - 3.5, n.y - 3.5, 7, 7);
+        if (live && on) {
+          ctx.strokeStyle = 'rgba(6,182,212,0.8)';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(n.x - 6.5, n.y - 6.5, 13, 13);
+        }
+        if (xOn && !on) {
+          ctx.strokeStyle = 'rgba(244,91,122,0.35)';
+          ctx.strokeRect(n.x - 6.5, n.y - 6.5, 13, 13);
+        }
+      });
+
+      // player avatar
+      ctx.fillStyle = NET_CYAN;
+      ctx.strokeStyle = '#050507';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(player.x, player.y, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // HUD
+      const hot = !on;
+      ctx.textAlign = 'right';
+      ctx.fillStyle = hot ? '#f45b7a' : NET_CYAN;
+      ctx.font = '700 26px "Chakra Petch", sans-serif';
+      ctx.fillText(`${replicated}/${IM_COUNT}`, w - 18, 40);
+      ctx.fillStyle = 'rgba(220,218,226,0.75)';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText(hot ? 'REPLICATED · ENTIRE MAP' : 'REPLICATED · INTEREST ONLY', w - 18, 58);
+      ctx.fillText(`${kbps.toFixed(1)} KB/s`, w - 18, 74);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = on ? NET_CYAN : '#f45b7a';
+      ctx.font = '700 11px "Silkscreen", monospace';
+      ctx.fillText(on ? 'RELEVANCY FILTER ON · SPATIAL GRID + HYSTERESIS' : 'RELEVANCY OFF · EVERY ACTOR REPLICATED EVERY TICK', 18, 92);
+
+      ctx.font = '600 12px "JetBrains Mono", monospace';
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(
+        `REPLICATED ${replicated}/${IM_COUNT}   SAVED ${Math.round(savedSmooth)}%   GRID CELLS ${on ? activeCells.length : cols * rows}   RADIUS ${Math.round(R)}px`,
+        18,
+        h - 16
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(`${replicated}/${IM_COUNT} · SAVED ${Math.round(savedSmooth)}% · CELLS ${on ? activeCells.length : cols * rows}`);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointercancel', onUp);
+      keys.detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 25: MINIMAP & COMPASS (bearing math, fog of war, north-up vs heading-up)
+   ---------------------------------------------------------------------------- */
+const MM_C = 13;
+const MM_R = 8;
+const MM_COLS = MM_C * 3 + 1;
+const MM_ROWS = MM_R * 3 + 1;
+const MM_TS = 40; // main-view tile size (px)
+const MM_METERS = 3; // meters per tile
+const MM_RAD = 0.3; // player radius (tiles)
+const MM_SPEED = 4.2; // tiles/s
+const MM_FOV = 90; // degrees
+
+const buildMiniMaze = (seed: number) => {
+  const grid = new Uint8Array(MM_COLS * MM_ROWS).fill(1);
+  let rnd = seed * 977 + 13;
+  const rand = () => netHash01(rnd++);
+  const set = (x: number, y: number) => {
+    grid[y * MM_COLS + x] = 0;
+  };
+  const carveCell = (i: number, j: number) => {
+    for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) set(3 * i + 1 + dx, 3 * j + 1 + dy);
+  };
+  const carveLink = (i: number, j: number, ni: number, nj: number) => {
+    if (ni !== i) {
+      const x = 3 * Math.min(i, ni) + 3;
+      set(x, 3 * j + 1);
+      set(x, 3 * j + 2);
+    } else {
+      const y = 3 * Math.min(j, nj) + 3;
+      set(3 * i + 1, y);
+      set(3 * i + 2, y);
+    }
+  };
+  const seen = new Uint8Array(MM_C * MM_R);
+  const stack: [number, number][] = [[0, 0]];
+  seen[0] = 1;
+  carveCell(0, 0);
+  while (stack.length) {
+    const [ci, cj] = stack[stack.length - 1];
+    const nb: [number, number][] = [];
+    if (ci > 0 && !seen[cj * MM_C + ci - 1]) nb.push([ci - 1, cj]);
+    if (ci < MM_C - 1 && !seen[cj * MM_C + ci + 1]) nb.push([ci + 1, cj]);
+    if (cj > 0 && !seen[(cj - 1) * MM_C + ci]) nb.push([ci, cj - 1]);
+    if (cj < MM_R - 1 && !seen[(cj + 1) * MM_C + ci]) nb.push([ci, cj + 1]);
+    if (!nb.length) {
+      stack.pop();
+      continue;
+    }
+    const [ni, nj] = nb[Math.floor(rand() * nb.length)];
+    seen[nj * MM_C + ni] = 1;
+    carveCell(ni, nj);
+    carveLink(ci, cj, ni, nj);
+    stack.push([ni, nj]);
+  }
+  for (let j = 0; j < MM_R; j++) {
+    for (let i = 0; i < MM_C; i++) {
+      if (i < MM_C - 1 && rand() < 0.14) carveLink(i, j, i + 1, j);
+      if (j < MM_R - 1 && rand() < 0.14) carveLink(i, j, i, j + 1);
+    }
+  }
+  for (let k = 0; k < 3; k++) {
+    const ri = 1 + Math.floor(rand() * (MM_C - 3));
+    const rj = Math.floor(rand() * (MM_R - 1));
+    for (let y = 3 * rj + 1; y <= 3 * rj + 5; y++) for (let x = 3 * ri + 1; x <= 3 * ri + 5; x++) set(x, y);
+  }
+  const beacons: { x: number; y: number }[] = [];
+  const cells: [number, number][] = [];
+  let tries = 0;
+  while (beacons.length < 3 && tries++ < 400) {
+    const i = Math.floor(rand() * MM_C);
+    const j = Math.floor(rand() * MM_R);
+    if (i + j < 6) continue;
+    if (cells.some(([a, b]) => Math.abs(a - i) + Math.abs(b - j) < 5)) continue;
+    cells.push([i, j]);
+    beacons.push({ x: 3 * i + 2, y: 3 * j + 2 });
+  }
+  while (beacons.length < 3) beacons.push({ x: MM_COLS - 3 - beacons.length * 4, y: MM_ROWS - 3 });
+  return { grid, beacons };
+};
+
+
+const MinimapCompassLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const zoom = params.zoom ?? 1;
+  const propsRef = useRef({ enabled, zoom, xray, onReadout });
+  propsRef.current = { enabled, zoom, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const keys = attachNetKeys();
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = 'crosshair';
+
+    let round = 0;
+    let maze = buildMiniMaze(round);
+    let beaconFound: boolean[] = [false, false, false];
+    const revealed = new Uint8Array(MM_COLS * MM_ROWS);
+    const player = { x: 2, y: 2 };
+    let heading = 0; // radians, 0 = north (up), clockwise
+    let target: { x: number; y: number } | null = null;
+    let rotateMode = false;
+    let btns: NetBtn[] = [];
+    let view = { x: 0, y: 90, w: 700, h: 380 };
+    let flash = { t: -9999, text: '' };
+    let allFoundAt = -1;
+
+    const solid = (tx: number, ty: number) =>
+      tx < 0 || ty < 0 || tx >= MM_COLS || ty >= MM_ROWS || maze.grid[ty * MM_COLS + tx] === 1;
+    const boxHits = (cx: number, cy: number) => {
+      for (let ty = Math.floor(cy - MM_RAD); ty <= Math.floor(cy + MM_RAD); ty++) {
+        for (let tx = Math.floor(cx - MM_RAD); tx <= Math.floor(cx + MM_RAD); tx++) {
+          if (solid(tx, ty)) return true;
+        }
+      }
+      return false;
+    };
+    const reveal = () => {
+      revealed[Math.floor(player.y) * MM_COLS + Math.floor(player.x)] = 1;
+      for (let r = 0; r < 72; r++) {
+        const a = (r / 72) * Math.PI * 2;
+        const dx = Math.cos(a);
+        const dy = Math.sin(a);
+        for (let s = 0; s < 7; s += 0.25) {
+          const tx = Math.floor(player.x + dx * s);
+          const ty = Math.floor(player.y + dy * s);
+          if (tx < 0 || ty < 0 || tx >= MM_COLS || ty >= MM_ROWS) break;
+          revealed[ty * MM_COLS + tx] = 1;
+          if (solid(tx, ty)) break;
+        }
+      }
+    };
+    reveal();
+
+    const onDown = (e: PointerEvent) => {
+      const pt = netPointerLocal(canvas, e);
+      const b = netBtnAt(btns, pt.x, pt.y);
+      if (b) {
+        if (b.id === 'orient') {
+          rotateMode = !rotateMode;
+          soundEngine.playKnobTick(0.6);
+        }
+        return;
+      }
+      if (pt.y < view.y || pt.y > view.y + view.h) return;
+      target = {
+        x: player.x + (pt.x - (view.x + view.w / 2)) / MM_TS,
+        y: player.y + (pt.y - (view.y + view.h / 2)) / MM_TS,
+      };
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const bearingOf = (dx: number, dy: number) => (((Math.atan2(dx, -dy) * 180) / Math.PI) + 360) % 360;
+    const angDiff = (a: number, b: number) => {
+      let d = a - b;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      return d;
+    };
+    const CARD = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    const cardinal = (deg: number) => CARD[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+
+    const loop = (now: number) => {
+      const { enabled: on, zoom: Z, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+      view = { x: 0, y: 98, w, h: Math.max(120, h - 98 - 34) };
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+
+      // ---- movement (keys cancel click-to-move)
+      const ax = keys.axis();
+      let mx = ax.dx;
+      let my = ax.dy;
+      if (mx !== 0 || my !== 0) {
+        target = null;
+      } else if (target) {
+        const dx = target.x - player.x;
+        const dy = target.y - player.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 0.12) target = null;
+        else {
+          mx = dx / d;
+          my = dy / d;
+        }
+      }
+      const mm = Math.hypot(mx, my);
+      if (mm > 0) {
+        mx /= mm;
+        my /= mm;
+        const step = MM_SPEED * dt;
+        const nx = player.x + mx * step;
+        if (!boxHits(nx, player.y)) player.x = nx;
+        const ny = player.y + my * step;
+        if (!boxHits(player.x, ny)) player.y = ny;
+        heading += angDiff(Math.atan2(mx, -my), heading) * Math.min(1, dt * 10);
+      }
+      reveal();
+
+      // ---- beacons
+      maze.beacons.forEach((b, i) => {
+        if (!beaconFound[i] && Math.hypot(b.x - player.x, b.y - player.y) < 0.7) {
+          beaconFound[i] = true;
+          flash = { t: now, text: `BEACON ${i + 1} FOUND` };
+          soundEngine.playKnobTick(1);
+        }
+      });
+      let foundN = beaconFound.filter(Boolean).length;
+      if (foundN === 3 && allFoundAt < 0) allFoundAt = now;
+      if (allFoundAt > 0 && now - allFoundAt > 3200) {
+        round += 1;
+        maze = buildMiniMaze(round);
+        beaconFound = [false, false, false];
+        revealed.fill(0);
+        player.x = 2;
+        player.y = 2;
+        target = null;
+        allFoundAt = -1;
+        foundN = 0;
+        reveal();
+      }
+      const headingDeg = (((heading * 180) / Math.PI) % 360 + 360) % 360;
+      let nearest = Infinity;
+      maze.beacons.forEach((b, i) => {
+        if (beaconFound[i]) return;
+        nearest = Math.min(nearest, Math.hypot(b.x - player.x, b.y - player.y) * MM_METERS);
+      });
+
+      // ---------------------------------------------------------------- render
+      netBackdrop(ctx, w, h, 'SCENE · MINIMAP & COMPASS', 'BEACON HUNT', 'WASD / Arrows or click-to-move — find all 3 beacons in the dark maze.');
+      const cx = view.x + view.w / 2;
+      const cy = view.y + view.h / 2;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(view.x, view.y, view.w, view.h);
+      ctx.clip();
+      ctx.fillStyle = NET_BG;
+      ctx.fillRect(view.x, view.y, view.w, view.h);
+      const t0x = Math.floor(player.x - view.w / 2 / MM_TS) - 1;
+      const t1x = Math.ceil(player.x + view.w / 2 / MM_TS) + 1;
+      const t0y = Math.floor(player.y - view.h / 2 / MM_TS) - 1;
+      const t1y = Math.ceil(player.y + view.h / 2 / MM_TS) + 1;
+      for (let ty = t0y; ty <= t1y; ty++) {
+        for (let tx = t0x; tx <= t1x; tx++) {
+          const sx = cx + (tx - player.x) * MM_TS;
+          const sy = cy + (ty - player.y) * MM_TS;
+          if (solid(tx, ty)) {
+            ctx.fillStyle = NET_PANEL_2;
+            ctx.fillRect(sx, sy, MM_TS, MM_TS);
+            ctx.strokeStyle = NET_LINE;
+          } else {
+            ctx.fillStyle = NET_PANEL;
+            ctx.fillRect(sx, sy, MM_TS, MM_TS);
+            ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+          }
+          ctx.lineWidth = 1;
+          ctx.strokeRect(sx + 0.5, sy + 0.5, MM_TS - 1, MM_TS - 1);
+        }
+      }
+      maze.beacons.forEach((b, i) => {
+        if (beaconFound[i]) return;
+        const sx = cx + (b.x - player.x) * MM_TS;
+        const sy = cy + (b.y - player.y) * MM_TS;
+        const pulse = 0.5 + 0.5 * Math.sin(now / 260 + i);
+        ctx.fillStyle = `rgba(245,184,46,${0.18 + pulse * 0.15})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 16 + pulse * 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f5b82e';
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - 10);
+        ctx.lineTo(sx + 8, sy);
+        ctx.lineTo(sx, sy + 10);
+        ctx.lineTo(sx - 8, sy);
+        ctx.closePath();
+        ctx.fill();
+      });
+      if (xOn) {
+        const half = (MM_FOV / 2) * (Math.PI / 180);
+        const len = 7 * MM_TS;
+        const a0 = heading - Math.PI / 2 - half;
+        const a1 = heading - Math.PI / 2 + half;
+        ctx.fillStyle = 'rgba(6,182,212,0.12)';
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, len, a0, a1);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(6,182,212,0.7)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(a0) * len, cy + Math.sin(a0) * len);
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(a1) * len, cy + Math.sin(a1) * len);
+        ctx.stroke();
+      }
+      // darkness: only a few tiles around you are lit
+      const grad = ctx.createRadialGradient(cx, cy, MM_TS * 1.6, cx, cy, MM_TS * 6.4);
+      grad.addColorStop(0, 'rgba(9,9,12,0)');
+      grad.addColorStop(1, 'rgba(9,9,12,0.97)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(view.x, view.y, view.w, view.h);
+
+      if (xOn) {
+        maze.beacons.forEach((b, i) => {
+          if (beaconFound[i]) return;
+          const dx = b.x - player.x;
+          const dy = b.y - player.y;
+          const dist = Math.max(0.001, Math.hypot(dx, dy));
+          const reach = Math.min(dist * MM_TS, 170);
+          const ex = cx + (dx / dist) * reach;
+          const ey = cy + (dy / dist) * reach;
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = 'rgba(245,184,46,0.75)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = '#f5b82e';
+          ctx.font = '700 10px "JetBrains Mono", monospace';
+          ctx.fillText(`B${i + 1} ${Math.round(bearingOf(dx, dy))}°`, ex + 6, ey - 4);
+        });
+        ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx, cy - 46);
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 10px "Silkscreen", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('N', cx, cy - 52);
+        ctx.textAlign = 'left';
+        ctx.strokeStyle = NET_CYAN;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.sin(heading) * 34, cy - Math.cos(heading) * 34);
+        ctx.stroke();
+      }
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(heading);
+      ctx.fillStyle = NET_CYAN;
+      ctx.strokeStyle = '#050507';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -11);
+      ctx.lineTo(8, 8);
+      ctx.lineTo(0, 4);
+      ctx.lineTo(-8, 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      if (target) {
+        ctx.strokeStyle = 'rgba(6,182,212,0.7)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(cx + (target.x - player.x) * MM_TS, cy + (target.y - player.y) * MM_TS, 7, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // ---- compass bar + minimap (feature ON)
+      btns = [];
+      if (on) {
+        const ms = Math.min(150, Math.max(90, view.h * 0.5));
+        const mmx = w - 14 - ms;
+        const mmy = view.y + 8;
+        const leftW = Math.max(120, mmx - 12);
+        const cw = Math.min(480, leftW - 24);
+        const bx = 12 + (leftW - cw) / 2;
+        const by = view.y + 8;
+        const bh = 32;
+        const win = 140; // degrees visible on the bar
+        const ppd = cw / win;
+        ctx.fillStyle = 'rgba(19,19,24,0.94)';
+        ctx.fillRect(bx, by, cw, bh);
+        ctx.strokeStyle = NET_LINE;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx + 0.5, by + 0.5, cw - 1, bh - 1);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(bx, by, cw, bh);
+        ctx.clip();
+        const startDeg = Math.floor((headingDeg - win / 2) / 5) * 5;
+        for (let d = startDeg; d <= headingDeg + win / 2 + 5; d += 5) {
+          const sx = bx + cw / 2 + (d - headingDeg) * ppd;
+          const deg = ((d % 360) + 360) % 360;
+          const major = deg % 45 === 0;
+          const mid = deg % 15 === 0;
+          ctx.strokeStyle = major ? '#ffffff' : 'rgba(255,255,255,0.35)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(sx, by + bh);
+          ctx.lineTo(sx, by + bh - (major ? 12 : mid ? 8 : 4));
+          ctx.stroke();
+          if (major) {
+            ctx.fillStyle = deg === 0 ? '#f45b7a' : deg % 90 === 0 ? '#ffffff' : 'rgba(220,218,226,0.7)';
+            ctx.font = deg % 90 === 0 ? '700 13px "Chakra Petch", sans-serif' : '600 10px "Chakra Petch", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(cardinal(deg), sx, by + 15);
+          }
+        }
+        ctx.textAlign = 'left';
+        maze.beacons.forEach((b, i) => {
+          if (beaconFound[i]) return;
+          const dx = b.x - player.x;
+          const dy = b.y - player.y;
+          const relDeg = ((bearingOf(dx, dy) - headingDeg + 540) % 360) - 180;
+          const clamped = Math.max(-win / 2 + 8, Math.min(win / 2 - 8, relDeg));
+          const sx = bx + cw / 2 + clamped * ppd;
+          ctx.fillStyle = '#f5b82e';
+          ctx.beginPath();
+          ctx.moveTo(sx, by + 19);
+          ctx.lineTo(sx + 5, by + 25);
+          ctx.lineTo(sx, by + 31);
+          ctx.lineTo(sx - 5, by + 25);
+          ctx.closePath();
+          ctx.fill();
+          ctx.font = '700 9px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(`${Math.round(Math.hypot(dx, dy) * MM_METERS)}m`, sx, by + 14);
+          ctx.textAlign = 'left';
+        });
+        ctx.restore();
+        ctx.fillStyle = NET_CYAN;
+        ctx.beginPath();
+        ctx.moveTo(bx + cw / 2 - 5, by - 1);
+        ctx.lineTo(bx + cw / 2 + 5, by - 1);
+        ctx.lineTo(bx + cw / 2, by + 7);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${Math.round(headingDeg)}° ${cardinal(headingDeg)}`, bx + cw / 2, by + bh + 14);
+        ctx.textAlign = 'left';
+
+        // minimap
+        const s = 6 * Z; // px per tile
+        ctx.fillStyle = '#050507';
+        ctx.fillRect(mmx, mmy, ms, ms);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(mmx, mmy, ms, ms);
+        ctx.clip();
+        ctx.save();
+        ctx.translate(mmx + ms / 2, mmy + ms / 2);
+        if (rotateMode) ctx.rotate(-heading);
+        const rngT = Math.ceil((ms * 0.75) / s) + 1;
+        const px0 = Math.floor(player.x);
+        const py0 = Math.floor(player.y);
+        for (let ty = py0 - rngT; ty <= py0 + rngT; ty++) {
+          for (let tx = px0 - rngT; tx <= px0 + rngT; tx++) {
+            if (tx < 0 || ty < 0 || tx >= MM_COLS || ty >= MM_ROWS) continue;
+            if (!revealed[ty * MM_COLS + tx]) continue;
+            ctx.fillStyle = maze.grid[ty * MM_COLS + tx] === 1 ? '#4a4a5c' : '#22222c';
+            ctx.fillRect((tx - player.x) * s, (ty - player.y) * s, s + 0.6, s + 0.6);
+          }
+        }
+        ctx.restore();
+        // screen-aligned overlays
+        ctx.translate(mmx + ms / 2, mmy + ms / 2);
+        const lim = ms / 2 - 8;
+        const sh = Math.sin(heading);
+        const ch = Math.cos(heading);
+        const toFrame = (dx: number, dy: number) =>
+          rotateMode ? { x: dx * ch + dy * sh, y: -dx * sh + dy * ch } : { x: dx, y: dy };
+        maze.beacons.forEach((b, i) => {
+          const p = toFrame((b.x - player.x) * s, (b.y - player.y) * s);
+          const k = Math.max(Math.abs(p.x), Math.abs(p.y)) / lim;
+          const inside = k <= 1;
+          const px = inside ? p.x : p.x / k;
+          const py = inside ? p.y : p.y / k;
+          const col = beaconFound[i] ? '#34d399' : '#f5b82e';
+          if (!beaconFound[i]) {
+            const ph = (now / 900 + i * 0.33) % 1;
+            ctx.strokeStyle = `rgba(245,184,46,${1 - ph})`;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(px, py, 3 + ph * 11, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          if (inside) {
+            ctx.arc(px, py, 3.5, 0, Math.PI * 2);
+          } else {
+            const ang = Math.atan2(py, px);
+            ctx.moveTo(px + Math.cos(ang) * 5, py + Math.sin(ang) * 5);
+            ctx.lineTo(px + Math.cos(ang + 2.5) * 5, py + Math.sin(ang + 2.5) * 5);
+            ctx.lineTo(px + Math.cos(ang - 2.5) * 5, py + Math.sin(ang - 2.5) * 5);
+            ctx.closePath();
+          }
+          ctx.fill();
+        });
+        // facing cone + player arrow
+        const face = rotateMode ? 0 : heading;
+        const half = (MM_FOV / 2) * (Math.PI / 180);
+        ctx.fillStyle = 'rgba(6,182,212,0.22)';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, 40, face - Math.PI / 2 - half, face - Math.PI / 2 + half);
+        ctx.closePath();
+        ctx.fill();
+        ctx.save();
+        ctx.rotate(face);
+        ctx.fillStyle = NET_CYAN;
+        ctx.beginPath();
+        ctx.moveTo(0, -6);
+        ctx.lineTo(4.5, 5);
+        ctx.lineTo(0, 2.5);
+        ctx.lineTo(-4.5, 5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+        // north marker on the rim
+        const nx = rotateMode ? -sh : 0;
+        const ny = rotateMode ? -ch : -1;
+        ctx.fillStyle = '#f45b7a';
+        ctx.font = '700 11px "Chakra Petch", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('N', nx * (ms / 2 - 9), ny * (ms / 2 - 9));
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        if (xOn) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(nx * 30, ny * 30);
+          ctx.stroke();
+        }
+        ctx.restore();
+        ctx.strokeStyle = NET_LINE;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(mmx + 0.5, mmy + 0.5, ms - 1, ms - 1);
+
+        const bw = Math.max(ms, 150);
+        btns = [{ id: 'orient', x: w - 14 - bw, y: mmy + ms + 6, w: bw, h: 22 }];
+        netDrawBtn(ctx, btns[0], rotateMode ? 'ROTATE-WITH-PLAYER' : 'NORTH-UP', true, NET_CYAN);
+      } else {
+        ctx.fillStyle = '#f45b7a';
+        ctx.font = '700 11px "Silkscreen", monospace';
+        ctx.fillText('NO MINIMAP · NO COMPASS · LOCAL VIEW ONLY', 18, 92);
+      }
+
+      if (now - flash.t < 1200) {
+        ctx.textAlign = 'center';
+        ctx.fillStyle = `rgba(52,211,153,${1 - (now - flash.t) / 1200})`;
+        ctx.font = '700 22px "Chakra Petch", sans-serif';
+        ctx.fillText(flash.text, cx, view.y + view.h - 24);
+        ctx.textAlign = 'left';
+      }
+      if (allFoundAt > 0) {
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#34d399';
+        ctx.font = '700 12px "Silkscreen", monospace';
+        ctx.fillText('ALL 3 BEACONS FOUND — NEW MAZE INCOMING', cx, view.y + view.h - 52);
+        ctx.textAlign = 'left';
+      }
+
+      const nearestTxt = Number.isFinite(nearest) ? `${Math.round(nearest)}m` : '—';
+      ctx.font = '600 12px "JetBrains Mono", monospace';
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(
+        `BEACONS ${foundN}/3   HEADING ${Math.round(headingDeg)}° ${cardinal(headingDeg)}   NEAREST ${nearestTxt}   ZOOM ${Z.toFixed(1)}×`,
+        18,
+        h - 16
+      );
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(`BEACONS ${foundN}/3 · HEADING ${Math.round(headingDeg)}° · NEAREST ${nearestTxt}`);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+      keys.detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
    STAGE ROUTER
    ============================================================================ */
 export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
@@ -7772,6 +9414,14 @@ export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
       return <GestaltLab {...props} />;
     case 'jitter-buffer':
       return <JitterBufferLab {...props} />;
+    case 'server-reconciliation':
+      return <ServerReconciliationLab {...props} />;
+    case 'snapshot-compression-delta-encoding':
+      return <SnapshotDeltaLab {...props} />;
+    case 'interest-management-relevancy':
+      return <InterestManagementLab {...props} />;
+    case 'minimap-compass':
+      return <MinimapCompassLab {...props} />;
     default:
       return <ClientPredictionLab {...props} />;
   }

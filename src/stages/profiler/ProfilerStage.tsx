@@ -6621,6 +6621,1794 @@ const ABCapturesLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
   return <canvas ref={canvasRef} className="stage-canvas" />;
 };
 
+/* ============================================================================
+   SHARED HELPERS (labs 22-25)
+   ============================================================================ */
+const clampN = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
+
+const statRow = (
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  wid: number,
+  label: string,
+  value: string,
+  color: string,
+  frac?: number
+) => {
+  ctx.fillStyle = '#9896a0';
+  ctx.font = '700 9px "Silkscreen", monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(label, x, y + 10);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = color;
+  ctx.font = '700 14px "JetBrains Mono", monospace';
+  ctx.fillText(value, x + wid, y + 12);
+  ctx.textAlign = 'left';
+  if (frac !== undefined) {
+    ctx.fillStyle = '#14141b';
+    ctx.fillRect(x, y + 20, wid, 6);
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y + 20, wid * clampN(frac, 0, 1), 6);
+  }
+};
+
+/* ============================================================================
+   LAB 22: HIERARCHICAL Z-BUFFER (Hi-Z / HZB occlusion culling)
+   ============================================================================ */
+// Foreground walls are rasterized into a 64x36 depth buffer (mip 0). A real
+// max-depth pyramid (each texel = MAX of its 2x2 children) is built every frame
+// and every background prop's projected bounding box is tested against the one
+// mip level where it spans <= 2x2 texels — at most 4 fetches per prop.
+const HZ_DIMS: Array<[number, number]> = [
+  [64, 36],
+  [32, 18],
+  [16, 9],
+  [8, 5],
+  [4, 3],
+];
+const HZ_COUNT = 120;
+const HZ_BASE_MS = 2.5;
+const HZ_BUILD_MS = 0.18;
+const HZ_TEST_MS = 0.0009;
+const HZ_WALLS = 6;
+const HZ_WALL_H = [0.95, 0.85, 1.0, 0.9, 0.8, 0.95];
+const HZ_WALL_Z = [0.18, 0.22, 0.2, 0.25, 0.19, 0.23];
+const HZ_WALL_JIT = [0.96, 0.9, 1.0, 0.92, 0.98, 0.94];
+
+interface HzProp {
+  bx: number;
+  by: number;
+  hw: number;
+  hh: number;
+  z: number;
+  cost: number;
+}
+
+const HZ_PROPS: HzProp[] = Array.from({ length: HZ_COUNT }, (_, i) => {
+  const z = 0.42 + 0.53 * hash01(i * 3.7 + 1);
+  const hw = 0.012 + 0.03 * (1 - z) * (0.6 + 0.8 * hash01(i * 5.1 + 3));
+  return {
+    bx: 0.04 + 0.92 * hash01(i * 7.3 + 5),
+    by: 0.3 + 0.6 * hash01(i * 11.1 + 9),
+    hw,
+    hh: hw * 1.78 * (0.8 + 0.6 * hash01(i * 2.9 + 8)),
+    z,
+    cost: 0.09 + 3.0 * hw,
+  };
+});
+const HZ_DRAW_ORDER = HZ_PROPS.map((_, i) => i).sort((a, b) => HZ_PROPS[b].z - HZ_PROPS[a].z);
+
+const HierarchicalZLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, coverage: params.coverage ?? 60, mip: params.mip ?? 2, xray, onReadout });
+  propsRef.current = { enabled, coverage: params.coverage ?? 60, mip: params.mip ?? 2, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const mips = HZ_DIMS.map(([mw, mh]) => new Float32Array(mw * mh));
+    const occ = new Uint8Array(HZ_COUNT);
+    const lvl = new Uint8Array(HZ_COUNT);
+    const px = new Float32Array(HZ_COUNT);
+    const sm = { frame: 16.7 };
+    const intervals: number[] = [];
+    const work: number[] = [];
+    const HIST = 120;
+    let acc = 0;
+    let time = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      const { enabled: on, coverage, mip, xray: xOn, onReadout: report } = propsRef.current;
+      const mipSel = clampN(Math.round(mip), 0, 4);
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- walls sized so their union covers `coverage`% of the screen ---
+      const slot = 1 / HZ_WALLS;
+      const target = clampN(coverage, 5, 90) / 100;
+      let sLo = 0;
+      let sHi = 1.3;
+      for (let it = 0; it < 18; it++) {
+        const s = (sLo + sHi) / 2;
+        let area = 0;
+        for (let k = 0; k < HZ_WALLS; k++) area += Math.min(0.985 * slot, s * slot * HZ_WALL_JIT[k]) * HZ_WALL_H[k];
+        if (area < target) sLo = s;
+        else sHi = s;
+      }
+      const walls: Array<{ x0: number; x1: number; y0: number; z: number }> = [];
+      for (let k = 0; k < HZ_WALLS; k++) {
+        const ww = Math.min(0.985 * slot, sHi * slot * HZ_WALL_JIT[k]);
+        const cx = (k + 0.5) * slot + 0.006 * Math.sin(time * 0.4 + k * 1.7);
+        walls.push({ x0: cx - ww / 2, x1: cx + ww / 2, y0: 1 - HZ_WALL_H[k], z: HZ_WALL_Z[k] });
+      }
+
+      // --- mip 0: rasterize occluder depth ---
+      const m0 = mips[0];
+      let covered = 0;
+      for (let ty = 0; ty < HZ_DIMS[0][1]; ty++) {
+        const cy = (ty + 0.5) / HZ_DIMS[0][1];
+        for (let tx = 0; tx < HZ_DIMS[0][0]; tx++) {
+          const cx = (tx + 0.5) / HZ_DIMS[0][0];
+          let d = 1;
+          for (let k = 0; k < HZ_WALLS; k++) {
+            const wl = walls[k];
+            if (cx >= wl.x0 && cx <= wl.x1 && cy >= wl.y0 && wl.z < d) d = wl.z;
+          }
+          if (d < 1) covered += 1;
+          m0[ty * HZ_DIMS[0][0] + tx] = d;
+        }
+      }
+      // --- mips 1..4: texel = MAX depth of its 2x2 children (conservative) ---
+      for (let L = 1; L < HZ_DIMS.length; L++) {
+        const [pw, ph] = HZ_DIMS[L - 1];
+        const [cw, ch] = HZ_DIMS[L];
+        const src = mips[L - 1];
+        const dst = mips[L];
+        for (let y = 0; y < ch; y++) {
+          const y0 = y * 2;
+          const y1 = Math.min(ph - 1, y0 + 1);
+          for (let x = 0; x < cw; x++) {
+            const x0 = x * 2;
+            const x1 = Math.min(pw - 1, x0 + 1);
+            dst[y * cw + x] = Math.max(
+              src[y0 * pw + x0],
+              src[y0 * pw + x1],
+              src[y1 * pw + x0],
+              src[y1 * pw + x1]
+            );
+          }
+        }
+      }
+      const realCoverage = covered / (HZ_DIMS[0][0] * HZ_DIMS[0][1]);
+
+      // --- Hi-Z test per prop (O(1): pick mip so the box spans <= 2x2 texels) ---
+      let occCount = 0;
+      let shadeMs = 0;
+      for (let i = 0; i < HZ_COUNT; i++) {
+        const p = HZ_PROPS[i];
+        const bx = p.bx + 0.012 * Math.sin(time * 0.6 + i * 0.37);
+        px[i] = bx;
+        const t0x = clampN(Math.floor((bx - p.hw) * HZ_DIMS[0][0]), 0, HZ_DIMS[0][0] - 1);
+        const t1x = clampN(Math.floor((bx + p.hw) * HZ_DIMS[0][0]), 0, HZ_DIMS[0][0] - 1);
+        const t0y = clampN(Math.floor((p.by - p.hh) * HZ_DIMS[0][1]), 0, HZ_DIMS[0][1] - 1);
+        const t1y = clampN(Math.floor((p.by + p.hh) * HZ_DIMS[0][1]), 0, HZ_DIMS[0][1] - 1);
+        const extent = Math.max(t1x - t0x + 1, t1y - t0y + 1);
+        const L = clampN(Math.ceil(Math.log2(extent)), 0, 4);
+        const [mw, mh] = HZ_DIMS[L];
+        const ax = Math.min(mw - 1, t0x >> L);
+        const bxm = Math.min(mw - 1, t1x >> L);
+        const ay = Math.min(mh - 1, t0y >> L);
+        const by = Math.min(mh - 1, t1y >> L);
+        let maxD = 0;
+        for (let yy = ay; yy <= by; yy++) for (let xx = ax; xx <= bxm; xx++) maxD = Math.max(maxD, mips[L][yy * mw + xx]);
+        const hidden = p.z - 0.02 > maxD;
+        occ[i] = hidden ? 1 : 0;
+        lvl[i] = L;
+        if (hidden) occCount += 1;
+        if (!(on && hidden)) shadeMs += p.cost;
+      }
+      const shaded = on ? HZ_COUNT - occCount : HZ_COUNT;
+      const wastedMs = on ? 0 : HZ_PROPS.reduce((a, p, i) => a + (occ[i] ? p.cost : 0), 0);
+      const frameMs = HZ_BASE_MS + shadeMs + (on ? HZ_BUILD_MS + HZ_TEST_MS * HZ_COUNT : 0);
+      const k = 1 - Math.exp(-8 * dt);
+      sm.frame += (frameMs - sm.frame) * k;
+      const culledPct = on ? (occCount / HZ_COUNT) * 100 : 0;
+
+      acc += dt;
+      let pushes = 0;
+      while (acc >= 1 / 60 && pushes < 4) {
+        acc -= 1 / 60;
+        pushes += 1;
+        const jit = (hash01(Math.floor(time * 60) + 5) - 0.5) * (frameMs > FRAME_BUDGET_MS + 0.5 ? 2.0 : 0.4);
+        intervals.push(frameMs + jit);
+        work.push(shadeMs);
+        if (intervals.length > HIST) {
+          intervals.shift();
+          work.shift();
+        }
+      }
+
+      // --- layout ---
+      const panelW = clampN(w * 0.32, 210, 320);
+      const vx = 18;
+      const vy = 96;
+      const stripH = 44;
+      const stripY = h - stripH - 24;
+      const mipH = xOn ? 74 : 0;
+      const availH = stripY - 34 - vy - (xOn ? mipH + 12 : 0);
+      let vw = Math.max(160, w - 36 - panelW - 16);
+      let vh = (vw * 9) / 16;
+      if (vh > availH) {
+        vh = Math.max(90, availH);
+        vw = (vh * 16) / 9;
+      }
+      const sx = (nx: number) => vx + nx * vw;
+      const sy = (ny: number) => vy + ny * vh;
+
+      // --- viewport: sky + ground ---
+      const sky = ctx.createLinearGradient(0, vy, 0, vy + vh);
+      sky.addColorStop(0, '#0c1220');
+      sky.addColorStop(0.55, '#161a2a');
+      sky.addColorStop(0.56, '#10131d');
+      sky.addColorStop(1, '#0b0d14');
+      ctx.fillStyle = sky;
+      ctx.fillRect(vx, vy, vw, vh);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(vx, vy, vw, vh);
+      ctx.clip();
+
+      // props (far -> near); HZB-culled props are never submitted
+      for (let n = 0; n < HZ_COUNT; n++) {
+        const i = HZ_DRAW_ORDER[n];
+        const p = HZ_PROPS[i];
+        const culled = on && occ[i] === 1;
+        if (culled) continue;
+        const x = sx(px[i] - p.hw);
+        const y = sy(p.by - p.hh);
+        const pwid = p.hw * 2 * vw;
+        const phei = p.hh * 2 * vh;
+        const fade = 0.55 + 0.45 * (1 - p.z);
+        ctx.fillStyle = `rgba(59,130,246,${fade.toFixed(2)})`;
+        ctx.fillRect(x, y, pwid, phei);
+        ctx.fillStyle = `rgba(147,197,253,${(fade * 0.8).toFixed(2)})`;
+        ctx.fillRect(x, y, pwid, Math.max(1, phei * 0.18));
+      }
+
+      // foreground occluder walls
+      for (let k = 0; k < HZ_WALLS; k++) {
+        const wl = walls[k];
+        const wx = sx(wl.x0);
+        const wy = sy(wl.y0);
+        const ww = (wl.x1 - wl.x0) * vw;
+        const wh = vy + vh - wy;
+        ctx.fillStyle = '#1b2433';
+        ctx.fillRect(wx, wy, ww, wh);
+        ctx.fillStyle = '#243049';
+        ctx.fillRect(wx, wy, ww, 3);
+        ctx.fillStyle = 'rgba(148,163,184,0.16)';
+        for (let ry = wy + 12; ry < wy + wh - 6; ry += 18) {
+          for (let rx = wx + 7; rx < wx + ww - 9; rx += 16) ctx.fillRect(rx, ry, 8, 9);
+        }
+        ctx.strokeStyle = '#33415a';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(wx + 0.5, wy + 0.5, ww - 1, wh - 1);
+      }
+
+      if (xOn) {
+        // selected Hi-Z mip overlay: tinted texels hold occluder max-depth
+        const [mw, mh] = HZ_DIMS[mipSel];
+        const md = mips[mipSel];
+        for (let y = 0; y < mh; y++) {
+          for (let x = 0; x < mw; x++) {
+            const d = md[y * mw + x];
+            if (d < 0.999) {
+              ctx.fillStyle = `rgba(34,211,238,${(0.14 + 0.2 * (1 - d)).toFixed(2)})`;
+              ctx.fillRect(sx(x / mw), sy(y / mh), vw / mw, vh / mh);
+            } else if (d >= 0.999) {
+              ctx.fillStyle = 'rgba(245,184,46,0.05)';
+              ctx.fillRect(sx(x / mw), sy(y / mh), vw / mw, vh / mh);
+            }
+          }
+        }
+        ctx.strokeStyle = 'rgba(34,211,238,0.35)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let x = 1; x < mw; x++) {
+          ctx.moveTo(sx(x / mw), vy);
+          ctx.lineTo(sx(x / mw), vy + vh);
+        }
+        for (let y = 1; y < mh; y++) {
+          ctx.moveTo(vx, sy(y / mh));
+          ctx.lineTo(vx + vw, sy(y / mh));
+        }
+        ctx.stroke();
+
+        // prop verdicts drawn on top of the walls
+        for (let i = 0; i < HZ_COUNT; i++) {
+          const p = HZ_PROPS[i];
+          const x = sx(px[i] - p.hw);
+          const y = sy(p.by - p.hh);
+          const pwid = p.hw * 2 * vw;
+          const phei = p.hh * 2 * vh;
+          if (occ[i]) {
+            ctx.strokeStyle = on ? 'rgba(244,91,122,0.7)' : 'rgba(245,184,46,0.85)';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([3, 3]);
+            ctx.strokeRect(x, y, pwid, phei);
+            ctx.setLineDash([]);
+          } else {
+            ctx.strokeStyle = '#60a5fa';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(x, y, pwid, phei);
+          }
+        }
+      }
+      ctx.restore();
+
+      ctx.strokeStyle = '#3a3a4a';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(vx, vy, vw, vh);
+      ctx.fillStyle = 'rgba(9,9,12,0.75)';
+      ctx.fillRect(vx + 8, vy + 8, 262, 20);
+      ctx.fillStyle = '#c9c7d0';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.fillText(
+        `${Math.round(realCoverage * 100)}% OCCLUDED · ${HZ_COUNT} PROPS · ${xOn ? `OVERLAY MIP ${mipSel}` : 'SCREEN VIEW'}`,
+        vx + 14,
+        vy + 22
+      );
+
+      // --- Hi-Z pyramid strip (X-Ray) ---
+      if (xOn) {
+        const my = vy + vh + 12;
+        const gap = 10;
+        const cellW = (vw - gap * 4) / 5;
+        for (let L = 0; L < 5; L++) {
+          const [mw, mh] = HZ_DIMS[L];
+          const tx = vx + L * (cellW + gap);
+          const thH = mipH - 16;
+          const tw = Math.min(cellW, (thH * mw) / mh);
+          const th = (tw * mh) / mw;
+          const ox = tx + (cellW - tw) / 2;
+          ctx.fillStyle = '#0f0f14';
+          ctx.fillRect(tx, my + 14, cellW, thH);
+          for (let y = 0; y < mh; y++) {
+            for (let x = 0; x < mw; x++) {
+              const d = mips[L][y * mw + x];
+              const v = Math.round(30 + 190 * d);
+              ctx.fillStyle = `rgb(${Math.round(v * 0.45)},${Math.round(v * 0.7)},${v})`;
+              ctx.fillRect(ox + (x * tw) / mw, my + 14 + (y * th) / mh, tw / mw + 0.6, th / mh + 0.6);
+            }
+          }
+          ctx.strokeStyle = L === mipSel ? '#22d3ee' : '#2a2a36';
+          ctx.lineWidth = L === mipSel ? 2 : 1;
+          ctx.strokeRect(tx + 0.5, my + 14.5, cellW - 1, thH - 1);
+          ctx.fillStyle = L === mipSel ? '#22d3ee' : '#9896a0';
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText(`M${L}`, tx, my + 9);
+          ctx.textAlign = 'right';
+          ctx.font = '500 9px "JetBrains Mono", monospace';
+          ctx.fillText(`${mw}×${mh} · MAX`, tx + cellW, my + 9);
+          ctx.textAlign = 'left';
+        }
+      }
+
+      // --- right panel: top-down view + telemetry ---
+      const rx = vx + vw + 16;
+      const rw = w - 18 - rx;
+      if (rw > 120) {
+        const tdH = clampN(vh * 0.5, 96, 170);
+        ctx.fillStyle = '#0f0f14';
+        ctx.fillRect(rx, vy, rw, tdH);
+        ctx.strokeStyle = '#282834';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(rx, vy, rw, tdH);
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText('TOP-DOWN · DEPTH ↑', rx + 8, vy + 14);
+        const tdx = (nx: number) => rx + 8 + nx * (rw - 16);
+        const tdy = (z: number) => vy + tdH - 12 - z * (tdH - 34);
+        // camera + frustum
+        ctx.strokeStyle = 'rgba(148,163,184,0.25)';
+        ctx.beginPath();
+        ctx.moveTo(tdx(0.5), tdy(0));
+        ctx.lineTo(tdx(0), tdy(1));
+        ctx.moveTo(tdx(0.5), tdy(0));
+        ctx.lineTo(tdx(1), tdy(1));
+        ctx.stroke();
+        ctx.fillStyle = '#e4e4ea';
+        ctx.beginPath();
+        ctx.moveTo(tdx(0.5), tdy(0) + 6);
+        ctx.lineTo(tdx(0.5) - 5, tdy(0) + 12);
+        ctx.lineTo(tdx(0.5) + 5, tdy(0) + 12);
+        ctx.closePath();
+        ctx.fill();
+        for (let i = 0; i < HZ_COUNT; i++) {
+          const p = HZ_PROPS[i];
+          const hiddenNow = occ[i] === 1;
+          ctx.fillStyle = hiddenNow ? (on ? 'rgba(244,91,122,0.55)' : 'rgba(245,184,46,0.8)') : '#60a5fa';
+          ctx.fillRect(tdx(px[i]) - 1.5, tdy(p.z) - 1.5, 3, 3);
+        }
+        for (let kx = 0; kx < HZ_WALLS; kx++) {
+          const wl = walls[kx];
+          ctx.fillStyle = '#64748b';
+          ctx.fillRect(tdx(wl.x0), tdy(wl.z) - 2, Math.max(1, (wl.x1 - wl.x0) * (rw - 16)), 4);
+        }
+
+        const sy0 = vy + tdH + 18;
+        statRow(ctx, rx, sy0, rw, 'CULLED BY HZB', `${culledPct.toFixed(0)}%`, on ? '#34d399' : '#6b6b76', culledPct / 100);
+        statRow(ctx, rx, sy0 + 38, rw, 'HI-Z MIPS', '5', '#22d3ee');
+        statRow(
+          ctx,
+          rx,
+          sy0 + 76,
+          rw,
+          on ? 'SHADED PROPS' : 'SHADED (INCL. WASTED)',
+          `${shaded} / ${HZ_COUNT}`,
+          on ? '#60a5fa' : '#f5b82e',
+          shaded / HZ_COUNT
+        );
+        const over = sm.frame > FRAME_BUDGET_MS + 0.3;
+        statRow(ctx, rx, sy0 + 114, rw, 'FRAME TIME', `${sm.frame.toFixed(1)} ms`, over ? '#f45b7a' : '#34d399', sm.frame / 33.3);
+        if (!on && xOn) {
+          ctx.fillStyle = '#f5b82e';
+          ctx.font = '700 9px "JetBrains Mono", monospace';
+          ctx.fillText(`WASTED ${wastedMs.toFixed(1)}ms ON HIDDEN PROPS`, rx, sy0 + 152);
+        }
+      }
+
+      drawLabHeader(
+        ctx,
+        'SCENE · HIERARCHICAL Z-BUFFER (HI-Z)',
+        on ? 'MAX-DEPTH PYRAMID CULLS HIDDEN PROPS' : 'ALL 120 PROPS SUBMITTED TO THE RASTERIZER',
+        on
+          ? 'Each prop tests ≤4 texels of the coarsest mip covering it — occluded draws never get shaded.'
+          : 'No Hi-Z: vertex and fragment shading is wasted on geometry hiding behind the walls.'
+      );
+
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText('FRAME TIME (ms) · DASHED = 60 FPS', 18, stripY - 8);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = on ? '#34d399' : '#f5b82e';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(
+        `${on ? `HZB CULLED ${culledPct.toFixed(0)}%` : 'HZB OFF'} · SHADED ${shaded}/${HZ_COUNT} · ${sm.frame.toFixed(1)}ms`,
+        w - 18,
+        stripY - 8
+      );
+      ctx.textAlign = 'left';
+      drawFrameStrip(ctx, 18, stripY, w - 36, stripH, intervals, work, 40, HIST, xOn);
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(`${on ? `HZB culled ${culledPct.toFixed(0)}%` : 'HZB off'} · shaded ${shaded}/${HZ_COUNT} · ${sm.frame.toFixed(1)}ms`);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 23: GPU-DRIVEN RENDERING (compute cull + indirect draw)
+   ============================================================================ */
+// CPU-driven: the main thread loops N instances (frustum test + LOD pick) and
+// issues one draw call per visible instance. GPU-driven: one DispatchCompute
+// culls + compacts into an IndirectArgs buffer, then one DrawIndexedIndirect.
+const GD_MAX = 4000;
+const GD_GAME_MS = 1.2; // game logic on the main thread either way
+const GD_CULL_MS = 0.0032; // CPU frustum + LOD per instance
+const GD_DRAW_MS = 0.028; // CPU encode + validate one draw call
+const GD_INDIRECT_MS = 0.4; // 1 dispatch + 1 indirect draw recording
+const GD_RASTER_BASE = 1.5;
+const GD_RASTER_TRI = 0.01;
+const GD_LOD_W = [1, 0.4, 0.15];
+const GD_FOV_HALF = (38 * Math.PI) / 180;
+const GD_FAR = 0.75;
+const GD_LOD_R = [0.25, 0.5];
+
+const GD_IX = new Float32Array(GD_MAX);
+const GD_IY = new Float32Array(GD_MAX);
+const GD_IPH = new Float32Array(GD_MAX);
+for (let i = 0; i < GD_MAX; i++) {
+  GD_IX[i] = 0.02 + 0.96 * hash01(i * 1.3 + 2);
+  GD_IY[i] = 0.02 + 0.96 * hash01(i * 2.7 + 11);
+  GD_IPH[i] = hash01(i * 4.1 + 6) * Math.PI * 2;
+}
+
+const GpuDrivenLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, instances: params.instances ?? 1800, xray, onReadout });
+  propsRef.current = { enabled, instances: params.instances ?? 1800, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const cat = new Uint8Array(GD_MAX); // 0..2 = visible at LOD, 3 = culled
+    const wx = new Float32Array(GD_MAX);
+    const wy = new Float32Array(GD_MAX);
+    const sm = { cpu: 20, gpu: 5, frame: 20, vis: 600 };
+    const intervals: number[] = [];
+    const work: number[] = [];
+    const HIST = 120;
+    const LOD_FILL = ['#93c5fd', '#3b82f6', '#1d4ed8'];
+    let acc = 0;
+    let time = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      const { enabled: on, instances, xray: xOn, onReadout: report } = propsRef.current;
+      const N = clampN(Math.round(instances), 200, GD_MAX);
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- camera sweeping over the world (top-down cone) ---
+      const camX = 0.5 + 0.18 * Math.cos(time * 0.31);
+      const camY = 0.5 + 0.18 * Math.sin(time * 0.43);
+      const ang = time * 0.35;
+      const dirX = Math.cos(ang);
+      const dirY = Math.sin(ang);
+      const cosHalf = Math.cos(GD_FOV_HALF);
+
+      // --- real frustum cull + LOD selection over N animated instances ---
+      let vis = 0;
+      const lodCount = [0, 0, 0];
+      let triW = 0;
+      for (let i = 0; i < N; i++) {
+        const ph = GD_IPH[i] + time * 0.9;
+        const x = GD_IX[i] + 0.008 * Math.cos(ph);
+        const y = GD_IY[i] + 0.008 * Math.sin(ph * 1.3);
+        wx[i] = x;
+        wy[i] = y;
+        const dx = x - camX;
+        const dy = y - camY;
+        const d = Math.hypot(dx, dy);
+        const fwd = dx * dirX + dy * dirY;
+        if (d <= GD_FAR && d > 0.0001 && fwd / d >= cosHalf && fwd > 0.02) {
+          const lod = d < GD_LOD_R[0] ? 0 : d < GD_LOD_R[1] ? 1 : 2;
+          cat[i] = lod;
+          lodCount[lod] += 1;
+          triW += GD_LOD_W[lod];
+          vis += 1;
+        } else {
+          cat[i] = 3;
+        }
+      }
+
+      // --- timing model ---
+      const cullMs = on ? 0 : N * GD_CULL_MS;
+      const drawMs = on ? 0 : vis * GD_DRAW_MS;
+      const indirectMs = on ? GD_INDIRECT_MS : 0;
+      const submitMs = cullMs + drawMs + indirectMs;
+      const cpuMs = GD_GAME_MS + submitMs;
+      const computeMs = on ? 0.04 + N * 0.00005 : 0;
+      const rasterMs = GD_RASTER_BASE + triW * GD_RASTER_TRI;
+      const gpuBusy = computeMs + rasterMs;
+      const frameMs = Math.max(cpuMs, gpuBusy);
+      const k = 1 - Math.exp(-8 * dt);
+      sm.cpu += (cpuMs - sm.cpu) * k;
+      sm.gpu += (gpuBusy - sm.gpu) * k;
+      sm.frame += (frameMs - sm.frame) * k;
+      sm.vis += (vis - sm.vis) * k;
+      const fps = Math.min(60, 1000 / Math.max(1, sm.frame));
+
+      acc += dt;
+      let pushes = 0;
+      while (acc >= 1 / 60 && pushes < 4) {
+        acc -= 1 / 60;
+        pushes += 1;
+        const jit = (hash01(Math.floor(time * 60) + 9) - 0.5) * (frameMs > FRAME_BUDGET_MS + 0.5 ? 2.2 : 0.3);
+        intervals.push(frameMs + jit);
+        work.push(gpuBusy);
+        if (intervals.length > HIST) {
+          intervals.shift();
+          work.shift();
+        }
+      }
+
+      // --- layout ---
+      const stripH = 44;
+      const stripY = h - stripH - 24;
+      const vy = 96;
+      const diagH = xOn ? 78 : 0;
+      const bottom = stripY - 34 - (xOn ? diagH + 12 : 0);
+      const availH = Math.max(120, bottom - vy);
+      const sw = clampN(Math.min(availH, w * 0.45), 160, 520);
+      const sh = availH;
+      const vx = 18;
+
+      // --- instance world ---
+      ctx.fillStyle = '#0b0d14';
+      ctx.fillRect(vx, vy, sw, sh);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(vx, vy, sw, sh);
+      ctx.clip();
+      ctx.strokeStyle = 'rgba(148,163,184,0.07)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let g = 1; g < 10; g++) {
+        ctx.moveTo(vx + (g / 10) * sw, vy);
+        ctx.lineTo(vx + (g / 10) * sw, vy + sh);
+        ctx.moveTo(vx, vy + (g / 10) * sh);
+        ctx.lineTo(vx + sw, vy + (g / 10) * sh);
+      }
+      ctx.stroke();
+      // culled instances (dim) then visible by LOD
+      const dot = N > 2500 ? 2 : 3;
+      ctx.fillStyle = 'rgba(100,100,120,0.42)';
+      for (let i = 0; i < N; i++) {
+        if (cat[i] === 3) ctx.fillRect(vx + wx[i] * sw - 1, vy + wy[i] * sh - 1, 2, 2);
+      }
+      for (let l = 0; l < 3; l++) {
+        ctx.fillStyle = LOD_FILL[l];
+        for (let i = 0; i < N; i++) {
+          if (cat[i] === l) ctx.fillRect(vx + wx[i] * sw - dot / 2, vy + wy[i] * sh - dot / 2, dot, dot);
+        }
+      }
+      // camera frustum
+      const cpx = vx + camX * sw;
+      const cpy = vy + camY * sh;
+      const farPx = GD_FAR * Math.min(sw, sh);
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cpx, cpy);
+      ctx.arc(cpx, cpy, farPx, ang - GD_FOV_HALF, ang + GD_FOV_HALF);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(34,211,238,0.06)';
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(cpx, cpy, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      if (xOn) {
+        ctx.strokeStyle = 'rgba(147,197,253,0.55)';
+        ctx.setLineDash([4, 4]);
+        for (let r = 0; r < 2; r++) {
+          ctx.beginPath();
+          ctx.arc(cpx, cpy, GD_LOD_R[r] * Math.min(sw, sh), ang - GD_FOV_HALF, ang + GD_FOV_HALF);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+      ctx.strokeStyle = '#3a3a4a';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(vx, vy, sw, sh);
+      ctx.fillStyle = 'rgba(9,9,12,0.75)';
+      ctx.fillRect(vx + 8, vy + 8, 222, 20);
+      ctx.fillStyle = '#c9c7d0';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.fillText(`${N} INSTANCES · ${vis} IN FRUSTUM`, vx + 14, vy + 22);
+
+      // --- right panel: CPU vs GPU timeline ---
+      const rx = vx + sw + 18;
+      const rw = w - 18 - rx;
+      const axisMax = 40;
+      if (rw > 140) {
+        const bar = (
+          by: number,
+          title: string,
+          totalLabel: string,
+          segs: Array<{ ms: number; color: string; label: string; hatch?: boolean }>
+        ) => {
+          ctx.fillStyle = '#9896a0';
+          ctx.font = '700 10px "Silkscreen", monospace';
+          ctx.textAlign = 'left';
+          ctx.fillText(title, rx, by + 10);
+          ctx.textAlign = 'right';
+          ctx.fillStyle = '#e4e4ea';
+          ctx.font = '700 12px "JetBrains Mono", monospace';
+          ctx.fillText(totalLabel, rx + rw, by + 11);
+          ctx.textAlign = 'left';
+          const y = by + 20;
+          ctx.fillStyle = '#14141b';
+          ctx.fillRect(rx, y, rw, 26);
+          let cx = rx;
+          for (const s of segs) {
+            const sw2 = Math.min(rx + rw - cx, (s.ms / axisMax) * rw);
+            if (sw2 <= 0) continue;
+            ctx.fillStyle = s.color;
+            ctx.fillRect(cx, y, sw2, 26);
+            if (s.hatch) {
+              ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+              ctx.lineWidth = 1;
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(cx, y, sw2, 26);
+              ctx.clip();
+              ctx.beginPath();
+              for (let hx = cx - 26; hx < cx + sw2; hx += 8) {
+                ctx.moveTo(hx, y + 26);
+                ctx.lineTo(hx + 26, y);
+              }
+              ctx.stroke();
+              ctx.restore();
+            }
+            if (sw2 > 54) {
+              ctx.fillStyle = s.hatch ? '#6b6b76' : '#0b0b10';
+              ctx.font = '700 8px "Silkscreen", monospace';
+              ctx.fillText(s.label, cx + 5, y + 16);
+            }
+            cx += sw2;
+          }
+          ctx.strokeStyle = '#282834';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(rx, y, rw, 26);
+          const bx = rx + (FRAME_BUDGET_MS / axisMax) * rw;
+          ctx.strokeStyle = '#ffffff';
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(bx, y - 3);
+          ctx.lineTo(bx, y + 29);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        };
+        const tlY = vy;
+        bar(tlY, 'CPU MAIN THREAD', `${sm.cpu.toFixed(1)} ms`, [
+          { ms: GD_GAME_MS, color: '#6b6b76', label: 'GAME' },
+          ...(on
+            ? [{ ms: indirectMs, color: '#3b82f6', label: 'DISPATCH+INDIRECT' }]
+            : [
+                { ms: cullMs, color: '#f5b82e', label: 'CULL + LOD LOOP' },
+                { ms: drawMs, color: '#f45b7a', label: `${vis} DRAW CALLS` },
+              ]),
+        ]);
+        const idleMs = Math.max(0, Math.max(frameMs, FRAME_BUDGET_MS) - gpuBusy);
+        const util = (gpuBusy / Math.max(frameMs, 0.01)) * 100;
+        bar(tlY + 70, 'GPU COMPUTE / INDIRECT', `${Math.min(100, util).toFixed(0)}% BUSY`, [
+          ...(on ? [{ ms: computeMs, color: '#22d3ee', label: 'COMPUTE' }] : []),
+          { ms: rasterMs, color: '#3b82f6', label: 'RASTER' },
+          { ms: idleMs, color: '#14141b', label: on ? 'VSYNC SLACK' : 'STARVED · WAITING ON CPU', hatch: true },
+        ]);
+        ctx.fillStyle = '#6b6b76';
+        ctx.font = '500 9px "JetBrains Mono", monospace';
+        ctx.fillText('0ms', rx, tlY + 128);
+        ctx.textAlign = 'center';
+        ctx.fillText('16.6ms', rx + (FRAME_BUDGET_MS / axisMax) * rw, tlY + 128);
+        ctx.textAlign = 'right';
+        ctx.fillText(`${axisMax}ms`, rx + rw, tlY + 128);
+        ctx.textAlign = 'left';
+
+        const sY = tlY + 142;
+        const colW = (rw - 14) / 2;
+        statRow(ctx, rx, sY, colW, 'CPU SUBMIT', `${submitMs.toFixed(1)} ms`, on ? '#34d399' : '#f45b7a', submitMs / 30);
+        statRow(ctx, rx + colW + 14, sY, colW, 'INDIRECT DRAWS', on ? '1' : `${vis}`, on ? '#34d399' : '#f5b82e');
+        statRow(ctx, rx, sY + 40, colW, 'VISIBLE INSTANCES', `${vis}`, '#60a5fa', vis / N);
+        statRow(ctx, rx + colW + 14, sY + 40, colW, 'FPS', `${fps.toFixed(0)}`, fps >= 59 ? '#34d399' : fps >= 40 ? '#f5b82e' : '#f45b7a', fps / 60);
+      }
+
+      // --- X-Ray: pipeline flow diagram ---
+      if (xOn) {
+        const dy = vy + sh + 12;
+        const aw = 22;
+        const bw2 = (w - 36 - aw * 3) / 4;
+        const boxes = on
+          ? [
+              { t: 'SCENE BUFFER', c: `${N} instances`, s: 'GPU-resident', col: '#6b6b76' },
+              { t: 'COMPUTE CULL', c: `${N} → ${vis}`, s: 'DispatchCompute ×1', col: '#22d3ee' },
+              { t: 'INDIRECT ARGS', c: `instanceCount ${vis}`, s: 'compacted + atomics', col: '#3b82f6' },
+              { t: 'MULTI-DRAW', c: '1 call', s: 'DrawIndexedIndirect', col: '#34d399' },
+            ]
+          : [
+              { t: 'SCENE LIST', c: `${N} instances`, s: 'CPU memory', col: '#6b6b76' },
+              { t: 'CPU CULL + LOD', c: `${N} tests`, s: 'for (i < N) loop', col: '#f5b82e' },
+              { t: 'VISIBLE LIST', c: `${vis} survive`, s: 'rebuilt every frame', col: '#f45b7a' },
+              { t: 'DRAW CALLS', c: `${vis} calls`, s: 'DrawIndexed × N', col: '#f45b7a' },
+            ];
+        boxes.forEach((b, i) => {
+          const bx = 18 + i * (bw2 + aw);
+          ctx.fillStyle = '#0f0f14';
+          ctx.fillRect(bx, dy, bw2, diagH);
+          ctx.strokeStyle = b.col;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(bx + 0.5, dy + 0.5, bw2 - 1, diagH - 1);
+          ctx.fillStyle = b.col;
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText(b.t, bx + 8, dy + 16);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 15px "JetBrains Mono", monospace';
+          ctx.fillText(b.c, bx + 8, dy + 40);
+          ctx.fillStyle = '#6b6b76';
+          ctx.font = '500 9px "JetBrains Mono", monospace';
+          ctx.fillText(b.s, bx + 8, dy + 62);
+          if (i < 3) {
+            ctx.strokeStyle = '#9896a0';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(bx + bw2 + 4, dy + diagH / 2);
+            ctx.lineTo(bx + bw2 + aw - 4, dy + diagH / 2);
+            ctx.lineTo(bx + bw2 + aw - 9, dy + diagH / 2 - 4);
+            ctx.moveTo(bx + bw2 + aw - 4, dy + diagH / 2);
+            ctx.lineTo(bx + bw2 + aw - 9, dy + diagH / 2 + 4);
+            ctx.stroke();
+          }
+        });
+      }
+
+      drawLabHeader(
+        ctx,
+        'SCENE · GPU-DRIVEN RENDERING',
+        on ? 'ONE DISPATCH + ONE INDIRECT DRAW' : 'CPU LOOPS EVERY INSTANCE · ONE DRAW CALL EACH',
+        on
+          ? 'A compute pass culls and compacts instances on the GPU — the CPU barely lifts a finger.'
+          : 'Culling, LOD and draw submission pin the main thread while the GPU waits for work.'
+      );
+
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText('FRAME TIME (ms) · DASHED = 60 FPS', 18, stripY - 8);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = sm.frame > FRAME_BUDGET_MS + 0.3 ? '#f45b7a' : '#34d399';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(`CPU ${sm.cpu.toFixed(1)}ms · GPU ${sm.gpu.toFixed(1)}ms · ${fps.toFixed(0)} FPS`, w - 18, stripY - 8);
+      ctx.textAlign = 'left';
+      drawFrameStrip(ctx, 18, stripY, w - 36, stripH, intervals, work, 60, HIST, xOn);
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(`${on ? 'GPU-driven' : 'CPU-driven'} · submit ${submitMs.toFixed(1)}ms · ${on ? 1 : vis} draws · ${fps.toFixed(0)}fps`);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 24: WORLD STREAMING (load radius + eviction hysteresis under a VRAM cap)
+   ============================================================================ */
+// 10x10 sectors of ~12MB each (1,200MB total) against a 512MB budget. Streaming
+// loads sectors within the Load Radius nearest-first at the I/O bandwidth and
+// evicts only beyond Load Radius + 1 (hysteresis) so boundaries never thrash.
+const ST_N = 10;
+const ST_CELLS = ST_N * ST_N;
+const ST_CAP_MB = 512;
+const ST_SCALE_MB = 1300;
+const ST_MAX_ACTIVE = 4;
+const ST_EVICT_S = 0.45;
+const ST_UNL = 0;
+const ST_STREAM = 1;
+const ST_RES = 2;
+const ST_EVICT = 3;
+const ST_SIZE: number[] = Array.from({ length: ST_CELLS }, (_, i) => 10 + 4 * hash01(i * 3.1 + 7));
+const ST_BIOME: number[] = Array.from({ length: ST_CELLS }, (_, i) => Math.floor(hash01(i * 1.9 + 4) * 3));
+const ST_BIOME_COL = ['#1f3a2a', '#3a3524', '#2a2f3a'];
+
+const StreamingLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, radius: params.radius ?? 2, bw: params.bandwidth ?? 180, xray, onReadout });
+  propsRef.current = { enabled, radius: params.radius ?? 2, bw: params.bandwidth ?? 180, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const state = new Uint8Array(ST_CELLS);
+    const prog = new Float32Array(ST_CELLS);
+    const evT = new Float32Array(ST_CELLS);
+    const player = { x: 5, y: 5 };
+    let auto = true;
+    let autoT = 0;
+    let dragging = false;
+    const keys = new Set<string>();
+    const sm = { frame: 12, vram: 0 };
+    const intervals: number[] = [];
+    const work: number[] = [];
+    const HIST = 120;
+    let acc = 0;
+    let time = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+    let hitchLeft = 0;
+    let nextHitch = 0.3;
+    let hitchMs = 0;
+    let gx = 0;
+    let gy = 0;
+    let gs = 100;
+    const autoBtn = { x: 0, y: 0, w: 190, h: 28 };
+    let flashAuto = 0;
+
+    const dist = (i: number) => {
+      const cx = (i % ST_N) + 0.5;
+      const cy = Math.floor(i / ST_N) + 0.5;
+      return Math.hypot(cx - player.x, cy - player.y);
+    };
+
+    // start resident set matches the active policy
+    {
+      const r0 = propsRef.current;
+      if (r0.enabled) {
+        for (let i = 0; i < ST_CELLS; i++) if (dist(i) <= r0.radius) state[i] = ST_RES;
+      }
+    }
+
+    const setPlayerFromPointer = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      player.x = clampN((mx - gx) / (gs / ST_N), 0.05, ST_N - 0.05);
+      player.y = clampN((my - gy) / (gs / ST_N), 0.05, ST_N - 0.05);
+    };
+    const onDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      if (mx >= autoBtn.x && mx <= autoBtn.x + autoBtn.w && my >= autoBtn.y && my <= autoBtn.y + autoBtn.h) {
+        auto = !auto;
+        flashAuto = performance.now();
+        return;
+      }
+      if (mx >= gx && mx <= gx + gs && my >= gy && my <= gy + gs) {
+        dragging = true;
+        auto = false;
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch {
+          /* ignore */
+        }
+        setPlayerFromPointer(e);
+      }
+    };
+    const onMove = (e: PointerEvent) => {
+      if (dragging) setPlayerFromPointer(e);
+    };
+    const onUp = (e: PointerEvent) => {
+      dragging = false;
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+    };
+    const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (MOVE_KEYS.includes(e.code)) {
+        e.preventDefault();
+        keys.add(e.code);
+        auto = false;
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      keys.delete(e.code);
+    };
+    const onBlur = () => keys.clear();
+    canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerup', onUp);
+    canvas.addEventListener('pointercancel', onUp);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      const { enabled: on, radius, bw, xray: xOn, onReadout: report } = propsRef.current;
+      const R = clampN(Math.round(radius), 1, 4);
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- player movement ---
+      let mvx = 0;
+      let mvy = 0;
+      if (keys.has('KeyA') || keys.has('ArrowLeft')) mvx -= 1;
+      if (keys.has('KeyD') || keys.has('ArrowRight')) mvx += 1;
+      if (keys.has('KeyW') || keys.has('ArrowUp')) mvy -= 1;
+      if (keys.has('KeyS') || keys.has('ArrowDown')) mvy += 1;
+      if (mvx || mvy) {
+        const m = Math.hypot(mvx, mvy);
+        player.x = clampN(player.x + (mvx / m) * 2.6 * dt, 0.05, ST_N - 0.05);
+        player.y = clampN(player.y + (mvy / m) * 2.6 * dt, 0.05, ST_N - 0.05);
+      } else if (auto) {
+        autoT += dt;
+        const tx = 5 + 3.9 * Math.sin(autoT * 0.19);
+        const ty = 5 + 3.9 * Math.sin(autoT * 0.29 + 1);
+        const ddx = tx - player.x;
+        const ddy = ty - player.y;
+        const dd = Math.hypot(ddx, ddy);
+        const step = Math.min(dd, 2.4 * dt);
+        if (dd > 0.0001) {
+          player.x += (ddx / dd) * step;
+          player.y += (ddy / dd) * step;
+        }
+      }
+
+      // --- streaming policy ---
+      for (let i = 0; i < ST_CELLS; i++) {
+        const d = dist(i);
+        if (on && d > R + 1) {
+          if (state[i] === ST_RES) {
+            state[i] = ST_EVICT;
+            evT[i] = 0;
+          } else if (state[i] === ST_STREAM) {
+            state[i] = ST_UNL;
+            prog[i] = 0;
+          }
+        }
+      }
+      let active = 0;
+      let used = 0;
+      for (let i = 0; i < ST_CELLS; i++) {
+        if (state[i] === ST_STREAM) active += 1;
+        if (state[i] !== ST_UNL) used += ST_SIZE[i];
+      }
+      const queue: number[] = [];
+      for (let i = 0; i < ST_CELLS; i++) {
+        if (state[i] === ST_UNL && (!on || dist(i) <= R)) queue.push(i);
+      }
+      queue.sort((a, b) => dist(a) - dist(b));
+      let blocked = 0;
+      for (const i of queue) {
+        if (active >= ST_MAX_ACTIVE) break;
+        if (on && used + ST_SIZE[i] > ST_CAP_MB) {
+          blocked += 1;
+          continue;
+        }
+        state[i] = ST_STREAM;
+        prog[i] = 0;
+        used += ST_SIZE[i];
+        active += 1;
+      }
+      // advance streams / evictions
+      if (active > 0) {
+        const share = bw / active;
+        for (let i = 0; i < ST_CELLS; i++) {
+          if (state[i] === ST_STREAM) {
+            prog[i] += (share * dt) / ST_SIZE[i];
+            if (prog[i] >= 1) {
+              prog[i] = 1;
+              state[i] = ST_RES;
+            }
+          }
+        }
+      }
+      let resident = 0;
+      let streaming = 0;
+      let evicting = 0;
+      let mbRes = 0;
+      let mbStream = 0;
+      let mbEvict = 0;
+      for (let i = 0; i < ST_CELLS; i++) {
+        if (state[i] === ST_EVICT) {
+          evT[i] += dt / ST_EVICT_S;
+          if (evT[i] >= 1) state[i] = ST_UNL;
+        }
+        if (state[i] === ST_RES) {
+          resident += 1;
+          mbRes += ST_SIZE[i];
+        } else if (state[i] === ST_STREAM) {
+          streaming += 1;
+          mbStream += ST_SIZE[i];
+        } else if (state[i] === ST_EVICT) {
+          evicting += 1;
+          mbEvict += ST_SIZE[i];
+        }
+      }
+      const vram = mbRes + mbStream + mbEvict;
+      sm.vram += (vram - sm.vram) * (1 - Math.exp(-10 * dt));
+      const over = Math.max(0, vram / ST_CAP_MB - 1);
+      const pCell = Math.floor(player.y) * ST_N + Math.floor(player.x);
+      const notReady = state[pCell] !== ST_RES && state[pCell] !== ST_EVICT;
+
+      // --- frame time ---
+      let frameMs = 11.5 + Math.min(1, vram / ST_CAP_MB) * 3;
+      if (over > 0) {
+        frameMs += over * 34;
+        nextHitch -= dt;
+        if (nextHitch <= 0) {
+          hitchLeft = 0.05 + 0.1 * hash01(Math.floor(time * 31));
+          hitchMs = (30 + 60 * hash01(Math.floor(time * 17) + 3)) * Math.min(1, 0.4 + over);
+          nextHitch = 0.15 + 0.3 * hash01(Math.floor(time * 13) + 8);
+        }
+      }
+      if (notReady) frameMs += 14;
+      if (hitchLeft > 0) {
+        hitchLeft -= dt;
+        frameMs += hitchMs;
+      }
+      sm.frame += (frameMs - sm.frame) * (1 - Math.exp(-8 * dt));
+
+      acc += dt;
+      let pushes = 0;
+      while (acc >= 1 / 60 && pushes < 4) {
+        acc -= 1 / 60;
+        pushes += 1;
+        intervals.push(Math.max(FRAME_BUDGET_MS * 0.7, frameMs));
+        work.push(vram / 30);
+        if (intervals.length > HIST) {
+          intervals.shift();
+          work.shift();
+        }
+      }
+
+      // --- layout ---
+      const stripH = 44;
+      const stripY = h - stripH - 24;
+      const availH = Math.max(120, stripY - 34 - 96);
+      gs = clampN(Math.min(availH, w * 0.5), 120, 560);
+      gx = 18;
+      gy = 96;
+      const ts = gs / ST_N;
+      const pulse = 0.5 + 0.5 * Math.sin(time * 9);
+
+      // --- tiles ---
+      for (let i = 0; i < ST_CELLS; i++) {
+        const tx = gx + (i % ST_N) * ts;
+        const ty = gy + Math.floor(i / ST_N) * ts;
+        const st = state[i];
+        ctx.fillStyle = '#0d0d12';
+        ctx.fillRect(tx, ty, ts, ts);
+        if (xOn) {
+          if (st === ST_RES) {
+            ctx.fillStyle = '#1d4ed8';
+            ctx.fillRect(tx + 1, ty + 1, ts - 2, ts - 2);
+            ctx.fillStyle = 'rgba(255,255,255,0.8)';
+            ctx.font = '700 9px "Silkscreen", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText('RES', tx + ts / 2, ty + ts / 2 + 3);
+            ctx.textAlign = 'left';
+          } else if (st === ST_STREAM) {
+            ctx.fillStyle = '#16161d';
+            ctx.fillRect(tx + 1, ty + 1, ts - 2, ts - 2);
+            ctx.fillStyle = '#f5b82e';
+            ctx.fillRect(tx + 1, ty + ts - 1 - (ts - 2) * prog[i], ts - 2, (ts - 2) * prog[i]);
+            ctx.fillStyle = '#0b0b10';
+            ctx.font = '700 9px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(`${Math.round(prog[i] * 100)}%`, tx + ts / 2, ty + ts / 2 + 3);
+            ctx.textAlign = 'left';
+          } else if (st === ST_EVICT) {
+            ctx.fillStyle = `rgba(139,92,246,${(0.95 - 0.8 * evT[i]).toFixed(2)})`;
+            ctx.fillRect(tx + 1, ty + 1, ts - 2, ts - 2);
+          } else {
+            ctx.fillStyle = '#14141b';
+            ctx.fillRect(tx + 1, ty + 1, ts - 2, ts - 2);
+          }
+        } else {
+          if (st === ST_RES || st === ST_EVICT) {
+            ctx.globalAlpha = st === ST_EVICT ? 1 - evT[i] : 1;
+            ctx.fillStyle = ST_BIOME_COL[ST_BIOME[i]];
+            ctx.fillRect(tx + 1, ty + 1, ts - 2, ts - 2);
+            ctx.fillStyle = 'rgba(255,255,255,0.07)';
+            for (let t = 0; t < 4; t++) {
+              ctx.fillRect(
+                tx + 4 + hash01(i * 9 + t) * (ts - 12),
+                ty + 4 + hash01(i * 7 + t * 3) * (ts - 12),
+                4,
+                4
+              );
+            }
+            ctx.globalAlpha = 1;
+          } else if (st === ST_STREAM) {
+            ctx.fillStyle = '#101016';
+            ctx.fillRect(tx + 1, ty + 1, ts - 2, ts - 2);
+            ctx.fillStyle = `rgba(245,184,46,${(0.15 + 0.3 * prog[i]).toFixed(2)})`;
+            ctx.fillRect(tx + 1, ty + ts - 1 - (ts - 2) * prog[i], ts - 2, (ts - 2) * prog[i]);
+          } else {
+            ctx.fillStyle = '#0a0a0e';
+            ctx.fillRect(tx + 1, ty + 1, ts - 2, ts - 2);
+          }
+        }
+        if (over > 0 && (st === ST_RES || st === ST_STREAM)) {
+          ctx.fillStyle = `rgba(244,91,122,${(0.1 + 0.2 * pulse * Math.min(1, over)).toFixed(2)})`;
+          ctx.fillRect(tx + 1, ty + 1, ts - 2, ts - 2);
+        }
+      }
+      ctx.strokeStyle = over > 0 ? '#f45b7a' : '#3a3a4a';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(gx, gy, gs, gs);
+
+      // rings
+      const ppx = gx + player.x * ts;
+      const ppy = gy + player.y * ts;
+      if (xOn) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(gx, gy, gs, gs);
+        ctx.clip();
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = '#22d3ee';
+        ctx.beginPath();
+        ctx.arc(ppx, ppy, R * ts, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = '#a78bfa';
+        ctx.beginPath();
+        ctx.arc(ppx, ppy, (R + 1) * ts, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(ppx, ppy, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#3b82f6';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(ppx, ppy, 9, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // --- right panel ---
+      const rx = gx + gs + 18;
+      const rw = w - 18 - rx;
+      if (rw > 150) {
+        const ry = 96;
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 10px "Silkscreen", monospace';
+        ctx.fillText('VRAM MEMORY BUDGET', rx, ry + 10);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = over > 0 ? '#f45b7a' : '#34d399';
+        ctx.font = '700 14px "JetBrains Mono", monospace';
+        ctx.fillText(`${Math.round(sm.vram)} / ${ST_CAP_MB} MB`, rx + rw, ry + 12);
+        ctx.textAlign = 'left';
+        const by = ry + 22;
+        const bh = 30;
+        ctx.fillStyle = '#14141b';
+        ctx.fillRect(rx, by, rw, bh);
+        let cx = rx;
+        const seg = (mb: number, col: string) => {
+          const sw2 = (mb / ST_SCALE_MB) * rw;
+          ctx.fillStyle = col;
+          ctx.fillRect(cx, by, sw2, bh);
+          cx += sw2;
+        };
+        seg(mbRes, '#2563eb');
+        seg(mbStream, '#f5b82e');
+        seg(mbEvict, '#8b5cf6');
+        const capX = rx + (ST_CAP_MB / ST_SCALE_MB) * rw;
+        if (vram > ST_CAP_MB) {
+          ctx.fillStyle = `rgba(244,91,122,${(0.35 + 0.3 * pulse).toFixed(2)})`;
+          ctx.fillRect(capX, by, Math.min(rx + rw, cx) - capX, bh);
+        }
+        ctx.strokeStyle = '#282834';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(rx, by, rw, bh);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(capX, by - 4);
+        ctx.lineTo(capX, by + bh + 4);
+        ctx.stroke();
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '500 9px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('512 MB CAP', capX, by + bh + 16);
+        ctx.textAlign = 'right';
+        ctx.fillText(`${ST_SCALE_MB} MB`, rx + rw, by + bh + 16);
+        ctx.textAlign = 'left';
+        ctx.fillText('0', rx, by + bh + 16);
+
+        // legend
+        const legend: Array<[string, string]> = [
+          ['#2563eb', 'RESIDENT'],
+          ['#f5b82e', 'STREAMING %'],
+          ['#8b5cf6', 'EVICTING'],
+          ['#14141b', 'UNLOADED'],
+        ];
+        let lx = rx;
+        const ly = by + bh + 30;
+        ctx.font = '700 8px "Silkscreen", monospace';
+        legend.forEach(([c, t]) => {
+          ctx.fillStyle = c;
+          ctx.fillRect(lx, ly, 9, 9);
+          ctx.strokeStyle = '#3a3a4a';
+          ctx.strokeRect(lx + 0.5, ly + 0.5, 8, 8);
+          ctx.fillStyle = '#9896a0';
+          ctx.fillText(t, lx + 13, ly + 8);
+          lx += 13 + ctx.measureText(t).width + 12;
+        });
+
+        const sY = ly + 22;
+        const colW = (rw - 14) / 2;
+        statRow(ctx, rx, sY, colW, 'VRAM USED', `${Math.round(vram)} MB`, over > 0 ? '#f45b7a' : '#34d399', vram / ST_CAP_MB);
+        statRow(ctx, rx + colW + 14, sY, colW, 'RESIDENT SECTORS', `${resident} / ${ST_CELLS}`, '#60a5fa', resident / ST_CELLS);
+        statRow(ctx, rx, sY + 40, colW, 'ACTIVE STREAMS', `${active}`, active > 0 ? '#f5b82e' : '#6b6b76', active / ST_MAX_ACTIVE);
+        statRow(
+          ctx,
+          rx + colW + 14,
+          sY + 40,
+          colW,
+          'FRAME TIME',
+          `${sm.frame.toFixed(1)} ms`,
+          sm.frame > FRAME_BUDGET_MS + 0.5 ? '#f45b7a' : '#34d399',
+          sm.frame / 50
+        );
+
+        autoBtn.x = rx;
+        autoBtn.y = sY + 86;
+        drawLabButton(ctx, autoBtn, auto ? 'AUTO-ROAM: ON' : 'AUTO-ROAM: OFF', auto || now - flashAuto < 160);
+        ctx.fillStyle = '#6b6b76';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText('WASD / ARROWS · DRAG THE MARKER', rx, autoBtn.y + autoBtn.h + 16);
+        let msgY = autoBtn.y + autoBtn.h + 36;
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        if (over > 0) {
+          ctx.fillStyle = '#f45b7a';
+          ctx.fillText(`OOM THRASH: ${Math.round(vram)}MB vs ${ST_CAP_MB}MB CAP — PAGING + HITCHES`, rx, msgY);
+          msgY += 16;
+        }
+        if (notReady) {
+          ctx.fillStyle = '#f5b82e';
+          ctx.fillText('PLAYER SECTOR NOT RESIDENT — POP-IN HITCH', rx, msgY);
+          msgY += 16;
+        }
+        if (on && blocked > 0) {
+          ctx.fillStyle = '#f5b82e';
+          ctx.fillText('VRAM BUDGET FULL — RADIUS TOO LARGE, LOADS BLOCKED', rx, msgY);
+        }
+      }
+
+      drawLabHeader(
+        ctx,
+        'SCENE · OPEN-WORLD SECTOR STREAMING',
+        on ? `LOAD RADIUS ${R} · EVICT BEYOND ${R + 1} (HYSTERESIS)` : 'ALL 100 SECTORS KEPT RESIDENT',
+        on
+          ? `Sectors stream in at ${Math.round(bw)} MB/s and are evicted only past the outer ring — memory stays bounded.`
+          : 'No streaming: 1,200 MB of sectors fight for a 512 MB budget — the driver thrashes.'
+      );
+
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText('FRAME TIME (ms) · DASHED = 60 FPS', 18, stripY - 8);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = over > 0 ? '#f45b7a' : '#34d399';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(`VRAM ${Math.round(sm.vram)}/${ST_CAP_MB}MB · ${resident} RES · ${active} STREAMS · ${sm.frame.toFixed(1)}ms`, w - 18, stripY - 8);
+      ctx.textAlign = 'left';
+      drawFrameStrip(ctx, 18, stripY, w - 36, stripH, intervals, work, 100, HIST, xOn);
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(`VRAM ${Math.round(sm.vram)}/${ST_CAP_MB}MB · ${resident} resident · ${active} streams · ${sm.frame.toFixed(1)}ms`);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 25: BISECTING REGRESSIONS (git bisect vs linear scan)
+   ============================================================================ */
+// 64 commits; commits >= culprit cost 21.0ms, earlier ones 14.2ms (+6.8ms).
+// #00 is known GOOD and #63 known BAD. Both strategies maintain a candidate
+// window [lo, hi] for the first bad commit:  BAD -> hi = idx,  GOOD -> lo = idx+1.
+//   bisect: idx = floor((lo + hi) / 2)       linear: idx = hi - 1 (newest first)
+const BS_N = 64;
+const BS_GOOD_MS = 14.2;
+const BS_BAD_MS = 21.0;
+const BS_COLS = 16;
+const BS_ANIM_MS = 520;
+const BS_AUTO_MS = 480;
+
+interface BisectRun {
+  lo: number;
+  hi: number;
+  results: Uint8Array; // 0 untested, 1 good, 2 bad
+  tested: number[];
+  pending: { idx: number; t0: number } | null;
+  done: boolean;
+}
+
+const bsNew = (): BisectRun => {
+  const results = new Uint8Array(BS_N);
+  results[0] = 1;
+  results[BS_N - 1] = 2;
+  return { lo: 1, hi: BS_N - 1, results, tested: [], pending: null, done: false };
+};
+const bsNext = (r: BisectRun, bisect: boolean) => (bisect ? Math.floor((r.lo + r.hi) / 2) : r.hi - 1);
+const bsApply = (r: BisectRun, idx: number, bad: boolean) => {
+  r.results[idx] = bad ? 2 : 1;
+  r.tested.push(idx);
+  if (bad) r.hi = idx;
+  else r.lo = idx + 1;
+  if (r.lo >= r.hi) r.done = true;
+};
+const bsCount = (culprit: number, bisect: boolean) => {
+  const r = bsNew();
+  let guard = 0;
+  while (!r.done && guard++ < 100) {
+    const idx = bsNext(r, bisect);
+    bsApply(r, idx, idx >= culprit);
+  }
+  return r.tested.length;
+};
+const bsPickCulprit = () => 4 + Math.floor(Math.random() * 47);
+const fmtMin = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h ${Math.round(m % 60)}m` : `${Math.round(m)} min`);
+
+const BisectLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, cost: params.cost ?? 4, xray, onReadout });
+  propsRef.current = { enabled, cost: params.cost ?? 4, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let culprit = bsPickCulprit();
+    let bis = bsNew();
+    let lin = bsNew();
+    let auto = false;
+    let nextAuto = 0;
+    let frame = 0;
+    let rafId = 0;
+    let flashStep = 0;
+    let flashAuto = 0;
+    let flashNew = 0;
+    let lastMsg = '';
+    const stepBtn = { x: 18, y: 0, w: 178, h: 28 };
+    const autoBtn = { x: 0, y: 0, w: 150, h: 28 };
+    const newBtn = { x: 0, y: 0, w: 214, h: 28 };
+
+    const startStep = (now: number) => {
+      const run = propsRef.current.enabled ? bis : lin;
+      if (run.done || run.pending) return;
+      run.pending = { idx: bsNext(run, propsRef.current.enabled), t0: now };
+    };
+    const inRect = (r: { x: number; y: number; w: number; h: number }, mx: number, my: number) =>
+      mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
+    const onDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const now = performance.now();
+      if (inRect(stepBtn, mx, my)) {
+        flashStep = now;
+        startStep(now);
+      } else if (inRect(autoBtn, mx, my)) {
+        flashAuto = now;
+        auto = !auto;
+        nextAuto = now;
+      } else if (inRect(newBtn, mx, my)) {
+        flashNew = now;
+        culprit = bsPickCulprit();
+        bis = bsNew();
+        lin = bsNew();
+        auto = false;
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const loop = (now: number) => {
+      const { enabled: on, cost, xray: xOn, onReadout: report } = propsRef.current;
+      const run = on ? bis : lin;
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // resolve a pending build, then maybe auto-start the next
+      for (const r of [bis, lin]) {
+        if (r.pending && now - r.pending.t0 >= BS_ANIM_MS) {
+          const idx = r.pending.idx;
+          r.pending = null;
+          const bad = idx >= culprit;
+          bsApply(r, idx, bad);
+          lastMsg = `BUILD ${r.tested.length} · #${String(idx).padStart(2, '0')} · ${bad ? BS_BAD_MS.toFixed(1) : BS_GOOD_MS.toFixed(1)}ms ${bad ? 'BAD' : 'GOOD'}`;
+          nextAuto = now + BS_AUTO_MS;
+        }
+      }
+      if (run.done) auto = false;
+      if (auto && !run.pending && !run.done && now >= nextAuto) startStep(now);
+
+      // --- timeline grid ---
+      const gx = 18;
+      const gy = 100;
+      const cw = (w - 36) / BS_COLS;
+      const cellH = 34;
+      const rowH = cellH + 18;
+      const mid = !run.done && on ? Math.floor((run.lo + run.hi) / 2) : -1;
+      const nextLin = !run.done && !on ? run.hi - 1 : -1;
+      const pulse = 0.5 + 0.5 * Math.sin(now / 90);
+      for (let i = 0; i < BS_N; i++) {
+        const row = Math.floor(i / BS_COLS);
+        const col = i % BS_COLS;
+        const x = gx + col * cw;
+        const y = gy + row * rowH + 16;
+        const res = run.results[i];
+        const known = i === 0 || i === BS_N - 1;
+        const inWindow = i >= run.lo && i <= run.hi;
+        let fill = '#131318';
+        let stroke = '#2a2a36';
+        if (res === 1) {
+          fill = '#0f3a2c';
+          stroke = '#34d399';
+        } else if (res === 2) {
+          fill = '#4a1424';
+          stroke = '#f45b7a';
+        }
+        if (run.done && i === run.lo) {
+          fill = '#4a3a10';
+          stroke = '#fbbf24';
+        }
+        ctx.fillStyle = fill;
+        ctx.fillRect(x + 1.5, y, cw - 3, cellH);
+        if (res === 0 && xOn && !inWindow && !run.done) {
+          ctx.fillStyle = 'rgba(0,0,0,0.5)';
+          ctx.fillRect(x + 1.5, y, cw - 3, cellH);
+          ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+          ctx.lineWidth = 1;
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(x + 1.5, y, cw - 3, cellH);
+          ctx.clip();
+          ctx.beginPath();
+          for (let hx = x - cellH; hx < x + cw; hx += 7) {
+            ctx.moveTo(hx, y + cellH);
+            ctx.lineTo(hx + cellH, y);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = known ? 1 : 1.2;
+        if (known) ctx.setLineDash([3, 2]);
+        ctx.strokeRect(x + 2, y + 0.5, cw - 4, cellH - 1);
+        ctx.setLineDash([]);
+        if (run.pending && run.pending.idx === i) {
+          ctx.strokeStyle = `rgba(245,184,46,${(0.5 + 0.5 * pulse).toFixed(2)})`;
+          ctx.lineWidth = 2.5;
+          ctx.strokeRect(x + 2, y + 1, cw - 4, cellH - 2);
+        }
+        if (xOn && inWindow && res === 0 && !run.done) {
+          ctx.strokeStyle = 'rgba(34,211,238,0.55)';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x + 3.5, y + 2.5, cw - 7, cellH - 5);
+        }
+        ctx.textAlign = 'center';
+        ctx.fillStyle = res ? '#ffffff' : '#9896a0';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText(`#${String(i).padStart(2, '0')}`, x + cw / 2, y + 14);
+        ctx.font = '500 9px "JetBrains Mono", monospace';
+        if (res === 1) {
+          ctx.fillStyle = '#34d399';
+          ctx.fillText(BS_GOOD_MS.toFixed(1), x + cw / 2, y + 27);
+        } else if (res === 2) {
+          ctx.fillStyle = '#f45b7a';
+          ctx.fillText(BS_BAD_MS.toFixed(1), x + cw / 2, y + 27);
+        } else if (run.pending && run.pending.idx === i) {
+          ctx.fillStyle = '#f5b82e';
+          ctx.fillText('BUILD…', x + cw / 2, y + 27);
+        }
+        // markers
+        let tag = '';
+        let tagCol = '#22d3ee';
+        if (run.done && i === run.lo) {
+          tag = 'CULPRIT';
+          tagCol = '#fbbf24';
+        } else if (xOn && !run.done) {
+          if (on) {
+            if (i === mid) {
+              tag = run.lo === run.hi ? '' : 'MID';
+              tagCol = '#f5b82e';
+            } else if (i === run.lo) tag = 'LO';
+            else if (i === run.hi) tag = 'HI';
+          } else if (i === nextLin) {
+            tag = 'NEXT';
+            tagCol = '#f5b82e';
+          } else if (i === run.hi) tag = 'HI';
+        }
+        if (tag) {
+          ctx.fillStyle = tagCol;
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText(tag, x + cw / 2, y - 4);
+        }
+        ctx.textAlign = 'left';
+      }
+
+      // --- buttons ---
+      const by = gy + 4 * rowH + 22;
+      stepBtn.y = by;
+      autoBtn.x = stepBtn.x + stepBtn.w + 10;
+      autoBtn.y = by;
+      newBtn.x = autoBtn.x + autoBtn.w + 10;
+      newBtn.y = by;
+      drawLabButton(ctx, stepBtn, run.done ? 'SEARCH COMPLETE' : 'STEP NEXT BUILD', now - flashStep < 160);
+      drawLabButton(ctx, autoBtn, auto ? 'AUTO-RUN: ON' : 'AUTO-RUN', auto || now - flashAuto < 160);
+      drawLabButton(ctx, newBtn, 'NEW RANDOM CULPRIT', now - flashNew < 160);
+      ctx.fillStyle = '#6b6b76';
+      ctx.font = '700 9px "Silkscreen", monospace';
+      ctx.fillText('#00 KNOWN GOOD · #63 KNOWN BAD · HIDDEN CULPRIT = FIRST BAD COMMIT', 18, by + 46);
+
+      // --- telemetry (left) ---
+      const py = by + 62;
+      const colW = clampN((w - 36 - 28) / 2, 160, 420);
+      const remaining = run.hi - run.lo + 1;
+      const builds = run.tested.length;
+      const known = bis.done || lin.done;
+      const linBuilds = known ? bsCount(culprit, false) : 63;
+      const bisBuilds = known ? bsCount(culprit, true) : 6;
+      const saved = (linBuilds - bisBuilds) * cost;
+      const status = run.done ? `#${String(run.lo).padStart(2, '0')} FOUND` : run.pending ? 'BUILDING…' : 'HUNTING';
+      statRow(ctx, 18, py, colW / 2 - 7, 'BUILDS TESTED', `${builds}`, '#60a5fa', builds / 64);
+      statRow(ctx, 18 + colW / 2 + 7, py, colW / 2 - 7, 'REMAINING CANDIDATES', `${run.done ? 1 : remaining}`, '#f5b82e', (run.done ? 1 : remaining) / 63);
+      statRow(ctx, 18, py + 40, colW / 2 - 7, 'CULPRIT STATUS', status, run.done ? '#fbbf24' : '#9896a0');
+      const savedLabel = known ? (on ? fmtMin(saved) : `0 min · BISECT SAVES ${fmtMin(saved)}`) : '—';
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 9px "Silkscreen", monospace';
+      ctx.fillText('CI TIME SAVED', 18 + colW / 2 + 7, py + 50);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = known && on ? '#34d399' : '#9896a0';
+      ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.fillText(savedLabel.length > 24 ? fmtMin(saved) : savedLabel, 18 + colW, py + 52);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#6b6b76';
+      ctx.font = '500 9px "JetBrains Mono", monospace';
+      ctx.fillText(`CI SPENT SO FAR ${fmtMin(builds * cost)} @ ${cost} min/build`, 18, py + 88);
+      if (lastMsg) {
+        ctx.fillStyle = lastMsg.endsWith('BAD') ? '#f45b7a' : '#34d399';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText(lastMsg, 18, py + 106);
+      }
+
+      // --- right: complexity comparison (X-Ray) or build log ---
+      const rx = 18 + colW + 28;
+      const rw = w - 18 - rx;
+      if (rw > 180) {
+        if (xOn) {
+          ctx.fillStyle = '#9896a0';
+          ctx.font = '700 10px "Silkscreen", monospace';
+          ctx.fillText('COMPLEXITY · BUILDS TO FIND THE CULPRIT', rx, py + 10);
+          const cmp = (cy: number, label: string, n: number, text: string, col: string) => {
+            ctx.fillStyle = col;
+            ctx.font = '700 11px "JetBrains Mono", monospace';
+            ctx.fillText(label, rx, cy + 10);
+            ctx.fillStyle = '#14141b';
+            ctx.fillRect(rx, cy + 16, rw, 14);
+            ctx.fillStyle = col;
+            ctx.fillRect(rx, cy + 16, (rw * Math.max(1, n)) / 64, 14);
+            ctx.fillStyle = '#e4e4ea';
+            ctx.font = '500 10px "JetBrains Mono", monospace';
+            ctx.fillText(text, rx, cy + 44);
+          };
+          cmp(
+            py + 20,
+            'LINEAR SCAN  O(N)',
+            linBuilds,
+            `${known ? linBuilds : '≤63'} builds · ${fmtMin((known ? linBuilds : 63) * cost)} of CI`,
+            '#f45b7a'
+          );
+          cmp(
+            py + 72,
+            'BISECT  O(log N)',
+            bisBuilds,
+            `${known ? bisBuilds : '≤6'} builds · ${fmtMin((known ? bisBuilds : 6) * cost)} of CI  (log₂ 64 = 6)`,
+            '#34d399'
+          );
+        } else {
+          ctx.fillStyle = '#9896a0';
+          ctx.font = '700 10px "Silkscreen", monospace';
+          ctx.fillText('BUILD LOG', rx, py + 10);
+          const rows = run.tested.slice(-6);
+          rows.forEach((idx, n) => {
+            const bad = idx >= culprit;
+            ctx.fillStyle = bad ? '#f45b7a' : '#34d399';
+            ctx.font = '500 10px "JetBrains Mono", monospace';
+            ctx.fillText(
+              `${String(run.tested.length - rows.length + n + 1).padStart(2, '0')}  #${String(idx).padStart(2, '0')}  ${bad ? BS_BAD_MS.toFixed(1) : BS_GOOD_MS.toFixed(1)}ms  ${bad ? 'BAD' : 'GOOD'}`,
+              rx,
+              py + 30 + n * 16
+            );
+          });
+          if (rows.length === 0) {
+            ctx.fillStyle = '#6b6b76';
+            ctx.font = '500 10px "JetBrains Mono", monospace';
+            ctx.fillText('No builds yet — press STEP NEXT BUILD.', rx, py + 30);
+          }
+        }
+      }
+
+      drawLabHeader(
+        ctx,
+        'SCENE · REGRESSION HUNT (GIT BISECT)',
+        on ? 'BINARY SEARCH · mid = floor((lo + hi) / 2)' : 'LINEAR SCAN · NEWEST COMMIT FIRST',
+        on
+          ? 'Every build eliminates half of the remaining history — 64 commits need at most 6 builds.'
+          : 'Testing commits one by one from the regression end can burn dozens of CI builds.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(`${builds} builds · ${run.done ? 1 : remaining} candidates · ${run.done ? `culprit #${String(run.lo).padStart(2, '0')}` : 'hunting'}`);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+
 export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
   switch (props.conceptId) {
     case 'percentile-frame-times-p99-1-lows':
@@ -6665,6 +8453,14 @@ export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
       return <FillBandwidthLab {...props} />;
     case 'a-b-captures':
       return <ABCapturesLab {...props} />;
+    case 'hierarchical-z-buffer-hzb':
+      return <HierarchicalZLab {...props} />;
+    case 'gpu-driven-rendering':
+      return <GpuDrivenLab {...props} />;
+    case 'streaming':
+      return <StreamingLab {...props} />;
+    case 'bisecting-regressions':
+      return <BisectLab {...props} />;
     default:
       return <CullingLab {...props} />;
   }

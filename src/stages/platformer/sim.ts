@@ -1,12 +1,21 @@
 import { soundEngine } from '../../engine/audio';
 import type { PedalConfig, SimInput } from '../../engine/types';
 import {
+  AIM,
+  AIM_DRONE_COUNT,
   ATTACK_IDLE_AGE,
+  CORE_BOOST_PER_TIER,
+  CORE_MAX_TIER,
+  CORE_SHARDS_PER_TIER,
   FOOT_DX,
   PLATFORMER_PHYSICS,
   attackPhaseOf,
+  droneAt,
   platformPhase,
+  segmentHitsCircle,
+  steerBolt,
   terrainSample,
+  type CorePhase,
   type ConceptRuntimeContext,
   type HorizontalMove,
   type Platform,
@@ -149,6 +158,44 @@ export class PlatformerSim {
       footProbe: null,
       puzzle: this.scene.puzzle
         ? { plateDown: false, open: false, openTimer: 0, presses: 0, goals: 0, inGoal: false }
+        : null,
+      pointer: { x: 0, y: 0, active: false },
+      aim: this.scene.aim
+        ? {
+            bolts: [],
+            drones: Array.from({ length: AIM_DRONE_COUNT }, (_, i) => ({ ...droneAt(i, 0), hitFlash: 0 })),
+            shots: 0,
+            hits: 0,
+            cooldown: 0,
+            muzzleFlash: 0,
+            aimAngle: 0,
+            aimSource: 'keys' as const,
+            mx: this.scene.spawnX,
+            my: this.scene.spawnY,
+          }
+        : null,
+      core: this.scene.coreLoop
+        ? {
+            shards: this.scene.coreLoop.shards.map((d, i) => ({
+              ...d,
+              collected: false,
+              respawn: 0,
+              age: i * 0.37,
+            })),
+            carried: 0,
+            tier: 0,
+            loops: 0,
+            collectedTotal: 0,
+            banked: 0,
+            upgradeFlash: 0,
+            deadEndFlash: 0,
+            escalatePending: false,
+            atAltar: false,
+            phase: 'ACT' as CorePhase,
+          }
+        : null,
+      secret: this.scene.secret
+        ? { found: false, chestOpen: false, inside: false, reveal: 0, chestFlash: 0 }
         : null,
       camera: {
         x: 0,
@@ -350,6 +397,20 @@ export class PlatformerSim {
     p.onTerrain = false;
   }
 
+  /** Params of this scene's own concept when it is switched ON, else null (scene-owned OFF baselines gate on this). */
+  private sceneConceptParams(id: string): Record<string, number> | null {
+    const rt = this.runtimes.get(id);
+    return rt && rt.enabled ? rt.params : null;
+  }
+
+  /** Core Loop: +15% jump & run per upgrade tier (scaled by the Boost Scale slider) — 1 outside the scene / when OFF. */
+  private coreBoost(): number {
+    const c = this.world.core;
+    const params = this.sceneConceptParams('core-loop');
+    if (!c || !params) return 1;
+    return 1 + CORE_BOOST_PER_TIER * c.tier * ((params.tempo ?? 100) / 100);
+  }
+
   public getSpriteScale(): Vec2 {
     let scale: Vec2 = { x: 1, y: 1 };
     for (const rt of this.runtimes.values()) {
@@ -461,7 +522,15 @@ export class PlatformerSim {
       p.facing = moveDir;
     }
     const airSpeedMult = p.grounded ? 1 : this.runNumberPipeline('airSpeedMult', 1);
-    const targetVx = moveDir * MOVE_SPEED * airSpeedMult;
+    const boost = this.coreBoost();
+    let padMult = 1;
+    if (this.scene.speedPads && p.grounded) {
+      const cx = p.x + p.w / 2;
+      for (const pad of this.scene.speedPads) {
+        if (cx >= pad.x && cx <= pad.x + pad.w && Math.abs(p.y + p.h - (pad.y + pad.h)) < 4) padMult = 1.55;
+      }
+    }
+    const targetVx = moveDir * MOVE_SPEED * airSpeedMult * boost * padMult;
 
     // Baseline accel/decel (px/s²). Scenes may override these to define a sharper OFF state;
     // `Infinity` snaps straight to the target.
@@ -519,7 +588,7 @@ export class PlatformerSim {
     if (canJump && wantJump) {
       const fromCoyote = !p.grounded;
       const fromBuffer = !input.jumpJustPressed;
-      p.vy = JUMP_VELOCITY;
+      p.vy = JUMP_VELOCITY * boost;
       p.grounded = false;
       p.jumpCutArmed = true;
       tangentLocked = false;
@@ -696,8 +765,10 @@ export class PlatformerSim {
       if (Math.abs(p.stepVisualY) < 0.05) p.stepVisualY = 0;
     }
 
-    // Attack / Strike
-    if (!anim) {
+    // Attack / Strike (the Aim Assist range replaces the melee swing with a mouse-aimed energy bolt)
+    if (this.scene.aim) {
+      this.updateAim(dt, input);
+    } else if (!anim) {
       if (p.attackCooldown > 0) p.attackCooldown = Math.max(0, p.attackCooldown - dt);
       if (p.attackTimer > 0) p.attackTimer = Math.max(0, p.attackTimer - dt);
 
@@ -801,6 +872,8 @@ export class PlatformerSim {
     this.updateBarriersAndPulse(dt);
     this.updateCoins(dt);
     this.updatePuzzle(dt);
+    this.updateCoreLoop(dt);
+    this.updateSecret(dt);
 
     for (const crate of this.world.crates) {
       if (crate.hitFlash > 0) crate.hitFlash = Math.max(0, crate.hitFlash - dt);
@@ -837,6 +910,209 @@ export class PlatformerSim {
 
     this.updateFootProbe();
     this.updateCamera(viewportWidth);
+  }
+
+  /** Aim Assist range: drones, the mouse/keyboard aim vector, bolt firing, magnetism steering and hit tests. */
+  private updateAim(dt: number, input: SimInput) {
+    const a = this.world.aim;
+    if (!a) return;
+    const w = this.world;
+    const p = w.player;
+    const mx = p.x + p.w / 2;
+    const my = p.y + p.h / 2 + AIM.muzzleDy;
+    a.mx = mx;
+    a.my = my;
+
+    const targets: Vec2[] = [];
+    for (let i = 0; i < a.drones.length; i++) {
+      const pos = droneAt(i, w.time);
+      a.drones[i].x = pos.x;
+      a.drones[i].y = pos.y;
+      if (a.drones[i].hitFlash > 0) a.drones[i].hitFlash = Math.max(0, a.drones[i].hitFlash - dt);
+      targets.push(pos);
+    }
+
+    // Aim vector: cursor in canvas space when the mouse is over the stage, else forward + a slight upward angle
+    if (w.pointer.active) {
+      a.aimAngle = Math.atan2(w.pointer.y - my, w.pointer.x - mx);
+      a.aimSource = 'mouse';
+    } else {
+      const elev = input.jumpHeld ? -0.4 : -0.12;
+      a.aimAngle = Math.atan2(Math.sin(elev), p.facing * Math.cos(elev));
+      a.aimSource = 'keys';
+    }
+    p.facing = Math.cos(a.aimAngle) >= 0 ? 1 : -1;
+
+    a.cooldown = Math.max(0, a.cooldown - dt);
+    a.muzzleFlash = Math.max(0, a.muzzleFlash - dt * 6);
+    if (input.attackJustPressed && a.cooldown <= 0) {
+      a.cooldown = AIM.fireCooldown;
+      a.muzzleFlash = 1;
+      a.shots += 1;
+      a.bolts.push({
+        x: mx + Math.cos(a.aimAngle) * 16,
+        y: my + Math.sin(a.aimAngle) * 16,
+        heading: a.aimAngle,
+        age: 0,
+        lock: -1,
+        trail: [],
+      });
+      if (this.playAudio) soundEngine.playSwing(1.7, 0.55);
+    }
+
+    const params = this.sceneConceptParams('aim-assist-magnetism');
+    const cone = ((params?.cone ?? 12) * Math.PI) / 180;
+    const pull = Math.max(0, Math.min(1, (params?.pull ?? 75) / 100));
+    for (let i = a.bolts.length - 1; i >= 0; i--) {
+      const b = a.bolts[i];
+      b.age += dt;
+      if (params) {
+        const r = steerBolt(b.heading, b.x, b.y, b.lock, targets, cone, pull, dt);
+        b.heading = r.heading;
+        b.lock = r.lock;
+      }
+      const nx = b.x + Math.cos(b.heading) * AIM.boltSpeed * dt;
+      const ny = b.y + Math.sin(b.heading) * AIM.boltSpeed * dt;
+      b.trail.push({ x: b.x, y: b.y });
+      if (b.trail.length > 12) b.trail.shift();
+
+      let done = b.age >= AIM.boltLife || nx < -40 || nx > this.scene.worldWidth + 40 || ny < -60;
+      for (let d = 0; d < a.drones.length && !done; d++) {
+        const dr = a.drones[d];
+        if (segmentHitsCircle(b.x, b.y, nx, ny, dr.x, dr.y, AIM.droneR + AIM.boltR)) {
+          a.hits += 1;
+          dr.hitFlash = 0.3;
+          this.spawnParticles(dr.x, dr.y, '#FFD426', 10, 230);
+          this.spawnParticles(dr.x, dr.y, '#E85D3F', 6, 170);
+          if (this.playAudio) soundEngine.playHit(1.35, 0.8, false);
+          done = true;
+        }
+      }
+      if (!done) {
+        for (const pl of this.scene.platforms) {
+          if (pl.kind !== 'solid' || pl.x < 0) continue;
+          if (nx > pl.x && nx < pl.x + pl.w && ny > pl.y && ny < pl.y + pl.h) {
+            this.spawnParticles(nx, ny, '#B8AA96', 4, 100);
+            done = true;
+            break;
+          }
+        }
+      }
+      if (done) a.bolts.splice(i, 1);
+      else {
+        b.x = nx;
+        b.y = ny;
+      }
+    }
+  }
+
+  /** Core Loop: shard pickup, altar banking, tier upgrades and the live loop phase. */
+  private updateCoreLoop(dt: number) {
+    const c = this.world.core;
+    const def = this.scene.coreLoop;
+    if (!c || !def) return;
+    const params = this.sceneConceptParams('core-loop');
+    const on = params !== null;
+    const scale = Math.max(0.5, Math.min(2, (params?.tempo ?? 100) / 100));
+    const p = this.world.player;
+    c.upgradeFlash = Math.max(0, c.upgradeFlash - dt);
+    c.deadEndFlash = Math.max(0, c.deadEndFlash - dt);
+
+    const striking = p.attackTimer > 0;
+    const hitX = p.facing === 1 ? p.x + p.w - 2 : p.x - 44;
+    for (const sh of c.shards) {
+      if (sh.collected) {
+        sh.respawn -= dt;
+        if (sh.respawn <= 0) {
+          sh.collected = false;
+          sh.age = 0;
+          this.spawnParticles(sh.x, sh.y, '#F59E0B', 5, 70);
+        }
+        continue;
+      }
+      sh.age += dt;
+      const r = sh.high ? 17 : 12;
+      const touched =
+        this.overlaps(p.x, p.y, p.w, p.h, sh.x - r, sh.y - r, r * 2, r * 2) ||
+        (striking && this.overlaps(hitX, p.y - 2, 46, p.h + 4, sh.x - r, sh.y - r, r * 2, r * 2));
+      if (!touched) continue;
+      sh.collected = true;
+      sh.respawn = (sh.high ? 14 : 5) / scale;
+      c.carried += sh.value;
+      c.collectedTotal += sh.value;
+      if (sh.high) c.escalatePending = false;
+      this.spawnParticles(sh.x, sh.y, '#FDE68A', sh.high ? 14 : 8, sh.high ? 240 : 170);
+      if (this.playAudio) soundEngine.playJump(sh.high ? 2.1 : 1.8, 0.45);
+    }
+
+    const altar = def.altar;
+    const atAltar =
+      p.grounded && this.overlaps(p.x, p.y, p.w, p.h, altar.x, altar.y - 30, altar.w, altar.h + 30);
+    c.atAltar = atAltar;
+    if (atAltar && c.carried > 0) {
+      const ax = altar.x + altar.w / 2;
+      if (!on) {
+        // OFF: the altar is a dead end — shards vanish and nothing feeds back into the hero
+        c.carried = 0;
+        c.deadEndFlash = 1.2;
+        this.spawnParticles(ax, altar.y, '#6B7280', 8, 90);
+      } else if (c.tier < CORE_MAX_TIER && c.carried >= CORE_SHARDS_PER_TIER) {
+        c.carried -= CORE_SHARDS_PER_TIER;
+        c.banked += CORE_SHARDS_PER_TIER;
+        c.tier += 1;
+        c.loops += 1;
+        c.upgradeFlash = 1.4;
+        c.escalatePending = c.tier < CORE_MAX_TIER;
+        this.spawnParticles(ax, altar.y - 10, '#F59E0B', 26, 330);
+        this.spawnParticles(ax, altar.y - 10, '#FFFFFF', 10, 220);
+        if (this.playAudio) {
+          soundEngine.playJump(1.5, 0.7);
+          soundEngine.playHit(1.9, 0.7, true);
+        }
+      } else if (c.tier >= CORE_MAX_TIER) {
+        c.banked += c.carried;
+        c.carried = 0;
+        this.spawnParticles(ax, altar.y - 10, '#FDE68A', 10, 200);
+      }
+    }
+
+    let phase: CorePhase = 'ACT';
+    if (!on) {
+      if (c.deadEndFlash > 0) phase = 'DEAD END';
+    } else if (c.upgradeFlash > 0) phase = 'UPGRADE';
+    else if (c.tier < CORE_MAX_TIER && c.carried >= CORE_SHARDS_PER_TIER) phase = 'REWARD';
+    else if (c.escalatePending) phase = 'ESCALATE';
+    c.phase = phase;
+  }
+
+  /** Discoverability: walking into the false wall reveals the alcove; touching the chest opens it. */
+  private updateSecret(dt: number) {
+    const st = this.world.secret;
+    const def = this.scene.secret;
+    if (!st || !def) return;
+    const p = this.world.player;
+    const w = def.wall;
+    const inside = this.overlaps(p.x, p.y, p.w, p.h, w.x, w.y, w.w, w.h);
+    st.inside = inside;
+    if (inside && !st.found) {
+      st.found = true;
+      this.spawnParticles(w.x + 30, p.y + p.h / 2, '#FDE68A', 14, 160);
+      if (this.playAudio) soundEngine.playJump(1.6, 0.4);
+    }
+    const target = inside ? 1 : st.found ? 0.55 : 0;
+    st.reveal += (target - st.reveal) * (1 - Math.exp(-6 * dt));
+    st.chestFlash = Math.max(0, st.chestFlash - dt * 1.4);
+    const c = def.chest;
+    if (!st.chestOpen && this.overlaps(p.x, p.y, p.w, p.h, c.x, c.y, c.w, c.h)) {
+      st.chestOpen = true;
+      st.chestFlash = 1;
+      this.spawnParticles(c.x + c.w / 2, c.y, '#FDE68A', 24, 280);
+      this.spawnParticles(c.x + c.w / 2, c.y, '#F59E0B', 12, 200);
+      if (this.playAudio) {
+        soundEngine.playJump(1.8, 0.6);
+        soundEngine.playHit(2.0, 0.6, true);
+      }
+    }
   }
 
   /** Coin pickup + respawn (Juice scene). Concepts may move live coins (magnet) — pickup uses their current position. */
