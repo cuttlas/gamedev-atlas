@@ -1,4 +1,24 @@
-import { HEFT_FLOOR_Y, RACE_FLOOR_Y, RACE_PADS, RACE_START_X, RACE_WORLD_W, SENT_FLOOR_Y, SENT_WORLD_W, VAULT_FLOOR_Y } from './api';
+import {
+  CHOICE_FLOOR_Y,
+  CHOICE_WORLD_W,
+  DOJO_FLOOR_Y,
+  DOJO_WORLD_W,
+  EMG_FLOOR_Y,
+  EMG_GATE_HOME,
+  EMG_PIT,
+  EMG_WORLD_W,
+  HEFT_FLOOR_Y,
+  MOM_CHASMS,
+  MOM_FLOOR_Y,
+  MOM_WORLD_W,
+  RACE_FLOOR_Y,
+  RACE_PADS,
+  RACE_START_X,
+  RACE_WORLD_W,
+  SENT_FLOOR_Y,
+  SENT_WORLD_W,
+  VAULT_FLOOR_Y,
+} from './api';
 import type { AttackAnim, Coin, CoreLoopDef, CounterPulseDef, Crate, Dummy, Platform, Rect, SecretDef, SlopeSolver, Vec2 } from './api';
 
 export interface ZoneLabel {
@@ -98,6 +118,14 @@ export interface SceneDef {
   riskVault?: boolean;
   /** Looping sprint-and-hurdle race against an AI rival (Rubber-Banding). */
   raceTrack?: boolean;
+  /** Boost-pad runway into a wide chasm (Momentum Preservation). */
+  momentumRun?: boolean;
+  /** Combo dojo with an armoured gong (Feedback Layering). */
+  feedbackDojo?: boolean;
+  /** Fire brazier + wind fan + crate/barrel chain blocking a treasure gate (Emergence). */
+  emergenceChamber?: boolean;
+  /** Three loadout shrines and a split three-route chamber (Meaningful Choice). */
+  choiceChamber?: boolean;
   /** Baseline gravity multiplier for the scene's OFF state (1 = normal; concepts' gravityMult pipelines run on top of it). */
   gravityBase?: number;
 }
@@ -1623,6 +1651,150 @@ export const SCENES_WAVE8: Record<string, SceneDef> = {
 };
 
 Object.assign(SCENES, SCENES_WAVE8);
+
+// ───────────────────────── Wave 9 scene geometry ─────────────────────────
+
+/** Meaningful Choice: tunnel roof / mid-lane floor, hurdles, sky stairs and sky decks. */
+export const CHOICE_SLAB: Rect = { x: 560, y: 330, w: 1140, h: 20 };
+export const CHOICE_WALL: Rect = { x: 900, y: 330, w: 44, h: 90 };
+export const CHOICE_HURDLES: Rect[] = [
+  { x: 820, y: 250, w: 40, h: 80 },
+  { x: 1180, y: 250, w: 40, h: 80 },
+];
+export const CHOICE_STAIRS: Rect[] = [
+  { x: 600, y: 262, w: 70, h: 14 },
+  { x: 700, y: 194, w: 70, h: 14 },
+];
+export const CHOICE_DECKS: Rect[] = [
+  { x: 1040, y: 194, w: 140, h: 14 },
+  { x: 1450, y: 194, w: 140, h: 14 },
+  { x: 1860, y: 194, w: 140, h: 14 },
+];
+
+const MOM_FLOORS: Rect[] = (() => {
+  const out: Rect[] = [];
+  let x = 0;
+  for (const c of MOM_CHASMS) {
+    out.push({ x, y: MOM_FLOOR_Y, w: c.x0 - x, h: 120 });
+    x = c.x1;
+  }
+  out.push({ x, y: MOM_FLOOR_Y, w: MOM_WORLD_W - x, h: 120 });
+  return out;
+})();
+
+export const SCENES_WAVE9: Record<string, SceneDef> = {
+  'momentum-preservation': {
+    id: 'momentum-preservation',
+    worldWidth: MOM_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 140,
+    spawnY: 360,
+    momentumRun: true,
+    platforms: [
+      ...MOM_FLOORS.map((r): Platform => ({ ...r, kind: 'solid' })),
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: MOM_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+    ],
+    dangerZones: MOM_CHASMS.map((c) => ({ x: c.x0, y: MOM_FLOOR_Y, w: c.x1 - c.x0, h: 120 })),
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · MOMENTUM',
+        title: 'THE TURBO CHASM',
+        hint: 'Hit the boost pad at full speed and jump at the edge — does your speed survive the leap?',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'feedback-layering-sound-visual-haptic': {
+    id: 'feedback-layering-sound-visual-haptic',
+    worldWidth: DOJO_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 330,
+    spawnY: 360,
+    feedbackDojo: true,
+    sterileUnless: 'feedback-layering-sound-visual-haptic',
+    platforms: [
+      { x: 0, y: DOJO_FLOOR_Y, w: DOJO_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: DOJO_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · FEEDBACK LAYERS',
+        title: 'THE COMBO DOJO',
+        hint: 'Strike the armoured gong (J / Z / Click) — chain hits and feel every channel land',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  emergence: {
+    id: 'emergence',
+    worldWidth: EMG_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 196,
+    spawnY: 360,
+    emergenceChamber: true,
+    platforms: [
+      { x: 0, y: EMG_FLOOR_Y, w: EMG_PIT.x0, h: 120, kind: 'solid' },
+      { x: EMG_PIT.x1, y: EMG_FLOOR_Y, w: EMG_WORLD_W - EMG_PIT.x1, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: EMG_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+      { ...EMG_GATE_HOME, kind: 'solid', role: 'gate' },
+    ],
+    dangerZones: [{ x: EMG_PIT.x0, y: EMG_FLOOR_Y, w: EMG_PIT.x1 - EMG_PIT.x0, h: 120 }],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · EMERGENCE',
+        title: 'THE SYSTEMIC VAULT',
+        hint: 'Strike the fan switch, then the brazier — let the rules open the gate (no script!)',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'meaningful-choice': {
+    id: 'meaningful-choice',
+    worldWidth: CHOICE_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 44,
+    spawnY: 360,
+    choiceChamber: true,
+    platforms: [
+      { x: 0, y: CHOICE_FLOOR_Y, w: CHOICE_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: CHOICE_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+      { ...CHOICE_SLAB, kind: 'solid' },
+      { ...CHOICE_WALL, kind: 'solid', role: 'stone', hp: 3, maxHp: 3 },
+      ...CHOICE_HURDLES.map((r): Platform => ({ ...r, kind: 'solid' })),
+      ...CHOICE_STAIRS.map((r): Platform => ({ ...r, kind: 'ledge' })),
+      ...CHOICE_DECKS.map((r): Platform => ({ ...r, kind: 'ledge' })),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · MEANINGFUL CHOICE',
+        title: 'THE THREE-ROUTE CHAMBER',
+        hint: 'Equip a shrine (walk onto it, strike it, or press 1 / 2 / 3), then pick a route that fits your build',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+};
+
+Object.assign(SCENES, SCENES_WAVE9);
 
 export function getScene(sceneId: string): SceneDef {
   return SCENES[sceneId] ?? SCENES.sandbox;

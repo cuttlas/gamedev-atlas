@@ -875,6 +875,109 @@ export const BUILT_PROFILER_CONCEPTS: ProfilerConceptModule[] = [
         'Query the platform thermal status (Android ADPF thermal headroom / iOS ProcessInfo.thermalState), cap the frame rate at a sustainable 30/60fps, and scale render resolution or effects before the hardware throttles — treat sustained temperature, not peak fps, as the budget.',
     },
   },
+  {
+    id: 'asset-compression-texture-mesh',
+    shortName: 'Asset Compress',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'assets', label: 'Scene Assets', min: 10, max: 160, step: 5, defaultValue: 80, unit: ' assets' },
+      {
+        id: 'level',
+        label: 'Compression Aggression',
+        min: 1,
+        max: 3,
+        step: 1,
+        defaultValue: 2,
+        unit: '',
+        format: (v) => ['Balanced', 'High', 'Ultra'][Math.round(v) - 1] ?? 'High',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The same 80-asset scene stops being a 2.1 GB VRAM disaster that blows past a 1 GB budget and takes ~14 seconds to stream in — it fits in ~530 MB and loads in ~3.4 seconds, and the textured mesh looks identical.',
+      whyItWorks:
+        'Raw RGBA8 textures cost 32 bits per texel and Float32 vertex buffers cost 48 bytes per vertex. Block compression (BC7 on desktop, ASTC on mobile) stores every 4×4 block of 16 texels in a fixed 16 bytes — 8 bits per texel, 4× smaller — by keeping two quantized endpoint colors plus a per-texel index into the gradient between them. Mesh quantization snaps positions to a 10–16-bit grid over the bounding box and packs normals, shrinking vertices ~3×. Because the GPU samples compressed blocks directly, VRAM, memory bandwidth, disk size and load time all shrink together, for a measured PSNR in the mid-30s dB or better.',
+      tryThis:
+        'With Compression OFF, watch the VRAM bar slam through the red 1 GB budget line and the load strip crawl. Switch ON for the 4× drop. Push Compression Aggression to Ultra (ASTC 6×6, 3.6 bpp) and watch PSNR fall as VRAM falls further. Enable X-Ray to see the live 4×4 block grid on the texture, the two endpoints each block stores, and the exaggerated vertex quantization error vectors.',
+      examples: ['Unreal Engine BC7 / ASTC cooking', 'Unity Crunch & ASTC texture import', 'Basis Universal / KTX2 supercompression', 'Draco and meshopt mesh compression'],
+      promptTip:
+        'Cook textures to BC7 (desktop) or ASTC 6×6 (mobile) with full mip chains, quantize mesh positions to 16-bit and pack normals/tangents (octahedral), and pack the result with a fast entropy codec (Oodle/zstd) so that both VRAM and install size shrink.',
+    },
+  },
+  {
+    id: 'shader-permutations',
+    shortName: 'Shader Variants',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'features', label: 'Active Material Features', min: 2, max: 8, step: 1, defaultValue: 6, unit: ' features' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'A six-feature uber-shader that compiles 256 variants, burns ~20 minutes of build time and bloats the shader cache by ~70 MB collapses to 8 shaders and well under a minute — and every material still renders.',
+      whyItWorks:
+        'Every #ifdef feature doubles the permutation count: N independent features give 2^N variants, multiplied again by light-count and pass variants. Most combinations are never used by any material. Pruning strips combinations no material references, and the cheap toggles (fog, shadows, IBL, clearcoat) become runtime uniforms or specialization constants evaluated by a uniform branch, which is nearly free because every thread of a draw takes the same path. Only features that change the vertex layout or pipeline state (skinning, tangents, alpha clip) stay as real compile-time variants.',
+      tryThis:
+        'Compare the OFF counter (2^N × 4 lights) with ON as you drag Active Material Features from 2 to 8. Click the feature chips to mark features as unused by your content and watch the pruned set shrink. Enable X-Ray for the 2^N variant matrix: bright blue cells are compiled, dim crossed cells are pruned or folded into runtime branches.',
+      examples: ['Unity shader_feature vs multi_compile', 'Unreal Engine static switches & permutation budget', 'Godot ubershaders with specialization constants', 'Vulkan specialization constants'],
+      promptTip:
+        'Audit which feature combinations your materials actually use, strip the rest (shader_feature-style), convert cheap toggles into uniforms or specialization constants, and keep only layout- or state-changing features as compile-time variants.',
+    },
+  },
+  {
+    id: 'register-pressure-occupancy',
+    shortName: 'GPU Occupancy',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'regs', label: 'Registers / Thread', min: 16, max: 128, step: 4, defaultValue: 96, unit: ' VGPRs' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The same pixel shader finishes in about half the GPU time: with 96 registers per thread only 2 of 8 wave slots can fit and the SIMD sits idle waiting on texture fetches; at ~36 registers seven waves are resident and the stalls vanish.',
+      whyItWorks:
+        'A GPU hides memory latency by switching to another resident wave whenever one waits on a texture fetch — but all resident waves must keep their registers on-chip in one shared register file (64 KB here). Registers per thread × 64 lanes × 4 bytes is the footprint of one wave, so a fatter shader means fewer waves fit and fewer candidates exist to hide a ~340-cycle fetch. Packing temporaries into fp16 and shortening live ranges drops the VGPR count, raising occupancy until the fetch latency is fully covered. Occupancy has diminishing returns once stalls disappear.',
+      tryThis:
+        'With Low Pressure OFF, watch the red idle gaps appear between ALU bursts on the SIMD issue timeline. Switch ON and the gaps close as extra waves fill the slots. Drag Registers / Thread from 16 to 128 to see occupancy step down as each wave claims more of the register file. Enable X-Ray for the 16×16 register-file allocation map (including stranded leftover registers) and per-wave latency-hiding lanes.',
+      examples: ['AMD VGPR occupancy in RGP / Radeon GPU Analyzer', 'NVIDIA Nsight Compute achieved occupancy', 'Unreal Engine fp16 half-precision shaders', 'Mobile GPU mediump / fp16 packing'],
+      promptTip:
+        'Inspect VGPR counts with your vendor profiler, use fp16 / mediump for color and normal math, shorten live ranges by reordering loads next to their uses, and split mega-shaders until enough waves fit to cover texture latency.',
+    },
+  },
+  {
+    id: 'crash-reporting',
+    shortName: 'Crash Reporting',
+    category: 'production',
+    color: '#F43F5E',
+    stage: 'profiler',
+    params: [
+      {
+        id: 'fleet',
+        label: 'Fleet Size',
+        min: 1000,
+        max: 100000,
+        step: 1000,
+        defaultValue: 25000,
+        unit: ' players',
+        format: (v) => `${Math.round(v / 1000)}k players`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'A crash stops being a cryptic hex dump nobody can read and becomes a one-line answer — sim.ts:412 in resolveCollision, with the last player actions leading to it — and thousands of identical fleet crashes collapse into three actionable issues.',
+      whyItWorks:
+        'A native crash only records raw instruction addresses, which change on every run because of ASLR. A crash pipeline uploads a minidump with the build ID, then resolves every address against the matching DWARF/PDB symbol files to recover function, file and line. Frames are hashed into a stable signature so identical crashes group into one bucket, and the client attaches breadcrumbs (recent player events) plus GPU/OS metadata. Session tracking gives the crash-free session rate to prioritize by.',
+      tryThis:
+        'With Symbolication OFF, press TRIGGER CRASH and read the raw dump — then watch the fleet feed fill with unique, ungroupable hex lines. Turn it ON and trigger again to see the resolved source line, breadcrumbs and a three-bucket fleet view. Cycle through all three crash types, drag Fleet Size, and enable X-Ray to put raw addresses side by side with their resolved symbols.',
+      examples: ['Sentry', 'Unreal Engine Crash Reporter', 'Firebase Crashlytics', 'Backtrace / BugSplat'],
+      promptTip:
+        'Upload debug symbols (PDB/dSYM/DWARF) for every build in CI, capture minidumps with a build ID, attach the last 20 breadcrumbs and GPU/OS metadata, and group crashes by a hash of the symbolicated top frames.',
+    },
+  },
 ];
 
 export const BUILT_PROFILER_MAP = new Map<string, ProfilerConceptModule>(

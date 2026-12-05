@@ -11697,6 +11697,1693 @@ const ThermalLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
   return <canvas ref={canvasRef} className="stage-canvas" />;
 };
 
+/* ============================================================================
+   SHARED HELPERS (labs 34-37)
+   ============================================================================ */
+const labPanel = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) => {
+  ctx.fillStyle = '#0d0d12';
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = '#282834';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+};
+
+const labText = (
+  ctx: CanvasRenderingContext2D,
+  s: string,
+  x: number,
+  y: number,
+  color: string,
+  font: string,
+  align: CanvasTextAlign = 'left'
+) => {
+  ctx.fillStyle = color;
+  ctx.font = font;
+  ctx.textAlign = align;
+  ctx.fillText(s, x, y);
+  ctx.textAlign = 'left';
+};
+
+const labFit = (ctx: CanvasRenderingContext2D, s: string, maxW: number) => {
+  if (ctx.measureText(s).width <= maxW) return s;
+  let t = s;
+  while (t.length > 1 && ctx.measureText(t + '…').width > maxW) t = t.slice(0, -1);
+  return t + '…';
+};
+
+const labBar = (
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  frac: number,
+  color: string
+) => {
+  ctx.fillStyle = '#14141b';
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, w * clampN(frac, 0, 1), h);
+  ctx.strokeStyle = '#282834';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+};
+
+const labInt = (n: number) => Math.round(n).toLocaleString('en-US');
+const L_LABEL = '700 9px "Silkscreen", monospace';
+const L_MONO = '700 14px "JetBrains Mono", monospace';
+const L_SMALL = '500 10px "JetBrains Mono", monospace';
+const L_BODY = '500 11px "Space Grotesk", sans-serif';
+
+/* ============================================================================
+   LAB 34: ASSET COMPRESSION (BC7 / ASTC block textures + quantized meshes)
+   ============================================================================ */
+// A real mini block codec runs on a 72x72 procedural texture: each block keeps
+// two quantized endpoint colors plus a per-texel index into the gradient between
+// them (the core of BC1/BC7/ASTC). PSNR is measured against the original.
+const AC_TEX = 72;
+const AC_TEX_MB = 24.5; // per asset: 2048^2 RGBA8 albedo w/ mips + small data maps
+const AC_MESH_MB = 1.75; // per asset: ~36k verts x 48 B (Float32 pos/normal/uv/tangent) + indices
+const AC_BUDGET_MB = 1024;
+const AC_DISK_MBPS = 150;
+const AC_DECODE_MBPS = 420;
+const AC_DISK_PACK = 0.7;
+const AC_LON = 28;
+const AC_LAT = 18;
+const AC_LEVELS = [
+  { name: 'Balanced', fmt: 'BC7 + 16-bit mesh', bpp: 8, blk: 4, idxBits: 4, epBits: 7, meshX: 2.0, posBits: 16 },
+  { name: 'High', fmt: 'BC7 + 12-bit packed mesh', bpp: 8, blk: 4, idxBits: 4, epBits: 7, meshX: 3.2, posBits: 12 },
+  { name: 'Ultra', fmt: 'ASTC 6×6 + 9-bit mesh', bpp: 3.56, blk: 6, idxBits: 2, epBits: 6, meshX: 4.8, posBits: 9 },
+];
+
+interface AcTex {
+  data: Uint8ClampedArray;
+  psnr: number;
+  ep0: Uint8ClampedArray;
+  ep1: Uint8ClampedArray;
+}
+interface AcMesh {
+  pos: Float32Array;
+  rms: number;
+  psnr: number;
+}
+
+const acVnoise = (x: number, y: number) => {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const sm = (a: number) => a * a * (3 - 2 * a);
+  const u = sm(x - xi);
+  const v = sm(y - yi);
+  const hh = (i: number, j: number) => hash01(i * 57.3 + j * 113.9);
+  const a = hh(xi, yi);
+  const b = hh(xi + 1, yi);
+  const c = hh(xi, yi + 1);
+  const d = hh(xi + 1, yi + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+};
+
+const acGenTexture = () => {
+  const d = new Uint8ClampedArray(AC_TEX * AC_TEX * 3);
+  for (let y = 0; y < AC_TEX; y++) {
+    for (let x = 0; x < AC_TEX; x++) {
+      const u = x / AC_TEX;
+      const v = y / AC_TEX;
+      const warp = acVnoise(u * 6, v * 6) * 2.4 + acVnoise(u * 14, v * 14) * 0.8;
+      const vein = 0.5 + 0.5 * Math.sin(u * 16 + v * 5 + warp * 3.1);
+      const grain = (hash01(x * 7.7 + y * 131.3) - 0.5) * 5;
+      let r = 28 + vein * vein * 170 + grain;
+      let g = 60 + vein * 150 + grain;
+      let b = 110 + vein * 130 + grain;
+      if (x % 24 === 0 || y % 24 === 0) {
+        r *= 0.82;
+        g *= 0.82;
+        b *= 0.82;
+      }
+      const dx = u - 0.5;
+      const dy = v - 0.5;
+      const glow = Math.exp(-(dx * dx + dy * dy) / 0.006);
+      r += (235 - r) * glow;
+      g += (140 - g) * glow;
+      b += (40 - b) * glow;
+      const i = (y * AC_TEX + x) * 3;
+      d[i] = r;
+      d[i + 1] = g;
+      d[i + 2] = b;
+    }
+  }
+  return d;
+};
+
+const acCompress = (src: Uint8ClampedArray, lv: (typeof AC_LEVELS)[number]): AcTex => {
+  const dst = new Uint8ClampedArray(src.length);
+  const nb = AC_TEX / lv.blk;
+  const ep0 = new Uint8ClampedArray(nb * nb * 3);
+  const ep1 = new Uint8ClampedArray(nb * nb * 3);
+  const levels = 1 << lv.idxBits;
+  const eMax = (1 << lv.epBits) - 1;
+  const qe = (c: number) => (Math.round((c / 255) * eMax) / eMax) * 255;
+  let se = 0;
+  for (let by = 0; by < nb; by++) {
+    for (let bx = 0; bx < nb; bx++) {
+      // principal-axis endpoint fit (what real BC7/ASTC encoders approximate)
+      const mean = [0, 0, 0];
+      const cnt = lv.blk * lv.blk;
+      for (let py = 0; py < lv.blk; py++) {
+        for (let px = 0; px < lv.blk; px++) {
+          const i = ((by * lv.blk + py) * AC_TEX + bx * lv.blk + px) * 3;
+          mean[0] += src[i] / cnt;
+          mean[1] += src[i + 1] / cnt;
+          mean[2] += src[i + 2] / cnt;
+        }
+      }
+      const cov = [0, 0, 0, 0, 0, 0];
+      for (let py = 0; py < lv.blk; py++) {
+        for (let px = 0; px < lv.blk; px++) {
+          const i = ((by * lv.blk + py) * AC_TEX + bx * lv.blk + px) * 3;
+          const a = src[i] - mean[0];
+          const b = src[i + 1] - mean[1];
+          const c = src[i + 2] - mean[2];
+          cov[0] += a * a;
+          cov[1] += a * b;
+          cov[2] += a * c;
+          cov[3] += b * b;
+          cov[4] += b * c;
+          cov[5] += c * c;
+        }
+      }
+      let ax = [0.58, 0.58, 0.58];
+      for (let it = 0; it < 6; it++) {
+        const nx = cov[0] * ax[0] + cov[1] * ax[1] + cov[2] * ax[2];
+        const ny = cov[1] * ax[0] + cov[3] * ax[1] + cov[4] * ax[2];
+        const nz = cov[2] * ax[0] + cov[4] * ax[1] + cov[5] * ax[2];
+        const len = Math.hypot(nx, ny, nz) || 1;
+        ax = [nx / len, ny / len, nz / len];
+      }
+      let tMin = 1e9;
+      let tMax = -1e9;
+      for (let py = 0; py < lv.blk; py++) {
+        for (let px = 0; px < lv.blk; px++) {
+          const i = ((by * lv.blk + py) * AC_TEX + bx * lv.blk + px) * 3;
+          const t = (src[i] - mean[0]) * ax[0] + (src[i + 1] - mean[1]) * ax[1] + (src[i + 2] - mean[2]) * ax[2];
+          if (t < tMin) tMin = t;
+          if (t > tMax) tMax = t;
+        }
+      }
+      const cl255 = (v: number) => clampN(v, 0, 255);
+      const e0 = [0, 1, 2].map((k) => qe(cl255(mean[k] + ax[k] * tMin)));
+      const e1 = [0, 1, 2].map((k) => qe(cl255(mean[k] + ax[k] * tMax)));
+      const dr = [e1[0] - e0[0], e1[1] - e0[1], e1[2] - e0[2]];
+      const den = dr[0] * dr[0] + dr[1] * dr[1] + dr[2] * dr[2] || 1;
+      const bi = (by * nb + bx) * 3;
+      for (let k = 0; k < 3; k++) {
+        ep0[bi + k] = e0[k];
+        ep1[bi + k] = e1[k];
+      }
+      for (let py = 0; py < lv.blk; py++) {
+        for (let px = 0; px < lv.blk; px++) {
+          const i = ((by * lv.blk + py) * AC_TEX + bx * lv.blk + px) * 3;
+          const t = clampN(
+            ((src[i] - e0[0]) * dr[0] + (src[i + 1] - e0[1]) * dr[1] + (src[i + 2] - e0[2]) * dr[2]) / den,
+            0,
+            1
+          );
+          const f = Math.round(t * (levels - 1)) / (levels - 1);
+          for (let k = 0; k < 3; k++) {
+            const val = e0[k] + dr[k] * f;
+            dst[i + k] = val;
+            se += (Math.round(val) - src[i + k]) ** 2;
+          }
+        }
+      }
+    }
+  }
+  const mse = se / src.length;
+  return { data: dst, psnr: mse < 1e-6 ? 99 : 10 * Math.log10((255 * 255) / mse), ep0, ep1 };
+};
+
+const acBuildMesh = () => {
+  const out: Float32Array = new Float32Array((AC_LON + 1) * (AC_LAT + 1) * 3);
+  for (let t = 0; t <= AC_LAT; t++) {
+    const phi = (t / AC_LAT) * Math.PI;
+    for (let i = 0; i <= AC_LON; i++) {
+      const th = (i / AC_LON) * Math.PI * 2;
+      const k = (t * (AC_LON + 1) + i) * 3;
+      out[k] = Math.sin(phi) * Math.cos(th);
+      out[k + 1] = Math.cos(phi);
+      out[k + 2] = Math.sin(phi) * Math.sin(th);
+    }
+  }
+  return out;
+};
+
+const acQuantMesh = (orig: Float32Array, bits: number): AcMesh => {
+  const m = (1 << bits) - 1;
+  const pos = new Float32Array(orig.length);
+  let se = 0;
+  for (let i = 0; i < orig.length; i++) {
+    pos[i] = (Math.round(((orig[i] + 1) / 2) * m) / m) * 2 - 1;
+    se += (pos[i] - orig[i]) ** 2;
+  }
+  const rms = Math.sqrt(se / orig.length);
+  return { pos, rms, psnr: rms < 1e-9 ? 99 : 20 * Math.log10(2 / rms) };
+};
+
+const AssetCompressLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, n: params.assets ?? 80, lv: params.level ?? 2, xray, onReadout });
+  propsRef.current = { enabled, n: params.assets ?? 80, lv: params.level ?? 2, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const swCanvas = document.createElement('canvas');
+    swCanvas.width = AC_TEX;
+    swCanvas.height = AC_TEX;
+    const swCtx = swCanvas.getContext('2d');
+    if (!swCtx) return;
+
+    const src = acGenTexture();
+    const orig = acBuildMesh();
+    const cache = AC_LEVELS.map((lv) => ({ tex: acCompress(src, lv), mesh: acQuantMesh(orig, lv.posBits) }));
+    const nVerts = orig.length / 3;
+    const rx = new Float32Array(nVerts);
+    const ry = new Float32Array(nVerts);
+    const rz = new Float32Array(nVerts);
+    let shownKey = -1;
+    let shown: Uint8ClampedArray = src;
+    const smooth = { vram: 2098, disk: 2098, load: 14 };
+    let time = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      const { enabled: on, n: nRaw, lv: lvRaw, xray: xOn, onReadout: report } = propsRef.current;
+      const n = clampN(Math.round(nRaw), 10, 160);
+      const li = clampN(Math.round(lvRaw), 1, 3) - 1;
+      const lv = AC_LEVELS[li];
+      const cl = cache[li];
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- cost model ---
+      const rawTex = n * AC_TEX_MB;
+      const rawMesh = n * AC_MESH_MB;
+      const rawVram = rawTex + rawMesh;
+      const onVram = (rawTex * lv.bpp) / 32 + rawMesh / lv.meshX;
+      const vramT = on ? onVram : rawVram;
+      const diskT = on ? onVram * AC_DISK_PACK : rawVram;
+      const loadOf = (disk: number, comp: boolean) => disk / AC_DISK_MBPS + (comp ? disk / AC_DECODE_MBPS : 0);
+      const loadT = loadOf(diskT, on);
+      const rawLoad = loadOf(rawVram, false);
+      const ks = 1 - Math.exp(-8 * dt);
+      smooth.vram += (vramT - smooth.vram) * ks;
+      smooth.disk += (diskT - smooth.disk) * ks;
+      smooth.load += (loadT - smooth.load) * ks;
+      const ratio = rawVram / Math.max(1, smooth.vram);
+      const psnrTex = on ? cl.tex.psnr : Infinity;
+
+      // swatch texture (decoded when compression is ON)
+      const key = on ? li + 1 : 0;
+      if (key !== shownKey) {
+        shownKey = key;
+        shown = on ? cl.tex.data : src;
+        const id = swCtx.createImageData(AC_TEX, AC_TEX);
+        for (let i = 0, j = 0; i < shown.length; i += 3, j += 4) {
+          id.data[j] = shown[i];
+          id.data[j + 1] = shown[i + 1];
+          id.data[j + 2] = shown[i + 2];
+          id.data[j + 3] = 255;
+        }
+        swCtx.putImageData(id, 0, 0);
+      }
+
+      // --- layout ---
+      const pad = 18;
+      const top = 92;
+      const ph = Math.max(170, h - 52 - top);
+      const pw = clampN(w * 0.5, 260, 540);
+      labPanel(ctx, pad, top, pw, ph);
+      labText(ctx, 'ASSET INSPECTOR · HERO PROP PREVIEW', pad + 10, top + 16, '#3b82f6', L_LABEL);
+
+      // --- textured mesh preview (real quantized vertices when ON) ---
+      const D = clampN(Math.min(pw * 0.58, ph - 26 - 52), 80, 600);
+      const R = D * 0.46;
+      const cx = pad + 10 + D / 2;
+      const cy = top + 28 + D / 2;
+      const ang = time * 0.55;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const ct = Math.cos(0.38);
+      const st = Math.sin(0.38);
+      const meshPos = on ? cl.mesh.pos : orig;
+      const rot = (x: number, y: number, z: number): [number, number, number] => {
+        const x1 = x * ca + z * sa;
+        const z1 = -x * sa + z * ca;
+        return [x1, y * ct - z1 * st, y * st + z1 * ct];
+      };
+      for (let i = 0; i < nVerts; i++) {
+        const r = rot(meshPos[i * 3], meshPos[i * 3 + 1], meshPos[i * 3 + 2]);
+        rx[i] = r[0];
+        ry[i] = r[1];
+        rz[i] = r[2];
+      }
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(pad + 1, top + 1, pw - 2, ph - 2);
+      ctx.clip();
+      for (let t = 0; t < AC_LAT; t++) {
+        for (let i = 0; i < AC_LON; i++) {
+          const a = t * (AC_LON + 1) + i;
+          const b = a + 1;
+          const c = a + AC_LON + 1;
+          const d = c + 1;
+          const zc = (rz[a] + rz[b] + rz[c] + rz[d]) / 4;
+          if (zc <= 0) continue;
+          const nx = (rx[a] + rx[b] + rx[c] + rx[d]) / 4;
+          const ny = (ry[a] + ry[b] + ry[c] + ry[d]) / 4;
+          const nl = Math.hypot(nx, ny, zc) || 1;
+          const lam = Math.max(0, (-0.45 * nx + 0.55 * ny + 0.7 * zc) / nl);
+          const tx = Math.min(AC_TEX - 1, Math.floor(((i + 0.5) / AC_LON) * AC_TEX));
+          const ty = Math.min(AC_TEX - 1, Math.floor(((t + 0.5) / AC_LAT) * AC_TEX));
+          const ti = (ty * AC_TEX + tx) * 3;
+          const f = 0.22 + 0.95 * lam;
+          const col = `rgb(${Math.min(255, shown[ti] * f) | 0},${Math.min(255, shown[ti + 1] * f) | 0},${Math.min(255, shown[ti + 2] * f) | 0})`;
+          ctx.fillStyle = col;
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 0.6;
+          ctx.beginPath();
+          ctx.moveTo(cx + rx[a] * R, cy - ry[a] * R);
+          ctx.lineTo(cx + rx[b] * R, cy - ry[b] * R);
+          ctx.lineTo(cx + rx[d] * R, cy - ry[d] * R);
+          ctx.lineTo(cx + rx[c] * R, cy - ry[c] * R);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          if (xOn) {
+            ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+            ctx.lineWidth = 0.5;
+            ctx.stroke();
+          }
+        }
+      }
+      if (xOn && on) {
+        // vertex quantization error vectors, exaggerated x150
+        ctx.strokeStyle = '#f45b7a';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        for (let i = 0; i < nVerts; i += 2) {
+          if (rz[i] <= 0) continue;
+          const ox = orig[i * 3];
+          const oy = orig[i * 3 + 1];
+          const oz = orig[i * 3 + 2];
+          const e = rot(
+            ox + (cl.mesh.pos[i * 3] - ox) * 150,
+            oy + (cl.mesh.pos[i * 3 + 1] - oy) * 150,
+            oz + (cl.mesh.pos[i * 3 + 2] - oz) * 150
+          );
+          const o = rot(ox, oy, oz);
+          ctx.moveTo(cx + o[0] * R, cy - o[1] * R);
+          ctx.lineTo(cx + e[0] * R, cy - e[1] * R);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // --- texture swatch ---
+      const swS = clampN(pw - D - 34, 64, ph - 96);
+      const swX = pad + pw - 10 - swS;
+      const swY = top + 28;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(swCanvas, swX, swY, swS, swS);
+      ctx.strokeStyle = '#3b82f6';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(swX + 0.5, swY + 0.5, swS - 1, swS - 1);
+      labText(ctx, 'ALBEDO · 72×72 SWATCH', swX, swY - 6, '#9896a0', L_LABEL);
+      const cell = (swS / AC_TEX) * lv.blk;
+      const nb = AC_TEX / lv.blk;
+      if (xOn) {
+        ctx.strokeStyle = on ? 'rgba(34,211,238,0.55)' : 'rgba(150,150,160,0.25)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let k = 1; k < nb; k++) {
+          ctx.moveTo(swX + k * cell, swY);
+          ctx.lineTo(swX + k * cell, swY + swS);
+          ctx.moveTo(swX, swY + k * cell);
+          ctx.lineTo(swX + swS, swY + k * cell);
+        }
+        ctx.stroke();
+        if (on) {
+          const bi = Math.floor(time * 3) % (nb * nb);
+          const bx = bi % nb;
+          const by = Math.floor(bi / nb);
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(swX + bx * cell, swY + by * cell, cell, cell);
+          const e0 = cl.tex.ep0;
+          const e1 = cl.tex.ep1;
+          const o = bi * 3;
+          const sy = swY + swS + 8;
+          ctx.fillStyle = `rgb(${e0[o]},${e0[o + 1]},${e0[o + 2]})`;
+          ctx.fillRect(swX, sy, 22, 12);
+          ctx.fillStyle = `rgb(${e1[o]},${e1[o + 1]},${e1[o + 2]})`;
+          ctx.fillRect(swX + swS - 22, sy, 22, 12);
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(swX + 0.5, sy + 0.5, 21, 11);
+          ctx.strokeRect(swX + swS - 21.5, sy + 0.5, 21, 11);
+          const grad = ctx.createLinearGradient(swX + 26, 0, swX + swS - 26, 0);
+          grad.addColorStop(0, `rgb(${e0[o]},${e0[o + 1]},${e0[o + 2]})`);
+          grad.addColorStop(1, `rgb(${e1[o]},${e1[o + 1]},${e1[o + 2]})`);
+          ctx.fillStyle = grad;
+          ctx.fillRect(swX + 26, sy + 3, Math.max(4, swS - 52), 6);
+          labText(ctx, `BLOCK ${bi}: 2 ENDPOINTS + ${lv.blk * lv.blk}×${lv.idxBits}-BIT INDICES`, swX, sy + 26, '#22d3ee', L_LABEL);
+        }
+      }
+
+      // --- inspector footer ---
+      const fy = top + ph - 36;
+      ctx.fillStyle = '#282834';
+      ctx.fillRect(pad + 10, fy - 8, pw - 20, 1);
+      ctx.font = L_SMALL;
+      if (xOn) {
+        const blockTxt = on
+          ? `${lv.blk}×${lv.blk} px × 32 bpp = ${lv.blk * lv.blk * 4} B → 16 B (${lv.bpp} bpp)`
+          : `RAW RGBA8: ${lv.blk}×${lv.blk} block = ${lv.blk * lv.blk * 4} B stored verbatim`;
+        const meshTxt = on
+          ? `MESH ${Math.round(48 / lv.meshX)} B/vtx = ${Math.round(384 / lv.meshX)} bpv · ${lv.posBits}-bit pos · err ${(cl.mesh.rms * 50).toFixed(4)}% bbox · ${cl.mesh.psnr.toFixed(1)} dB`
+          : 'MESH 48 B/vtx = 384 bpv · Float32 · err 0 (lossless, ×150 error vectors hidden)';
+        labText(ctx, labFit(ctx, blockTxt + (on ? ` · TEX ${cl.tex.psnr.toFixed(1)} dB` : ''), pw - 24), pad + 12, fy + 8, '#22d3ee', L_SMALL);
+        labText(ctx, labFit(ctx, meshTxt, pw - 24), pad + 12, fy + 24, on ? '#f45b7a' : '#9896a0', L_SMALL);
+      } else {
+        labText(
+          ctx,
+          labFit(ctx, on ? `${lv.fmt} · ${lv.bpp} bpp textures · visually identical` : 'UNCOMPRESSED · RGBA8 32 bpp textures + Float32 vertex buffers', pw - 24),
+          pad + 12,
+          fy + 8,
+          on ? '#34d399' : '#f45b7a',
+          L_SMALL
+        );
+        labText(ctx, 'Enable X-RAY for the block grid + vertex error vectors', pad + 12, fy + 24, '#6b6b76', L_SMALL);
+      }
+
+      // --- right panel: bars ---
+      const rxp = pad + pw + 16;
+      const rw = Math.max(160, w - pad - rxp);
+      const gH = clampN((ph - 70) / 3, 54, 74);
+      const groups = [
+        {
+          label: 'VRAM FOOTPRINT (MB)',
+          val: smooth.vram,
+          raw: rawVram,
+          scale: Math.max(rawVram * 1.12, AC_BUDGET_MB * 1.1),
+          col: smooth.vram > AC_BUDGET_MB ? '#f45b7a' : '#34d399',
+          text: `${labInt(smooth.vram)} MB`,
+          sub:
+            smooth.vram > AC_BUDGET_MB
+              ? `OVER 1 GB BUDGET BY ${labInt(smooth.vram - AC_BUDGET_MB)} MB`
+              : `${((smooth.vram / AC_BUDGET_MB) * 100).toFixed(0)}% OF 1 GB BUDGET`,
+          budget: true,
+        },
+        {
+          label: 'DISK PACKAGE SIZE (MB)',
+          val: smooth.disk,
+          raw: rawVram,
+          scale: Math.max(rawVram * 1.12, 1),
+          col: on ? '#3b82f6' : '#f5b82e',
+          text: `${labInt(smooth.disk)} MB`,
+          sub: on ? `BLOCK-COMPRESSED + ENTROPY PACKED (×${(rawVram / Math.max(1, smooth.disk)).toFixed(1)})` : 'RAW PIXELS & FLOATS ON DISK',
+          budget: false,
+        },
+        {
+          label: 'LOAD TIME (s)',
+          val: smooth.load,
+          raw: rawLoad,
+          scale: Math.max(rawLoad * 1.12, 1),
+          col: smooth.load > 8 ? '#f45b7a' : smooth.load > 5 ? '#f5b82e' : '#34d399',
+          text: `${smooth.load.toFixed(1)} s`,
+          sub: on ? `READ ${(diskT / AC_DISK_MBPS).toFixed(1)}s + DECODE ${(diskT / AC_DECODE_MBPS).toFixed(1)}s @ ${AC_DISK_MBPS} MB/s` : `STREAMING ${labInt(rawVram)} MB @ ${AC_DISK_MBPS} MB/s`,
+          budget: false,
+        },
+      ];
+      groups.forEach((g, k) => {
+        const gy = top + k * (gH + 6);
+        labPanel(ctx, rxp, gy, rw, gH);
+        labText(ctx, g.label, rxp + 10, gy + 16, '#9896a0', L_LABEL);
+        labText(ctx, g.text, rxp + rw - 10, gy + 18, g.col, L_MONO, 'right');
+        const bx = rxp + 10;
+        const bw = rw - 20;
+        const by = gy + 26;
+        labBar(ctx, bx, by, bw, 14, g.val / g.scale, g.col);
+        if (on) {
+          ctx.strokeStyle = 'rgba(244,91,122,0.8)';
+          ctx.lineWidth = 1;
+          const gx = bx + bw * clampN(g.raw / g.scale, 0, 1);
+          ctx.beginPath();
+          ctx.moveTo(gx, by - 3);
+          ctx.lineTo(gx, by + 17);
+          ctx.stroke();
+        }
+        if (g.budget) {
+          const gx = bx + bw * clampN(AC_BUDGET_MB / g.scale, 0, 1);
+          ctx.strokeStyle = '#f45b7a';
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(gx, by - 4);
+          ctx.lineTo(gx, by + 18);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          labText(ctx, '1 GB', gx, by + 29, '#f45b7a', L_LABEL, 'center');
+        }
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, g.sub, rw - 20), bx, gy + gH - 6, g.col === '#34d399' || g.col === '#3b82f6' ? '#9896a0' : g.col, L_SMALL);
+      });
+      // stream-in strip
+      const sy = top + 3 * (gH + 6);
+      const sh = Math.max(40, top + ph - sy);
+      labPanel(ctx, rxp, sy, rw, sh);
+      labText(ctx, 'STREAM-IN (0.35× REAL TIME)', rxp + 10, sy + 16, '#9896a0', L_LABEL);
+      const dur = Math.max(0.5, smooth.load * 0.35);
+      const prog = clampN((time % (dur + 0.6)) / dur, 0, 1);
+      labBar(ctx, rxp + 10, sy + 24, rw - 20, 12, prog, on ? '#3b82f6' : '#f5b82e');
+      labText(ctx, `${labInt(prog * smooth.disk)} / ${labInt(smooth.disk)} MB`, rxp + rw - 10, sy + 16, '#c9c7d0', L_SMALL, 'right');
+
+      // --- telemetry ---
+      const sY = h - 40;
+      const colW = (w - 36 - 3 * 14) / 4;
+      statRow(ctx, 18, sY, colW, 'VRAM', `${labInt(smooth.vram)} MB`, smooth.vram > AC_BUDGET_MB ? '#f45b7a' : '#34d399', smooth.vram / (rawVram * 1.1));
+      statRow(ctx, 18 + (colW + 14), sY, colW, 'COMPRESSION RATIO', `${ratio.toFixed(1)}×`, ratio > 2 ? '#34d399' : '#f5b82e', ratio / 12);
+      statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'LOAD TIME', `${smooth.load.toFixed(1)} s`, smooth.load > 8 ? '#f45b7a' : '#34d399', smooth.load / (rawLoad * 1.1));
+      statRow(ctx, 18 + 3 * (colW + 14), sY, colW, 'PSNR', psnrTex === Infinity ? '∞ dB' : `${psnrTex.toFixed(1)} dB`, psnrTex === Infinity || psnrTex > 38 ? '#34d399' : '#f5b82e', psnrTex === Infinity ? 1 : psnrTex / 60);
+
+      drawLabHeader(
+        ctx,
+        `SCENE · ${n} ASSETS · 2048² ALBEDO + 36k-VERT MESH EACH`,
+        on ? `${lv.fmt.toUpperCase()} · ${ratio.toFixed(1)}× SMALLER` : 'UNCOMPRESSED RAW · RGBA8 + FLOAT32 VERTICES',
+        on ? 'Block-compressed textures and quantized meshes look the same but slash VRAM and load time.' : 'Raw 32 bpp texels and 48 B vertices bloat VRAM past the budget and crawl off the disk.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          `${on ? lv.name + ' ' + lv.fmt : 'Uncompressed RGBA8'} · VRAM ${labInt(smooth.vram)} MB · disk ${labInt(smooth.disk)} MB · load ${smooth.load.toFixed(1)}s · ${ratio.toFixed(1)}× · PSNR ${psnrTex === Infinity ? '∞' : psnrTex.toFixed(1) + ' dB'}`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 35: SHADER PERMUTATIONS (uber-shader feature matrix, pruning & runtime branches)
+   ============================================================================ */
+const SP_FEATS = ['NormalMap', 'Shadows', 'Fog', 'Skinning', 'IBL', 'Clearcoat', 'AlphaClip', 'Detail'];
+// Structural features change vertex layout / pipeline state and must stay compile-time variants.
+const SP_STRUCT = [true, false, false, true, false, false, true, false];
+const SP_LIGHTS = 4;
+// Real material table: bit i = uses SP_FEATS[i]
+const SP_MATS = [
+  { name: 'Hero (skinned PBR)', mask: 1 | 2 | 4 | 8 | 16 },
+  { name: 'Hair cards', mask: 1 | 2 | 4 | 8 | 64 },
+  { name: 'Cloth (no normals)', mask: 2 | 4 | 8 },
+  { name: 'Static props', mask: 1 | 2 | 4 | 16 },
+  { name: 'Terrain', mask: 1 | 2 | 4 | 128 },
+  { name: 'Car paint', mask: 1 | 2 | 16 | 32 },
+  { name: 'Foliage', mask: 2 | 4 | 64 },
+  { name: 'Glass', mask: 2 | 16 },
+  { name: 'Decals', mask: 1 | 4 },
+];
+
+const spCompiled = (n: number, used: boolean[]) => {
+  const full = (1 << n) - 1;
+  let usedMask = 0;
+  let structMask = 0;
+  for (let i = 0; i < n; i++) {
+    if (used[i]) usedMask |= 1 << i;
+    if (SP_STRUCT[i]) structMask |= 1 << i;
+  }
+  const keys = new Set<number>();
+  SP_MATS.forEach((m) => keys.add(m.mask & full & usedMask & structMask));
+  const passes = used[1] ? 2 : 1;
+  return { keys, passes, count: keys.size * passes };
+};
+
+const ShaderPermLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, n: params.features ?? 6, xray, onReadout });
+  propsRef.current = { enabled, n: params.features ?? 6, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const used = SP_FEATS.map(() => true);
+    const chips = SP_FEATS.map(() => ({ x: 0, y: 0, w: 0, h: 0 }));
+    const smooth = { build: 19.6, cache: 69, count: 256 };
+    let flash = -1;
+    let flashT = 0;
+    let time = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+
+    const onDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const n = clampN(Math.round(propsRef.current.n), 2, 8);
+      for (let i = 0; i < n; i++) {
+        const c = chips[i];
+        if (mx >= c.x && mx <= c.x + c.w && my >= c.y && my <= c.y + c.h) {
+          used[i] = !used[i];
+          flash = i;
+          flashT = performance.now();
+          return;
+        }
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      const { enabled: on, n: nRaw, xray: xOn, onReadout: report } = propsRef.current;
+      const n = clampN(Math.round(nRaw), 2, 8);
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- model ---
+      const comp = spCompiled(n, used);
+      const naive = (1 << n) * SP_LIGHTS;
+      const count = on ? comp.count : naive;
+      const secPer = 2.2 + 0.4 * n;
+      const mbPer = 0.12 + 0.025 * n;
+      const buildMin = (count * secPer) / 60;
+      const cacheMB = count * mbPer;
+      const rawBuild = (naive * secPer) / 60;
+      const rawCache = naive * mbPer;
+      const ks = 1 - Math.exp(-8 * dt);
+      smooth.build += (buildMin - smooth.build) * ks;
+      smooth.cache += (cacheMB - smooth.cache) * ks;
+      smooth.count += (count - smooth.count) * ks;
+      const reduction = (1 - count / naive) * 100;
+      const nStruct = SP_STRUCT.slice(0, n).filter(Boolean).length;
+
+      // --- feature chips ---
+      const pad = 18;
+      const top = 92;
+      labText(ctx, 'UBER-SHADER FEATURE MATRIX · CLICK A FEATURE TO MARK IT USED / UNUSED BY YOUR CONTENT', pad, top + 8, '#9896a0', L_LABEL);
+      const gap = 8;
+      const chipW = clampN((w - 2 * pad - (n - 1) * gap) / n, 64, 150);
+      const chipY = top + 16;
+      for (let i = 0; i < SP_FEATS.length; i++) {
+        const c = chips[i];
+        if (i >= n) {
+          c.w = 0;
+          c.h = 0;
+          continue;
+        }
+        c.x = pad + i * (chipW + gap);
+        c.y = chipY;
+        c.w = chipW;
+        c.h = 38;
+        const hot = flash === i && now - flashT < 160;
+        ctx.fillStyle = hot ? '#3b82f6' : used[i] ? '#13203a' : '#101015';
+        ctx.fillRect(c.x, c.y, c.w, c.h);
+        ctx.strokeStyle = used[i] ? '#3b82f6' : '#34343f';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(c.x, c.y, c.w, c.h);
+        ctx.font = '700 10px "Silkscreen", monospace';
+        labText(ctx, labFit(ctx, SP_FEATS[i], c.w - 12), c.x + 7, c.y + 16, used[i] ? '#ffffff' : '#6b6b76', '700 10px "Silkscreen", monospace');
+        const tag = !used[i] ? 'UNUSED · STRIPPED' : on ? (SP_STRUCT[i] ? 'VARIANT' : 'UNIFORM BRANCH') : '#ifdef ×2';
+        const tagCol = !used[i] ? '#6b6b76' : on ? (SP_STRUCT[i] ? '#f5b82e' : '#22d3ee') : '#f45b7a';
+        ctx.font = '700 8px "Silkscreen", monospace';
+        labText(ctx, labFit(ctx, tag, c.w - 12), c.x + 7, c.y + 31, tagCol, '700 8px "Silkscreen", monospace');
+      }
+
+      // --- formula strip ---
+      const fy = chipY + 46;
+      labPanel(ctx, pad, fy, w - 2 * pad, 40);
+      if (on) {
+        labText(ctx, `PRUNED: ${comp.keys.size} STRUCTURAL × ${comp.passes} PASS${comp.passes > 1 ? 'ES' : ''} = ${comp.count} SHADERS`, pad + 12, fy + 17, '#3b82f6', '700 15px "JetBrains Mono", monospace');
+        labText(ctx, `${n - nStruct} cheap toggles → runtime uniforms / specialization constants · ${SP_MATS.length} materials`, pad + 12, fy + 33, '#9896a0', L_SMALL);
+      } else {
+        labText(ctx, `2^${n} = ${1 << n} COMBOS × ${SP_LIGHTS} LIGHT COUNTS = ${naive} PSOs`, pad + 12, fy + 17, '#f45b7a', '700 15px "JetBrains Mono", monospace');
+        labText(ctx, 'every #ifdef permutation compiled eagerly — most are never used by any material', pad + 12, fy + 33, '#9896a0', L_SMALL);
+      }
+
+      // --- main area ---
+      const my0 = fy + 48;
+      const mh = Math.max(120, h - 52 - my0);
+      const lw = clampN(w * 0.56, 240, 640);
+      labPanel(ctx, pad, my0, lw, mh);
+      if (xOn) {
+        labText(ctx, `VARIANT MATRIX · 2^${n} = ${1 << n} FEATURE MASKS`, pad + 10, my0 + 16, '#22d3ee', L_LABEL);
+        const cols = 1 << Math.ceil(n / 2);
+        const rows = 1 << Math.floor(n / 2);
+        const aw = lw - 20;
+        const ah = mh - 56;
+        const cs = Math.max(3, Math.floor(Math.min(aw / cols, ah / rows)));
+        const ox = pad + 10 + (aw - cs * cols) / 2;
+        const oy = my0 + 26;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const mask = r * cols + c;
+            const x = ox + c * cs;
+            const y = oy + r * cs;
+            const live = on ? comp.keys.has(mask) : true;
+            if (on && live) {
+              ctx.fillStyle = '#3b82f6';
+              ctx.fillRect(x, y, cs - 1, cs - 1);
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 1;
+              ctx.strokeRect(x + 0.5, y + 0.5, cs - 2, cs - 2);
+            } else if (!on) {
+              ctx.fillStyle = `rgba(245,184,46,${0.5 + 0.4 * hash01(mask * 3.1)})`;
+              ctx.fillRect(x, y, cs - 1, cs - 1);
+            } else {
+              ctx.fillStyle = '#16161d';
+              ctx.fillRect(x, y, cs - 1, cs - 1);
+              if (cs >= 7) {
+                ctx.strokeStyle = '#34343f';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(x + 1.5, y + 1.5);
+                ctx.lineTo(x + cs - 2.5, y + cs - 2.5);
+                ctx.moveTo(x + cs - 2.5, y + 1.5);
+                ctx.lineTo(x + 1.5, y + cs - 2.5);
+                ctx.stroke();
+              }
+            }
+          }
+        }
+        ctx.font = L_SMALL;
+        labText(
+          ctx,
+          on ? `■ ${comp.keys.size} compiled (×${comp.passes} passes)   ☒ ${(1 << n) - comp.keys.size} pruned / folded into runtime branches` : `■ all ${1 << n} masks compiled × ${SP_LIGHTS} lights — nothing pruned`,
+          pad + 10,
+          my0 + mh - 10,
+          on ? '#3b82f6' : '#f5b82e',
+          L_SMALL
+        );
+      } else {
+        labText(ctx, on ? 'COMPILE FARM · ONLY WHAT SHIPS' : 'COMPILE FARM · EVERY PERMUTATION', pad + 10, my0 + 16, on ? '#3b82f6' : '#f5b82e', L_LABEL);
+        const aw = lw - 20;
+        const ah = mh - 56;
+        const side = Math.floor(clampN(Math.sqrt((aw * ah) / Math.max(1, count)), 3, 26));
+        const cols = Math.max(1, Math.floor(aw / side));
+        const dur = clampN(buildMin * 0.45, 0.9, 10);
+        const prog = clampN((time % (dur + 0.9)) / dur, 0, 1);
+        const done = Math.floor(prog * count);
+        for (let i = 0; i < count; i++) {
+          const x = pad + 10 + (i % cols) * side;
+          const y = my0 + 26 + Math.floor(i / cols) * side;
+          if (y + side > my0 + mh - 24) break;
+          ctx.fillStyle = i < done ? (on ? '#3b82f6' : '#f5b82e') : i === done ? '#ffffff' : '#1a1a22';
+          ctx.fillRect(x, y, side - 1, side - 1);
+        }
+        labText(ctx, `${labInt(done)} / ${count} COMPILED`, pad + 10, my0 + mh - 10, '#c9c7d0', L_SMALL);
+      }
+
+      // --- right: bars ---
+      const rxp = pad + lw + 16;
+      const rw = Math.max(160, w - pad - rxp);
+      const gH = clampN((mh - 62) / 2, 56, 80);
+      const groups = [
+        {
+          label: 'BUILD TIME (min)',
+          val: smooth.build,
+          raw: rawBuild,
+          col: smooth.build > 5 ? '#f45b7a' : '#34d399',
+          text: `${smooth.build.toFixed(1)} min`,
+          sub: `${labInt(smooth.count)} shaders × ${secPer.toFixed(1)} s`,
+        },
+        {
+          label: 'SHADER CACHE / INSTALL (MB)',
+          val: smooth.cache,
+          raw: rawCache,
+          col: smooth.cache > 30 ? '#f45b7a' : '#34d399',
+          text: `${smooth.cache.toFixed(1)} MB`,
+          sub: `${mbPer.toFixed(2)} MB per compiled PSO`,
+        },
+      ];
+      groups.forEach((g, k) => {
+        const gy = my0 + k * (gH + 6);
+        labPanel(ctx, rxp, gy, rw, gH);
+        labText(ctx, g.label, rxp + 10, gy + 16, '#9896a0', L_LABEL);
+        labText(ctx, g.text, rxp + rw - 10, gy + 18, g.col, L_MONO, 'right');
+        const scale = Math.max(g.raw * 1.1, 0.1);
+        labBar(ctx, rxp + 10, gy + 26, rw - 20, 14, g.val / scale, g.col);
+        if (on) {
+          const gx = rxp + 10 + (rw - 20) * clampN(g.raw / scale, 0, 1);
+          ctx.strokeStyle = 'rgba(244,91,122,0.8)';
+          ctx.beginPath();
+          ctx.moveTo(gx, gy + 23);
+          ctx.lineTo(gx, gy + 43);
+          ctx.stroke();
+        }
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, g.sub, rw - 20), rxp + 10, gy + gH - 6, '#9896a0', L_SMALL);
+      });
+      const ry = my0 + 2 * (gH + 6);
+      const rh = Math.max(40, my0 + mh - ry);
+      labPanel(ctx, rxp, ry, rw, rh);
+      labText(ctx, 'REDUCTION VS NAIVE', rxp + 10, ry + 16, '#9896a0', L_LABEL);
+      labText(ctx, on ? `-${reduction.toFixed(1)}%` : '0%', rxp + rw - 10, ry + 20, on ? '#34d399' : '#f45b7a', '700 18px "JetBrains Mono", monospace', 'right');
+      labText(ctx, labFit(ctx, `${naive} → ${count} compiled PSOs`, rw - 20), rxp + 10, ry + rh - 8, '#9896a0', L_SMALL);
+
+      // --- telemetry ---
+      const sY = h - 40;
+      const colW = (w - 36 - 3 * 14) / 4;
+      statRow(ctx, 18, sY, colW, 'COMPILED VARIANTS', `${labInt(count)}`, count > 40 ? '#f45b7a' : '#34d399', count / naive);
+      statRow(ctx, 18 + (colW + 14), sY, colW, 'BUILD TIME', `${smooth.build.toFixed(1)} min`, smooth.build > 5 ? '#f45b7a' : '#34d399', smooth.build / (rawBuild * 1.1));
+      statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'CACHE SIZE', `${smooth.cache.toFixed(1)} MB`, smooth.cache > 30 ? '#f45b7a' : '#34d399', smooth.cache / (rawCache * 1.1));
+      statRow(ctx, 18 + 3 * (colW + 14), sY, colW, 'REDUCTION', `${reduction.toFixed(1)}%`, reduction > 50 ? '#34d399' : '#f5b82e', reduction / 100);
+
+      drawLabHeader(
+        ctx,
+        `SCENE · ${n}-FEATURE UBER-SHADER · ${SP_MATS.length} MATERIALS`,
+        on ? 'PRUNED + DYNAMIC BRANCHING · ONLY STRUCTURAL VARIANTS COMPILE' : 'NAIVE STATIC #ifdef EXPLOSION · 2^N × LIGHTS',
+        on ? 'Dead combinations are stripped and cheap toggles become runtime uniforms.' : 'Every permutation is compiled eagerly — build time and install size explode.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          `${on ? 'Pruned' : 'Naive'} · ${n} features · ${count} variants · build ${buildMin.toFixed(1)} min · cache ${cacheMB.toFixed(1)} MB · ${on ? '-' + reduction.toFixed(1) + '%' : 'no reduction'}`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 36: REGISTER PRESSURE / OCCUPANCY (SM register file + latency hiding)
+   ============================================================================ */
+// A real cycle-stepped wave scheduler: each resident wave issues RP_A ALU ticks,
+// then waits RP_L ticks on a texture fetch. The SIMD issues from any ready wave;
+// when none is ready the tick is a stall. Resident waves = floor(regfile / footprint).
+const RP_COLORS = ['#3b82f6', '#34d399', '#f59e0b', '#e879f9', '#22d3ee', '#fb7185', '#a78bfa', '#84cc16'];
+const RP_REGFILE = 16384; // 64 KB of 32-bit registers
+const RP_WAVE = 64; // lanes per wave (wave64)
+const RP_MAXW = 8;
+const RP_A = 10;
+const RP_L = 34;
+const RP_TPS = 120;
+const RP_HIST = 240;
+const RP_BASE_MS = 4.1;
+const RP_FIXED_MS = 1.0;
+const rpAlloc = (r: number) => Math.ceil(r / 4) * 4;
+const rpWaves = (r: number) => Math.max(1, Math.min(RP_MAXW, Math.floor(RP_REGFILE / (rpAlloc(r) * RP_WAVE))));
+
+const RegisterPressureLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, regs: params.regs ?? 96, xray, onReadout });
+  propsRef.current = { enabled, regs: params.regs ?? 96, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    let waves: Array<{ rem: number; wait: number }> = [];
+    let cur = -1;
+    let tickAcc = 0;
+    let wCount = -1;
+    const issue = new Int8Array(RP_HIST).fill(-2);
+    const lanes = Array.from({ length: RP_MAXW }, () => new Int8Array(RP_HIST).fill(-1));
+    const smooth = { stall: 0.55, regs: 96 };
+    let time = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+
+    const initWaves = (W: number) => {
+      wCount = W;
+      cur = -1;
+      waves = Array.from({ length: W }, (_, k) => ({ rem: RP_A, wait: k === 0 ? 0 : (k * 13) % RP_L }));
+    };
+    const tick = () => {
+      const W = waves.length;
+      for (const wv of waves) if (wv.wait > 0) wv.wait--;
+      let pick = -1;
+      if (cur >= 0 && cur < W && waves[cur].wait === 0) pick = cur;
+      else {
+        for (let k = 1; k <= W; k++) {
+          const j = (Math.max(cur, 0) + k) % W;
+          if (waves[j].wait === 0) {
+            pick = j;
+            break;
+          }
+        }
+      }
+      issue.copyWithin(0, 1);
+      issue[RP_HIST - 1] = pick;
+      for (let j = 0; j < RP_MAXW; j++) {
+        lanes[j].copyWithin(0, 1);
+        lanes[j][RP_HIST - 1] = j >= W ? -1 : j === pick ? 1 : waves[j].wait > 0 ? 0 : 2;
+      }
+      if (pick >= 0) {
+        const wv = waves[pick];
+        wv.rem--;
+        if (wv.rem === 0) {
+          wv.wait = RP_L;
+          wv.rem = RP_A;
+        }
+        cur = pick;
+      }
+    };
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      const { enabled: on, regs: rRaw, xray: xOn, onReadout: report } = propsRef.current;
+      const regsBase = clampN(Math.round(rRaw), 16, 128);
+      const regs = on ? Math.max(16, Math.round(regsBase * 0.34)) : regsBase;
+      const alloc = rpAlloc(regs);
+      const W = rpWaves(regs);
+      if (W !== wCount) initWaves(W);
+      tickAcc += dt * RP_TPS;
+      while (tickAcc >= 1) {
+        tick();
+        tickAcc -= 1;
+      }
+      let stalls = 0;
+      let seen = 0;
+      for (let t = 0; t < RP_HIST; t++) {
+        if (issue[t] === -2) continue;
+        seen++;
+        if (issue[t] === -1) stalls++;
+      }
+      const stallT = seen ? stalls / seen : 0.5;
+      const ks = 1 - Math.exp(-6 * dt);
+      smooth.stall += (stallT - smooth.stall) * ks;
+      smooth.regs += (regs - smooth.regs) * ks;
+      const util = clampN(1 - smooth.stall, 0.15, 1);
+      const gpuMs = RP_FIXED_MS + RP_BASE_MS / util;
+      const occ = W / RP_MAXW;
+      const strandedCells = 256 - W * alloc;
+
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- wave slots row ---
+      const pad = 18;
+      const top = 92;
+      labText(ctx, `SM · 64 KB REGISTER FILE · ${RP_MAXW} WAVE SLOTS (wave${RP_WAVE})`, pad, top + 8, '#9896a0', L_LABEL);
+      const gap = 8;
+      const sw = (w - 2 * pad - (RP_MAXW - 1) * gap) / RP_MAXW;
+      const sy = top + 16;
+      const sh = 48;
+      for (let j = 0; j < RP_MAXW; j++) {
+        const x = pad + j * (sw + gap);
+        if (j < W) {
+          const st = lanes[j][RP_HIST - 1];
+          ctx.globalAlpha = st === 1 ? 1 : st === 2 ? 0.6 : 0.3;
+          ctx.fillStyle = RP_COLORS[j];
+          ctx.fillRect(x, sy, sw, sh);
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = RP_COLORS[j];
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(x + 0.5, sy + 0.5, sw - 1, sh - 1);
+          labText(ctx, `WAVE ${j}`, x + 8, sy + 18, '#ffffff', '700 10px "Silkscreen", monospace');
+          labText(ctx, st === 1 ? 'ISSUING ALU' : st === 2 ? 'READY' : 'WAIT · TEXTURE', x + 8, sy + 36, st === 0 ? '#c9c7d0' : '#ffffff', '700 8px "Silkscreen", monospace');
+        } else {
+          ctx.fillStyle = '#101015';
+          ctx.fillRect(x, sy, sw, sh);
+          ctx.strokeStyle = '#34343f';
+          ctx.setLineDash([3, 3]);
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x + 0.5, sy + 0.5, sw - 1, sh - 1);
+          ctx.setLineDash([]);
+          labText(ctx, `SLOT ${j}`, x + 8, sy + 18, '#4a4a56', '700 10px "Silkscreen", monospace');
+          labText(ctx, 'NO REGISTERS', x + 8, sy + 36, '#7a3a48', '700 8px "Silkscreen", monospace');
+        }
+      }
+
+      // --- lower area: register map (xray) + timeline ---
+      const ay = sy + sh + 14;
+      const ah = Math.max(120, h - 52 - ay);
+      let tlx = pad;
+      let tlw = w - 2 * pad;
+      if (xOn) {
+        const mw = clampN(Math.min(w * 0.34, ah - 20 + 20), 200, 360);
+        labPanel(ctx, pad, ay, mw, ah);
+        labText(ctx, 'REGISTER FILE MAP · 64 KB', pad + 10, ay + 16, '#22d3ee', L_LABEL);
+        const cs = Math.max(4, Math.floor(Math.min((mw - 20) / 16, (ah - 66) / 16)));
+        const mx = pad + 10 + (mw - 20 - cs * 16) / 2;
+        const my = ay + 26;
+        for (let c = 0; c < 256; c++) {
+          const x = mx + (c % 16) * cs;
+          const y = my + Math.floor(c / 16) * cs;
+          const wi = Math.floor(c / alloc);
+          if (wi < W && c < W * alloc) {
+            const st = lanes[wi][RP_HIST - 1];
+            ctx.globalAlpha = st === 1 ? 1 : st === 2 ? 0.6 : 0.3;
+            ctx.fillStyle = RP_COLORS[wi];
+            ctx.fillRect(x, y, cs - 1, cs - 1);
+            ctx.globalAlpha = 1;
+          } else {
+            ctx.fillStyle = '#2a1219';
+            ctx.fillRect(x, y, cs - 1, cs - 1);
+            ctx.strokeStyle = '#7a3a48';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(x, y + cs - 1);
+            ctx.lineTo(x + cs - 1, y);
+            ctx.stroke();
+          }
+        }
+        const fy = my + cs * 16 + 14;
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, `${alloc} regs × ${RP_WAVE} × 4 B = ${((alloc * RP_WAVE * 4) / 1024).toFixed(0)} KB / wave`, mw - 20), pad + 10, fy, '#c9c7d0', L_SMALL);
+        labText(ctx, labFit(ctx, `${W} × ${((alloc * RP_WAVE * 4) / 1024).toFixed(0)} KB + ${((strandedCells * 256) / 1024).toFixed(0)} KB stranded`, mw - 20), pad + 10, fy + 14, strandedCells > 0 ? '#f45b7a' : '#34d399', L_SMALL);
+        tlx = pad + mw + 16;
+        tlw = w - pad - tlx;
+      }
+      labPanel(ctx, tlx, ay, tlw, ah);
+      labText(ctx, xOn ? 'WARP-SWITCHING LATENCY-HIDING TIMELINE' : 'SIMD ISSUE TIMELINE', tlx + 10, ay + 16, xOn ? '#22d3ee' : '#9896a0', L_LABEL);
+      labText(ctx, `${(smooth.stall * 100).toFixed(0)}% IDLE`, tlx + tlw - 10, ay + 18, smooth.stall > 0.2 ? '#f45b7a' : '#34d399', L_MONO, 'right');
+      const tx0 = tlx + 10;
+      const tw = (tlw - 20) / RP_HIST;
+      const issueH = xOn ? 24 : clampN(ah - 120, 36, 70);
+      const iy = ay + 28;
+      for (let t = 0; t < RP_HIST; t++) {
+        const v = issue[t];
+        if (v === -2) continue;
+        ctx.fillStyle = v === -1 ? '#f45b7a' : RP_COLORS[v];
+        ctx.globalAlpha = v === -1 ? 0.85 : 1;
+        ctx.fillRect(tx0 + t * tw, iy, tw + 0.6, issueH);
+      }
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#282834';
+      ctx.strokeRect(tx0 + 0.5, iy + 0.5, tlw - 21, issueH);
+      labText(ctx, 'ISSUE', tx0, iy - 3, '#6b6b76', '700 8px "Silkscreen", monospace');
+      let ly = iy + issueH + 14;
+      if (xOn) {
+        const lh = clampN((ah - 28 - issueH - 70) / Math.max(1, W), 6, 14);
+        for (let j = 0; j < W; j++) {
+          const y = ly + j * (lh + 2);
+          ctx.fillStyle = '#101015';
+          ctx.fillRect(tx0, y, tlw - 20, lh);
+          for (let t = 0; t < RP_HIST; t++) {
+            const v = lanes[j][t];
+            if (v < 0 || issue[t] === -2) continue;
+            ctx.globalAlpha = v === 1 ? 1 : v === 2 ? 0.45 : 0.14;
+            ctx.fillStyle = RP_COLORS[j];
+            ctx.fillRect(tx0 + t * tw, y, tw + 0.6, lh);
+          }
+          ctx.globalAlpha = 1;
+        }
+        ly += W * (lh + 2) + 12;
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, 'bright = issuing ALU · faint = waiting on texture fetch · red = no wave ready (GPU idle)', tlw - 20), tx0, ly, '#9896a0', L_SMALL);
+      } else {
+        ctx.font = L_BODY;
+        const lines = on
+          ? [
+              `${W} resident waves cover the ~${RP_L * 10}-cycle texture fetch — while one waits, another issues.`,
+              'fp16 temporaries + shorter live ranges shrank the register footprint, so more waves fit.',
+            ]
+          : [
+              `Only ${W} wave${W > 1 ? 's' : ''} fit in the register file. Each issues ${RP_A * 10} cycles of ALU then waits ~${RP_L * 10} cycles for its texture.`,
+              'With nothing else resident to run, the red gaps are the GPU sitting completely idle.',
+            ];
+        lines.forEach((l, i) => labText(ctx, labFit(ctx, l, tlw - 20), tx0, ly + i * 16, '#c9c7d0', L_BODY));
+        labText(ctx, 'ENABLE X-RAY FOR THE REGISTER MAP + PER-WAVE LANES', tx0, ly + 46, '#6b6b76', L_LABEL);
+      }
+
+      // --- telemetry ---
+      const sY = h - 40;
+      const colW = (w - 36 - 3 * 14) / 4;
+      statRow(ctx, 18, sY, colW, 'OCCUPANCY', `${(occ * 100).toFixed(0)}%`, occ < 0.5 ? '#f45b7a' : '#34d399', occ);
+      statRow(ctx, 18 + (colW + 14), sY, colW, 'RESIDENT WARPS', `${W} / ${RP_MAXW}`, W < 4 ? '#f45b7a' : '#34d399', W / RP_MAXW);
+      statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'LATENCY STALLS', `${(smooth.stall * 100).toFixed(0)}%`, smooth.stall > 0.2 ? '#f45b7a' : '#34d399', smooth.stall);
+      statRow(ctx, 18 + 3 * (colW + 14), sY, colW, 'GPU TIME', `${gpuMs.toFixed(1)} ms`, gpuMs > 8 ? '#f45b7a' : '#34d399', gpuMs / 16.7);
+
+      drawLabHeader(
+        ctx,
+        `SCENE · PIXEL SHADER · ${Math.round(smooth.regs)} VGPRs / THREAD`,
+        on ? 'LOW REGISTER PRESSURE · fp16 + SHORT LIVE RANGES' : 'HIGH REGISTER PRESSURE · FEW WAVES, TEXTURE-LATENCY STALLS',
+        on ? `${regsBase} → ${regs} VGPRs lets ${W} waves hide the texture latency.` : `${regs} VGPRs per thread leaves room for only ${W} wave${W > 1 ? 's' : ''} in the register file.`
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          `${on ? 'Low pressure' : 'High pressure'} · ${regs} VGPRs · ${W}/${RP_MAXW} waves (${(occ * 100).toFixed(0)}%) · ${(smooth.stall * 100).toFixed(0)}% stalled · ${gpuMs.toFixed(1)} ms`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 37: CRASH REPORTING (raw hex dumps vs symbolicated, grouped crash pipeline)
+   ============================================================================ */
+const CR_CRASHES = [
+  {
+    name: 'Physics Null Deref',
+    sig: 'SIGSEGV',
+    off: 0x20e0,
+    weight: 0.52,
+    raw: ['0x00007ff6a41b20e0', '0x00007ff6a41b1a58', '0x00007ff6a41a90c4', '0x00007ff6a41a0f12'],
+    sym: ['resolveCollision  sim.ts:412', 'stepRigidBodies  physics.ts:188', 'Game::tick  loop.ts:77', 'main  main.ts:12'],
+    top: 'sim.ts:412 in resolveCollision',
+    meta: 'Win 11 23H2 · RTX 4060 · drv 551.23 · build 1.8.2 (4417)',
+  },
+  {
+    name: 'Vulkan Device Lost',
+    sig: 'SIGABRT',
+    off: 0xd4f0,
+    weight: 0.31,
+    raw: ['0x00007ffa11c3d4f0', '0x00007ff6a4204b36', '0x00007ff6a41a9188', '0x00007ff6a41a0f12'],
+    sym: ['vkQueueSubmit → VK_ERROR_DEVICE_LOST  renderer.ts:640', 'submitFrame  renderer.ts:221', 'Game::render  loop.ts:93', 'main  main.ts:12'],
+    top: 'renderer.ts:640 in vkQueueSubmit',
+    meta: 'Win 10 22H2 · RX 6600 · drv 24.1.1 · build 1.8.2 (4417)',
+  },
+  {
+    name: 'Audio Buffer OOM',
+    sig: 'SIGABRT',
+    off: 0x9b12,
+    weight: 0.17,
+    raw: ['0x00007ff6a3f09b12', '0x00007ff6a3f0c7a0', '0x00007ff6a41a9201', '0x00007ff6a41a0f12'],
+    sym: ['AudioMixer::mixVoices (bad_alloc)  audio.ts:231', 'allocVoiceBuffer  audio.ts:96', 'Game::tick  loop.ts:81', 'main  main.ts:12'],
+    top: 'audio.ts:231 in AudioMixer::mixVoices',
+    meta: 'Linux 6.5 · GTX 1650 · drv 535.54 · build 1.8.2 (4417)',
+  },
+];
+const CR_RATE = 0.006; // 0.6% of sessions crash → 99.4% crash-free
+const CR_PRIME_SESSIONS = 60000;
+
+interface CrCrumb {
+  t: number;
+  s: string;
+}
+interface CrRecord {
+  idx: number;
+  at: number;
+  crumbs: CrCrumb[];
+  clock: number;
+}
+
+const crHex = (off: number) =>
+  '0x00007ff6' + ((Math.floor(Math.random() * 0x10000) << 16) | off).toString(16).padStart(8, '0').slice(-8);
+
+const CrashReportLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, fleet: params.fleet ?? 25000, xray, onReadout });
+  propsRef.current = { enabled, fleet: params.fleet ?? 25000, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // mini game
+    let gameT = 0;
+    let fireT = 0.6;
+    let ammoT = 4;
+    let player = { x: 0.5, y: 0.5 };
+    let enemies: Array<{ x: number; y: number }> = [];
+    let bullets: Array<{ x: number; y: number; vx: number; vy: number }> = [];
+    let ragdolls: Array<{ x: number; y: number; vx: number; vy: number; life: number }> = [];
+    let crumbs: CrCrumb[] = [];
+    let crashed: CrRecord | null = null;
+    let lastReport: CrRecord | null = null;
+    let nextCrash = 0;
+    let flash = 0;
+    let flashT = 0;
+    const spawnEnemy = () => {
+      const edge = Math.floor(Math.random() * 4);
+      const r = Math.random();
+      enemies.push(edge === 0 ? { x: r, y: 0 } : edge === 1 ? { x: r, y: 1 } : edge === 2 ? { x: 0, y: r } : { x: 1, y: r });
+    };
+    const launch = () => {
+      gameT = 0;
+      fireT = 0.6;
+      ammoT = 4;
+      enemies = [];
+      bullets = [];
+      ragdolls = [];
+      for (let i = 0; i < 4; i++) spawnEnemy();
+      crumbs = [{ t: 0, s: 'Loaded Level 4' }];
+      crashed = null;
+    };
+    launch();
+    const addCrumb = (s: string) => {
+      crumbs.push({ t: gameT, s });
+      if (crumbs.length > 14) crumbs.shift();
+    };
+
+    // fleet
+    const counts = CR_CRASHES.map((c) => Math.round(c.weight * 360));
+    const feed: string[] = [];
+    for (let i = 0; i < 9; i++) {
+      const c = CR_CRASHES[i % 3];
+      feed.push(`${crHex(c.off)} ${c.sig}`);
+    }
+    let rawUnique = counts.reduce((a, b) => a + b, 0);
+    let sessions = CR_PRIME_SESSIONS;
+    let crashTotal = Math.round(CR_PRIME_SESSIONS * CR_RATE);
+    let arrAcc = 0;
+    let bucketFlash = [0, 0, 0];
+
+    const btn = { x: 0, y: 0, w: 0, h: 0 };
+    const trigger = () => {
+      if (crashed) return;
+      const idx = nextCrash;
+      nextCrash = (nextCrash + 1) % CR_CRASHES.length;
+      crashed = { idx, at: performance.now(), crumbs: crumbs.slice(-4).map((c) => ({ ...c })), clock: gameT };
+      lastReport = crashed;
+      counts[idx] += 1;
+      rawUnique += 1;
+      crashTotal += 1;
+      bucketFlash[idx] = 1;
+      feed.unshift(`${crHex(CR_CRASHES[idx].off)} ${CR_CRASHES[idx].sig}`);
+      feed.length = Math.min(feed.length, 9);
+      flash = 1;
+      flashT = performance.now();
+    };
+    const onDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      if (mx >= btn.x && mx <= btn.x + btn.w && my >= btn.y && my <= btn.y + btn.h) trigger();
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const smooth = { cf: 99.4 };
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { enabled: on, fleet: fRaw, xray: xOn, onReadout: report } = propsRef.current;
+      const fleet = clampN(Math.round(fRaw), 1000, 100000);
+
+      // --- sim step ---
+      if (crashed && now - crashed.at > 2600) launch();
+      if (!crashed) {
+        gameT += dt;
+        player = { x: 0.5 + 0.32 * Math.sin(gameT * 0.9), y: 0.5 + 0.28 * Math.sin(gameT * 1.3 + 1) };
+        enemies.forEach((en) => {
+          const dx = player.x - en.x;
+          const dy = player.y - en.y;
+          const d = Math.hypot(dx, dy) || 1;
+          en.x += (dx / d) * 0.1 * dt;
+          en.y += (dy / d) * 0.1 * dt;
+        });
+        fireT -= dt;
+        if (fireT <= 0 && enemies.length) {
+          fireT = 1.1;
+          let bi = 0;
+          let bd = 9;
+          enemies.forEach((en, i) => {
+            const d = Math.hypot(en.x - player.x, en.y - player.y);
+            if (d < bd) {
+              bd = d;
+              bi = i;
+            }
+          });
+          const en = enemies[bi];
+          const dx = en.x - player.x;
+          const dy = en.y - player.y;
+          const d = Math.hypot(dx, dy) || 1;
+          bullets.push({ x: player.x, y: player.y, vx: (dx / d) * 0.95, vy: (dy / d) * 0.95 });
+          addCrumb('Fired Weapon');
+        }
+        ammoT -= dt;
+        if (ammoT <= 0) {
+          ammoT = 5;
+          addCrumb('Picked Up Ammo');
+        }
+        bullets.forEach((b) => {
+          b.x += b.vx * dt;
+          b.y += b.vy * dt;
+        });
+        bullets = bullets.filter((b) => b.x > -0.05 && b.x < 1.05 && b.y > -0.05 && b.y < 1.05);
+        for (let i = enemies.length - 1; i >= 0; i--) {
+          const en = enemies[i];
+          const hit = bullets.findIndex((b) => Math.hypot(b.x - en.x, b.y - en.y) < 0.045);
+          if (hit >= 0) {
+            bullets.splice(hit, 1);
+            enemies.splice(i, 1);
+            for (let k = 0; k < 6; k++) {
+              const a = Math.random() * Math.PI * 2;
+              ragdolls.push({ x: en.x, y: en.y, vx: Math.cos(a) * 0.25, vy: Math.sin(a) * 0.25 - 0.15, life: 1 });
+            }
+            addCrumb('Spawned Ragdoll');
+            spawnEnemy();
+          } else if (Math.hypot(player.x - en.x, player.y - en.y) < 0.04) {
+            enemies.splice(i, 1);
+            spawnEnemy();
+          }
+        }
+        ragdolls.forEach((r) => {
+          r.vy += 0.6 * dt;
+          r.x += r.vx * dt;
+          r.y += r.vy * dt;
+          r.life -= dt * 0.9;
+        });
+        ragdolls = ragdolls.filter((r) => r.life > 0);
+      }
+
+      // --- fleet step ---
+      const rate = (fleet * CR_RATE) / 30; // crashes / second (time compressed)
+      arrAcc += rate * dt;
+      while (arrAcc >= 1) {
+        arrAcc -= 1;
+        let r = Math.random();
+        let idx = 0;
+        for (let i = 0; i < CR_CRASHES.length; i++) {
+          r -= CR_CRASHES[i].weight;
+          if (r <= 0) {
+            idx = i;
+            break;
+          }
+        }
+        counts[idx] += 1;
+        rawUnique += 1;
+        crashTotal += 1;
+        bucketFlash[idx] = 0.6;
+        feed.unshift(`${crHex(CR_CRASHES[idx].off)} ${CR_CRASHES[idx].sig}`);
+        if (feed.length > 9) feed.pop();
+      }
+      sessions += (rate / CR_RATE) * dt;
+      const cfT = 100 * (1 - crashTotal / sessions);
+      smooth.cf += (cfT - smooth.cf) * (1 - Math.exp(-6 * dt));
+      bucketFlash = bucketFlash.map((v) => Math.max(0, v - dt * 2));
+      flash = Math.max(0, flash - dt * 2);
+
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- layout ---
+      const pad = 18;
+      const top = 92;
+      const ph = Math.max(220, h - 52 - top);
+      const lw = clampN(w * 0.38, 250, 420);
+      const gh = clampN(ph * 0.5, 130, lw * 0.62);
+
+      // --- game viewport ---
+      labPanel(ctx, pad, top, lw, gh);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(pad + 1, top + 1, lw - 2, gh - 2);
+      ctx.clip();
+      ctx.strokeStyle = '#1a1a22';
+      ctx.lineWidth = 1;
+      for (let k = 1; k < 10; k++) {
+        ctx.beginPath();
+        ctx.moveTo(pad + (lw / 10) * k, top);
+        ctx.lineTo(pad + (lw / 10) * k, top + gh);
+        ctx.moveTo(pad, top + (gh / 10) * k);
+        ctx.lineTo(pad + lw, top + (gh / 10) * k);
+        ctx.stroke();
+      }
+      const gx = (x: number) => pad + 8 + x * (lw - 16);
+      const gy = (y: number) => top + 22 + y * (gh - 30);
+      enemies.forEach((en) => {
+        ctx.fillStyle = '#f45b7a';
+        ctx.fillRect(gx(en.x) - 4, gy(en.y) - 4, 8, 8);
+      });
+      ragdolls.forEach((r) => {
+        ctx.globalAlpha = Math.max(0, r.life);
+        ctx.fillStyle = '#f5b82e';
+        ctx.fillRect(gx(r.x) - 1.5, gy(r.y) - 1.5, 3, 3);
+      });
+      ctx.globalAlpha = 1;
+      bullets.forEach((b) => {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(gx(b.x) - 2, gy(b.y) - 2, 4, 4);
+      });
+      ctx.fillStyle = '#3b82f6';
+      ctx.beginPath();
+      ctx.arc(gx(player.x), gy(player.y), 6, 0, Math.PI * 2);
+      ctx.fill();
+      labText(ctx, 'LEVEL 4 · BUILD 1.8.2', pad + 10, top + 15, '#9896a0', L_LABEL);
+      if (crashed) {
+        const cr = CR_CRASHES[crashed.idx];
+        ctx.fillStyle = 'rgba(40,0,10,0.72)';
+        ctx.fillRect(pad, top, lw, gh);
+        for (let k = 0; k < 7; k++) {
+          const yy = top + Math.random() * gh;
+          ctx.fillStyle = `rgba(244,91,122,${0.15 + Math.random() * 0.3})`;
+          ctx.fillRect(pad + (Math.random() - 0.5) * 12, yy, lw, 2 + Math.random() * 6);
+        }
+        labText(ctx, 'PROCESS TERMINATED', pad + lw / 2, top + gh / 2 - 4, '#ff4d6d', '700 18px "Chakra Petch", sans-serif', 'center');
+        labText(ctx, cr.sig, pad + lw / 2, top + gh / 2 + 16, '#ffd1d9', L_MONO, 'center');
+      }
+      ctx.restore();
+
+      // --- trigger button + next crash chips ---
+      btn.x = pad;
+      btn.y = top + gh + 10;
+      btn.w = lw;
+      btn.h = 30;
+      const hot = flash > 0.3 && now - flashT < 200;
+      ctx.fillStyle = crashed ? '#2a1219' : hot ? '#f43f5e' : '#131318';
+      ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
+      ctx.strokeStyle = '#f43f5e';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(btn.x, btn.y, btn.w, btn.h);
+      labText(ctx, crashed ? 'RELAUNCHING…' : 'TRIGGER CRASH', btn.x + btn.w / 2, btn.y + 19, '#ffffff', '700 11px "Silkscreen", monospace', 'center');
+      const cy2 = btn.y + btn.h + 8;
+      const chipW = (lw - 2 * 6) / 3;
+      CR_CRASHES.forEach((c, i) => {
+        const x = pad + i * (chipW + 6);
+        const isNext = nextCrash === i && !crashed;
+        ctx.fillStyle = isNext ? '#2a1219' : '#101015';
+        ctx.fillRect(x, cy2, chipW, 22);
+        ctx.strokeStyle = isNext ? '#f43f5e' : '#282834';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 0.5, cy2 + 0.5, chipW - 1, 22 - 1);
+        ctx.font = '700 8px "Silkscreen", monospace';
+        labText(ctx, labFit(ctx, (isNext ? 'NEXT · ' : '') + c.name, chipW - 8), x + 5, cy2 + 14, isNext ? '#ffffff' : '#6b6b76', '700 8px "Silkscreen", monospace');
+      });
+
+      // --- breadcrumb strip (client side) ---
+      const by = cy2 + 30;
+      const bh = Math.max(50, top + ph - by);
+      labPanel(ctx, pad, by, lw, bh);
+      labText(ctx, 'PLAYER BREADCRUMBS', pad + 10, by + 15, '#9896a0', L_LABEL);
+      ctx.font = L_SMALL;
+      if (on) {
+        const shown = crumbs.slice(-Math.max(1, Math.floor((bh - 26) / 14)));
+        shown.forEach((c, i) => {
+          const age = (gameT - c.t).toFixed(1);
+          labText(ctx, labFit(ctx, `T-${age}s  ${c.s}`, lw - 20), pad + 10, by + 31 + i * 14, i === shown.length - 1 ? '#34d399' : '#9896a0', L_SMALL);
+        });
+      } else {
+        labText(ctx, 'NONE CAPTURED — raw build ships no breadcrumb buffer', pad + 10, by + 33, '#7a3a48', L_SMALL);
+      }
+
+      // --- report card ---
+      const rx = pad + lw + 16;
+      const rw = Math.max(200, w - pad - rx);
+      const rph = clampN(ph * 0.6, 150, 330);
+      labPanel(ctx, rx, top, rw, rph);
+      const rec = lastReport;
+      const cr = rec ? CR_CRASHES[rec.idx] : null;
+      ctx.font = L_SMALL;
+      if (!rec || !cr) {
+        labText(ctx, 'CRASH REPORT', rx + 10, top + 16, '#9896a0', L_LABEL);
+        labText(ctx, 'Press TRIGGER CRASH to simulate a fleet crash,', rx + 10, top + 44, '#c9c7d0', L_BODY);
+        labText(ctx, on ? 'and see it symbolicated, bucketed and triaged.' : 'and see what an unsymbolicated dump gives you.', rx + 10, top + 62, '#c9c7d0', L_BODY);
+      } else if (xOn) {
+        labText(ctx, `X-RAY · RAW ADDRESSES  vs  ${on ? 'RESOLVED SYMBOLS (DWARF / PDB)' : 'SYMBOLS (NOT UPLOADED)'}`, rx + 10, top + 16, '#22d3ee', L_LABEL);
+        const half = (rw - 30) / 2;
+        const rowH = 22;
+        labText(ctx, 'RAW (WHAT THE DEVICE SENDS)', rx + 10, top + 34, '#f45b7a', '700 8px "Silkscreen", monospace');
+        labText(ctx, 'RESOLVED (WHAT YOU READ)', rx + 20 + half, top + 34, on ? '#34d399' : '#6b6b76', '700 8px "Silkscreen", monospace');
+        cr.raw.forEach((a, i) => {
+          const y = top + 42 + i * rowH;
+          ctx.fillStyle = '#14141b';
+          ctx.fillRect(rx + 10, y, half, rowH - 3);
+          ctx.fillRect(rx + 20 + half, y, half, rowH - 3);
+          labText(ctx, `#${i} ${labFit(ctx, a, half - 28)}`, rx + 14, y + 14, '#f45b7a', L_SMALL);
+          if (on) labText(ctx, labFit(ctx, `#${i} ${cr.sym[i]}`, half - 8), rx + 24 + half, y + 14, '#34d399', L_SMALL);
+          else labText(ctx, `#${i} ?? (no .pdb for build)`, rx + 24 + half, y + 14, '#4a4a56', L_SMALL);
+        });
+        // breadcrumb timeline
+        const ty = top + 42 + cr.raw.length * rowH + 14;
+        labText(ctx, 'BREADCRUMB TIMELINE → CRASH', rx + 10, ty, on ? '#22d3ee' : '#6b6b76', '700 8px "Silkscreen", monospace');
+        const tl = rec.crumbs;
+        const span = rw - 40;
+        ctx.strokeStyle = on ? '#22d3ee' : '#34343f';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(rx + 20, ty + 20);
+        ctx.lineTo(rx + 20 + span, ty + 20);
+        ctx.stroke();
+        if (on) {
+          tl.forEach((c, i) => {
+            const x = rx + 20 + (span * (i + 0.5)) / (tl.length + 0.5);
+            ctx.fillStyle = '#22d3ee';
+            ctx.fillRect(x - 3, ty + 17, 6, 6);
+            labText(ctx, labFit(ctx, c.s, span / (tl.length + 0.5) - 6), x - 3, ty + 36 + (i % 2) * 12, '#c9c7d0', L_SMALL);
+          });
+          ctx.fillStyle = '#f45b7a';
+          ctx.fillRect(rx + 20 + span - 4, ty + 15, 8, 10);
+        } else {
+          labText(ctx, 'no breadcrumbs attached', rx + 20, ty + 40, '#4a4a56', L_SMALL);
+          ctx.fillStyle = '#f45b7a';
+          ctx.fillRect(rx + 20 + span - 4, ty + 15, 8, 10);
+        }
+      } else if (!on) {
+        labText(ctx, 'RAW CRASH DUMP · UNSYMBOLICATED', rx + 10, top + 16, '#f45b7a', L_LABEL);
+        labText(ctx, `${cr.raw[0]} ${cr.sig}`, rx + 10, top + 42, '#ffffff', '700 13px "JetBrains Mono", monospace');
+        cr.raw.forEach((a, i) => labText(ctx, `#${i}  ${a}  ?? (unknown)`, rx + 10, top + 66 + i * 15, '#9896a0', L_SMALL));
+        labText(ctx, 'breadcrumbs: none · metadata: none · group: ??? (unique address)', rx + 10, top + 66 + cr.raw.length * 15 + 12, '#7a3a48', L_SMALL);
+        labText(ctx, 'TRIAGE: impossible — which file? which line? which level?', rx + 10, top + 66 + cr.raw.length * 15 + 30, '#f45b7a', L_LABEL);
+      } else {
+        labText(ctx, 'SYMBOLICATED CRASH REPORT', rx + 10, top + 16, '#34d399', L_LABEL);
+        labText(ctx, cr.name.toUpperCase(), rx + rw - 10, top + 16, '#ffffff', L_LABEL, 'right');
+        ctx.font = '700 14px "JetBrains Mono", monospace';
+        labText(ctx, labFit(ctx, cr.top, rw - 20), rx + 10, top + 42, '#ffffff', '700 14px "JetBrains Mono", monospace');
+        cr.sym.forEach((s, i) => labText(ctx, labFit(ctx, `#${i}  ${s}`, rw - 20), rx + 10, top + 64 + i * 15, i === 0 ? '#34d399' : '#9896a0', L_SMALL));
+        const cy3 = top + 64 + cr.sym.length * 15 + 12;
+        labText(ctx, 'BREADCRUMBS', rx + 10, cy3, '#22d3ee', '700 8px "Silkscreen", monospace');
+        const chain = rec.crumbs.slice(-3).map((c) => c.s).join(' → ');
+        labText(ctx, labFit(ctx, chain, rw - 20), rx + 10, cy3 + 15, '#c9c7d0', L_SMALL);
+        labText(ctx, labFit(ctx, cr.meta, rw - 20), rx + 10, cy3 + 31, '#9896a0', L_SMALL);
+        labText(ctx, `BUCKET #${CR_CRASHES.indexOf(cr) + 1} · ${labInt(counts[rec.idx])} EVENTS · TRIAGE 2 min`, rx + 10, cy3 + 49, '#34d399', L_LABEL);
+      }
+
+      // --- fleet panel ---
+      const fy = top + rph + 10;
+      const fh = Math.max(80, top + ph - fy);
+      labPanel(ctx, rx, fy, rw, fh);
+      labText(ctx, on ? 'FLEET · DEDUPLICATED ISSUE BUCKETS' : `FLEET · ${labInt(rawUnique)} RAW DUMPS · NO GROUPING`, rx + 10, fy + 16, on ? '#34d399' : '#f45b7a', L_LABEL);
+      labText(ctx, `${labInt(fleet)} players · ${rate.toFixed(1)} crashes/s`, rx + rw - 10, fy + 16, '#9896a0', L_SMALL, 'right');
+      if (on) {
+        const total = counts.reduce((a, b) => a + b, 0);
+        const rowH = clampN((fh - 30) / 3, 22, 40);
+        CR_CRASHES.forEach((c, i) => {
+          const y = fy + 26 + i * rowH;
+          const frac = counts[i] / Math.max(1, total);
+          const bw = rw - 20;
+          ctx.fillStyle = '#14141b';
+          ctx.fillRect(rx + 10, y, bw, rowH - 6);
+          ctx.fillStyle = i === 0 ? '#f43f5e' : i === 1 ? '#f59e0b' : '#a78bfa';
+          ctx.globalAlpha = 0.55 + 0.45 * bucketFlash[i];
+          ctx.fillRect(rx + 10, y, bw * frac, rowH - 6);
+          ctx.globalAlpha = 1;
+          labText(ctx, labFit(ctx, `${c.name} · ${c.top}`, bw - 80), rx + 16, y + (rowH - 6) / 2 + 4, '#ffffff', L_SMALL);
+          labText(ctx, labInt(counts[i]), rx + 10 + bw - 6, y + (rowH - 6) / 2 + 4, '#ffffff', '700 11px "JetBrains Mono", monospace', 'right');
+        });
+      } else {
+        const lh = clampN((fh - 30) / 9, 11, 15);
+        feed.forEach((l, i) => {
+          if (fy + 28 + i * lh > fy + fh - 6) return;
+          ctx.globalAlpha = 1 - i * 0.07;
+          labText(ctx, `${l}   ?? unknown · unique`, rx + 10, fy + 32 + i * lh, '#9896a0', L_SMALL);
+        });
+        ctx.globalAlpha = 1;
+      }
+
+      // --- telemetry ---
+      const sY = h - 40;
+      const colW = (w - 36 - 3 * 14) / 4;
+      statRow(ctx, 18, sY, colW, 'CRASH-FREE RATE', on ? `${smooth.cf.toFixed(1)}%` : 'UNKNOWN', on ? '#34d399' : '#7a7a86', on ? 1 : undefined);
+      statRow(ctx, 18 + (colW + 14), sY, colW, 'OPEN BUCKETS', on ? `${CR_CRASHES.length}` : `${labInt(rawUnique)}`, on ? '#34d399' : '#f45b7a', on ? 0.05 : 1);
+      statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'TRIAGE TIME', on ? '2 min' : 'Unknown', on ? '#34d399' : '#f45b7a');
+      statRow(ctx, 18 + 3 * (colW + 14), sY, colW, 'FLEET SIZE', `${labInt(fleet / 1000)}k`, '#c9c7d0');
+
+      drawLabHeader(
+        ctx,
+        `SCENE · LIVE FLEET · ${labInt(fleet / 1000)}k PLAYERS`,
+        on ? 'SYMBOLICATED CRASH PIPELINE · SOURCE LINES + BREADCRUMBS' : 'RAW UNSYMBOLICATED DUMPS · HEX OFFSETS ONLY',
+        on ? 'Every crash resolves to a source line, carries breadcrumbs, and groups into a bucket.' : 'Each crash is a unique hex address — impossible to group or triage.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          `${on ? 'Symbolicated' : 'Raw'} · ${on ? `crash-free ${smooth.cf.toFixed(1)}% · ${CR_CRASHES.length} buckets · triage 2 min` : `${labInt(rawUnique)} unique dumps · triage unknown`} · fleet ${labInt(fleet / 1000)}k`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
 export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
   switch (props.conceptId) {
     case 'percentile-frame-times-p99-1-lows':
@@ -11765,6 +13452,14 @@ export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
       return <GpuTimersLab {...props} />;
     case 'thermal-throttling':
       return <ThermalLab {...props} />;
+    case 'asset-compression-texture-mesh':
+      return <AssetCompressLab {...props} />;
+    case 'shader-permutations':
+      return <ShaderPermLab {...props} />;
+    case 'register-pressure-occupancy':
+      return <RegisterPressureLab {...props} />;
+    case 'crash-reporting':
+      return <CrashReportLab {...props} />;
     default:
       return <CullingLab {...props} />;
   }

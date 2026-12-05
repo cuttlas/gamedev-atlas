@@ -1081,6 +1081,131 @@ export const BUILT_UINET_CONCEPTS: UiNetConceptModule[] = [
         'Make shared game state race-free: never read-modify-write balances or unique items across threads without synchronization — use atomic compare-and-swap with a retry loop, a mutex, or (best) route all mutations through one authoritative server thread / transaction, and add invariant checks that flag any gold or item count that does not reconcile.',
     },
   },
+  {
+    id: 'accessibility-remapping-subtitles-colour-blind-modes-motion-comfort',
+    shortName: 'Accessibility',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'subScale',
+        label: 'Subtitle Scale',
+        min: 100,
+        max: 160,
+        step: 5,
+        defaultValue: 125,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: flip Simulate Color Vision to DEUTERANOPIA and the red enemy and green ally melt into the same muddy yellow — you cannot tell who to shoot. Audio cues have no captions, damage hits strobe and shake the screen, and the fire key is welded to one button. ON: allies are blue circles, enemies are orange triangles, every sound has a directional caption, hits fade in softly, and you can rebind the key in one click.',
+      whyItWorks:
+        'About 1 in 12 men and 1 in 200 women have a colour-vision deficiency, and red/green is the most common confusion. WCAG 1.4.1 says colour must never be the only carrier of meaning, so you pair it with a second channel — shape, pattern, icon or text — and pick a palette that differs in luminance. Closed captions turn audio-only information (direction, source) into text, a reduced-motion setting swaps shake and strobe for gentle fades (WCAG 2.3.1 caps flashes at 3 per second), and remappable controls let players with limited mobility put every action where they can reach it.',
+      tryThis:
+        'With Accessibility OFF, switch Simulate Color Vision to DEUTERANOPIA and try to pick out the enemy marker. Wait for a damage hit to see the strobe and shake. Turn it ON: the shapes still read perfectly, captions such as [◄ EXPLOSION LEFT] appear (drag Subtitle Scale up to 160%), and hits fade calmly. Click the key button, press a new key, then fire with it. Enable X-Ray for the live WCAG checklist.',
+      examples: ['The Last of Us Part II', 'Celeste Assist Mode', 'Forza Horizon colour-blind filters', 'Fortnite Visualize Sound Effects', 'God of War Ragnarök'],
+      promptTip:
+        'Add an accessibility layer: never encode information in colour alone (pair every colour with a shape or icon and test the palette under deuteranopia/protanopia matrices), show directional closed captions for gameplay-critical audio with a scalable font, provide a reduced-motion option that replaces screen shake and flashes with slow fades (max 3 flashes/s), and store all input bindings in a remappable action map.',
+    },
+  },
+  {
+    id: 'readable-text-at-distance-legibility',
+    shortName: '10-Foot UI Text',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'distance',
+        label: 'Viewing Distance',
+        min: 2,
+        max: 12,
+        step: 1,
+        defaultValue: 8,
+        unit: 'ft',
+      },
+      {
+        id: 'scrim',
+        label: 'Scrim Opacity',
+        min: 0,
+        max: 95,
+        step: 5,
+        defaultValue: 85,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: at couch distance the quest tooltip collapses into grey fuzz over the busy backdrop — you can see that text exists but cannot read a word. ON: bold, high-contrast type on a dark plate stays crisp and scannable even when you push the viewer to 12 feet.',
+      whyItWorks:
+        'Legibility is set by the angle a glyph subtends at the eye, not by pixels: angular size = 2·atan(h / 2d). Moving from a desk (2 ft) to a couch (8–10 ft) shrinks that angle 4–5×, so console UI guidelines call for roughly 16–20 arcminutes of cap height. Contrast matters just as much: WCAG wants 4.5:1 (AA) to 7:1 (AAA), and text drawn straight over a noisy scene inherits the worst-case background patch. A scrim plate fixes the background luminance, so large bold type with generous line-height and a short measure stays readable.',
+      tryThis:
+        'Leave Viewing Distance at 8 ft and toggle 10-Foot Typography OFF — try reading the weapon stats. Turn it ON, then push distance to 12 ft and watch the badge fall from AAA to AA. Drag Scrim Opacity down to 0% and see the contrast crash even with big text. Enable X-Ray for the angular cap height in arcminutes, the live WCAG contrast ratio and the AAA / AA / FAIL badge.',
+      examples: ['Xbox / PlayStation TRC text-size rules', 'Netflix and Steam Big Picture TV UI', 'Destiny 2 console HUD', 'Halo Infinite menu type', 'God of War subtitle plates'],
+      promptTip:
+        'Make the UI legible at 10 feet: size text by angular height (target at least 16–20 arcminutes of cap height at the expected viewing distance, roughly 28–40px on a 1080p TV), enforce a 7:1 contrast ratio with a semi-opaque scrim behind text over 3D scenes, use bold weights, 1.4–1.6 line-height and a 35–45 character measure, and expose a UI-scale slider.',
+    },
+  },
+  {
+    id: 'bandwidth-budget',
+    shortName: 'Bandwidth Budget',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'cap',
+        label: 'Bandwidth Cap',
+        min: 20,
+        max: 120,
+        step: 2,
+        defaultValue: 48,
+        unit: 'KB/s',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: five streams blast at full rate, the send queue overflows, latency balloons past 300 ms and your combat hits get dropped at random. ON: the shaper spends the budget on input and hits first, quietly slows far-away actors and cosmetics, and keeps latency flat with zero critical loss.',
+      whyItWorks:
+        'A link drains at a fixed rate, so anything offered above it piles up in the send buffer: queue delay = queued bytes / drain rate (bufferbloat), and once the buffer is full a tail-drop discards packets with no regard for importance. A bandwidth budget works backwards: each tick, give every stream a byte allowance in priority order — Tier 1 (input, combat) first, then nearby actors, then distant actors and cosmetics — and scale each stream\'s update rate (Hz) to fit. Low-value data degrades gracefully while critical data is never starved.',
+      tryThis:
+        'With Priority Shaper OFF watch Used vs Cap and the queue delay climb, then press SPIKE BATTLE to see combat hits drop. Turn the shaper ON and repeat. Drag Bandwidth Cap down to 24 KB/s to see Distant Actors fall to a trickle while Tier 1 stays untouched, or up to 120 KB/s where everything fits. Enable X-Ray for the stacked allocation bar against the budget line and per-stream throttle rates.',
+      examples: ['Fortnite replication graph', 'Overwatch network priorities', 'Unreal Engine NetPriority / NetUpdateFrequency', 'Quake III snapshot rate limiting'],
+      promptTip:
+        'Add a per-connection bandwidth budget: each network tick, allocate bytes to replication streams in strict priority tiers (input and combat first), scale update frequency of lower tiers to fit the remaining budget, measure the send-queue delay, and never let low-priority traffic cause critical packets to be dropped.',
+    },
+  },
+  {
+    id: 'starvation',
+    shortName: 'Starvation',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'load',
+        label: 'High-Pri Load',
+        min: 40,
+        max: 100,
+        step: 5,
+        defaultValue: 85,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: the world save, telemetry flush and asset GC sit frozen in the queue while their wait clock climbs past 10 s, 20 s, 30 s and flips to STARVED. ON: each waiting job slowly gains priority, gets promoted, runs and finishes — with a hard ceiling on its wait — while input and combat stay snappy.',
+      whyItWorks:
+        'Strict static priority always runs the highest-priority ready task, so if high-priority work arrives faster than the worker can drain it, low-priority tasks never run: starvation. Priority aging adds a bonus that grows with time spent waiting — effectivePri = basePri + waitTime × agingRate. After a bounded time even the lowest job outranks fresh high-priority work, runs to completion, and is removed, giving a provable worst-case latency instead of an unbounded one.',
+      tryThis:
+        'Keep Priority Aging OFF at 85% load and watch Max Low-Pri Wait grow until jobs flash STARVED!. Drag High-Pri Load down toward 55% to find the point where leftover capacity lets low jobs trickle through. Turn aging ON and watch the wait stay capped near 3 s. Enable X-Ray to see each task\'s basePri → effectivePri bar and the cyan promotion when a job overtakes input.',
+      examples: ['Linux CFS / MLFQ priority boost', 'Unity and Unreal job-system priorities', 'Database lock queues with fair share', 'Windows scheduler priority boost'],
+      promptTip:
+        'Prevent starvation in the engine task scheduler: compute effectivePri = basePri + waitTime × agingRate for every queued job, pick the highest effective priority, expose max wait time per priority class as a metric, and alert when any queued task exceeds a latency threshold.',
+    },
+  },
 ];
 
 export const BUILT_UINET_MAP = new Map<string, UiNetConceptModule>(

@@ -52,6 +52,10 @@ Status legend:
 | 134 | `weight-heft` | Weight & Heft | `Pending` | Added in Wave 8 |
 | 135 | `risk-vs-reward` | Risk vs Reward | `Pending` | Added in Wave 8 |
 | 136 | `rubber-banding-difficulty` | Rubber-Banding Difficulty | `Pending` | Added in Wave 8 |
+| 149 | `momentum-preservation` | Momentum Preservation | `Pending` | Added in Wave 9 |
+| 150 | `feedback-layering-sound-visual-haptic` | Feedback Layering | `Pending` | Added in Wave 9 |
+| 151 | `emergence` | Emergence | `Pending` | Added in Wave 9 |
+| 152 | `meaningful-choice` | Meaningful Choice | `Pending` | Added in Wave 9 |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -92,6 +96,10 @@ Status legend:
 | 138 | `safe-area-overscan` | Safe Area & Overscan | `Pending` | Added in Wave 8 |
 | 139 | `deadlock-freedom` | Deadlock Freedom | `Pending` | Added in Wave 8 |
 | 140 | `race-conditions` | Race Conditions | `Pending` | Added in Wave 8 |
+| 153 | `accessibility-remapping-subtitles-colour-blind-modes-motion-comfort` | Accessibility | `Pending` | Added in Wave 9 |
+| 154 | `readable-text-at-distance-legibility` | 10-Foot UI Legibility | `Pending` | Added in Wave 9 |
+| 155 | `bandwidth-budget` | Bandwidth Budget | `Pending` | Added in Wave 9 |
+| 156 | `starvation` | Starvation | `Pending` | Added in Wave 9 |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
@@ -130,6 +138,10 @@ Status legend:
 | 142 | `screen-space-reflections-ssr` | Screen-Space Reflections (SSR) | `Pending` | Added in Wave 8 |
 | 143 | `lens-flare` | Lens Flare | `Pending` | Added in Wave 8 |
 | 144 | `cloth-simulation` | Cloth Simulation | `Pending` | Added in Wave 8 |
+| 157 | `parallax-occlusion-mapping-pom` | Parallax Occlusion Mapping (POM) | `Pending` | Added in Wave 9 |
+| 158 | `fft-ocean` | Spectral Ocean (FFT) | `Pending` | Added in Wave 9 |
+| 159 | `white-balance` | White Balance | `Pending` | Added in Wave 9 |
+| 160 | `grass-blades` | Instanced Grass Blades | `Pending` | Added in Wave 9 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 
@@ -181,3 +193,7 @@ Status legend:
 | 146 | `async-compute` | Async Compute | `Pending` | Added in Wave 8 |
 | 147 | `profiling-gpu-timers` | Profiling & GPU Timers | `Pending` | Added in Wave 8 |
 | 148 | `thermal-throttling` | Thermal Throttling | `Pending` | Added in Wave 8 |
+| 161 | `asset-compression-texture-mesh` | Asset Compression | `Pending` | Added in Wave 9 |
+| 162 | `shader-permutations` | Shader Permutations | `Pending` | Added in Wave 9 |
+| 163 | `register-pressure-occupancy` | Register Pressure & Occupancy | `Pending` | Added in Wave 9 |
+| 164 | `crash-reporting` | Crash Reporting | `Pending` | Added in Wave 9 |

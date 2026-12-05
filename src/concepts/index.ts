@@ -38,6 +38,10 @@ import { telegraphingConcept } from './telegraphing';
 import { weightHeftConcept } from './weightHeft';
 import { riskRewardConcept } from './riskReward';
 import { rubberBandingDifficultyConcept } from './rubberBandingDiff';
+import { momentumPreservationConcept } from './momentumPreservation';
+import { feedbackLayeringConcept } from './feedbackLayering';
+import { emergenceConcept } from './emergence';
+import { meaningfulChoiceConcept } from './meaningfulChoice';
 
 export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   coyoteTimeConcept,
@@ -79,6 +83,10 @@ export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   weightHeftConcept,
   riskRewardConcept,
   rubberBandingDifficultyConcept,
+  momentumPreservationConcept,
+  feedbackLayeringConcept,
+  emergenceConcept,
+  meaningfulChoiceConcept,
 ];
 
 export const BUILT_CONCEPT_MAP = new Map<string, PlatformerConceptModule<any>>(

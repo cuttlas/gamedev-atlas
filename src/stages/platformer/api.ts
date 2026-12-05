@@ -33,7 +33,7 @@ export interface Platform extends Rect {
   kind: 'solid' | 'ledge' | 'bounce';
   motion?: PlatformMotion;
   /** Special interactive role (Affordance scene). `barrier` = solid wall that breaks after `maxHp` strikes. */
-  role?: 'barrier' | 'spring' | 'gate';
+  role?: 'barrier' | 'spring' | 'gate' | 'stone' | 'plank';
   hp?: number;
   maxHp?: number;
   /** Original x of a broken barrier (it is parked off-world while broken, then restored). */
@@ -825,6 +825,211 @@ export interface RaceState {
   maxGap: number;
 }
 
+
+// ───────────────────────── Wave 9 study scenes ─────────────────────────
+
+// ── Momentum preservation: the boost-pad chasm runway ──
+
+export const MOM_FLOOR_Y = 420;
+export const MOM_WORLD_W = 2300;
+/** Turbo pad the runway funnels you across (px rect on the floor). */
+export const MOM_PAD: Rect = { x: 560, y: MOM_FLOOR_Y - 6, w: 200, h: 6 };
+/** Chasm spans [x0, x1) — the floor is missing there. */
+export const MOM_CHASMS: { x0: number; x1: number }[] = [
+  { x: 760, w: 310 },
+  { x: 1330, w: 310 },
+].map((c) => ({ x0: c.x, x1: c.x + c.w }));
+export const MOM_GOAL_X = 2120;
+/** Seconds after touching down during which excess momentum bleeds at the (gentle) air rate, not ground friction. */
+export const MOM_LAND_GRACE = 0.25;
+/** Ground-friction multiplier on the excess-speed decay once the landing grace has expired. */
+export const MOM_GROUND_DRAG = 6;
+
+export interface MomentumGhost {
+  x: number;
+  y: number;
+  age: number;
+  facing: 1 | -1;
+  speed: number;
+}
+
+export interface MomentumState {
+  /** Fastest |vx| (px/s) seen since the last reset. */
+  peak: number;
+  peakX: number;
+  peakY: number;
+  /** Fading afterimages spawned while the hero is above normal run speed. */
+  ghosts: MomentumGhost[];
+  ghostTimer: number;
+  /** Seconds grounded since the last touchdown (0 while airborne). */
+  sinceLand: number;
+  onPad: boolean;
+  /** OFF-baseline clamp feedback: px/s thrown away on the last clamp, and a decaying flash. */
+  clampLost: number;
+  clampFlash: number;
+  gaps: number;
+  falls: number;
+  /** Which chasms the hero has been airborne over this life (for counting a cleared gap). */
+  inGap: number;
+  clears: number;
+}
+
+// ── Feedback layering: the combo dojo ──
+
+export const DOJO_FLOOR_Y = 420;
+export const DOJO_WORLD_W = 1000;
+export const DOJO_GONG = { x: 640, cy: 366, r: 42 } as const;
+
+export interface DojoImpact {
+  /** Simulation time of the strike (all three channels fire on this exact tick when ON). */
+  t: number;
+  amp: number;
+  visual: boolean;
+  audio: boolean;
+  haptic: boolean;
+}
+
+export interface DojoState {
+  on: boolean;
+  /** Layer Intensity 0..2 (0 when OFF). */
+  intensity: number;
+  hits: number;
+  combo: number;
+  comboTimer: number;
+  bestCombo: number;
+  /** Gong pendulum swing (rad) + angular velocity. */
+  swing: number;
+  swingVel: number;
+  /** Decaying channel envelopes (0..1+) used by the renderer + camera jolt. */
+  flash: number;
+  rumble: number;
+  tint: number;
+  /** Recent impacts (newest last) — the X-Ray oscilloscope synthesises its tracks from these. */
+  impacts: DojoImpact[];
+  /** Seconds the on-screen controller pad has been "buzzing". */
+  padBuzz: number;
+}
+
+// ── Emergence: the systemic fire / wind / barrel chamber ──
+
+export const EMG_FLOOR_Y = 420;
+export const EMG_WORLD_W = 1260;
+export const EMG_FAN = { x: 58, y: 352, w: 46, h: 68 } as const;
+export const EMG_SWITCH: Rect = { x: 142, y: 392, w: 34, h: 28 };
+export const EMG_BRAZIER = { x: 246, y: 372, w: 48, h: 48 } as const;
+export const EMG_PIT = { x0: 350, x1: 530 } as const;
+export const EMG_GATE_HOME = { x: 880, y: 262, w: 30, h: 158 } as const;
+export const EMG_CHEST = { x: 980, y: 380, w: 44, h: 40 } as const;
+/** Wind speed (px/s) at the fan face at 100% push; decays with distance along +x. */
+export const EMG_WIND0 = 640;
+export const EMG_WIND_FALLOFF = 900;
+
+export type EmergeKind = 'crate' | 'barrel';
+export type EmergeStatus = 'dry' | 'burning' | 'fuse' | 'ash' | 'blasted';
+
+export interface EmergeProp {
+  id: number;
+  kind: EmergeKind;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  status: EmergeStatus;
+  /** 0..threshold: accumulates from embers + neighbouring flames. */
+  heat: number;
+  burnT: number;
+  fuse: number;
+  flash: number;
+}
+
+export interface EmergeEmber {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  age: number;
+  life: number;
+  /** Carried by wind (counts toward rule 1). */
+  wind: boolean;
+}
+
+export interface EmergeState {
+  on: boolean;
+  /** Slider: wind push + spread scale (0.5..2). */
+  spread: number;
+  fanOn: boolean;
+  /** 0..1 spun-up fraction. */
+  fanPower: number;
+  fanAngle: number;
+  switchFlash: number;
+  switchCool: number;
+  props: EmergeProp[];
+  embers: EmergeEmber[];
+  emberTimer: number;
+  brazierFlash: number;
+  gateOpen: boolean;
+  gateY: number;
+  chain: number;
+  ignitions: number;
+  blasts: number;
+  /** Decaying rule-lit timers (s) for the three X-Ray interaction arrows. */
+  ruleWind: number;
+  ruleIgnite: number;
+  ruleBlast: number;
+  blastT: number;
+  blastX: number;
+  blastY: number;
+}
+
+// ── Meaningful choice: the loadout shrines and the three routes ──
+
+export const CHOICE_FLOOR_Y = 420;
+export const CHOICE_WORLD_W = 2260;
+export const CHOICE_EXIT_X = 1940;
+export const CHOICE_SHRINES = [
+  { id: 'TITAN', key: 1, x: 130, color: '#E85D3F' },
+  { id: 'ZEPHYR', key: 2, x: 235, color: '#38D9E8' },
+  { id: 'SENTINEL', key: 3, x: 340, color: '#F5B82E' },
+] as const;
+export type ChoiceBuild = (typeof CHOICE_SHRINES)[number]['id'];
+export type ChoiceRoute = 'GROUND' | 'MID' | 'SKY';
+
+/** Raw per-build multipliers at 100% Trade-Off Contrast (1 = neutral). Smash is wall damage per strike. */
+export const CHOICE_BUILDS: Record<ChoiceBuild, { speed: number; jump: number; smash: number; route: ChoiceRoute; blurb: string }> = {
+  TITAN: { speed: 0.78, jump: 0.74, smash: 3, route: 'GROUND', blurb: 'heavy smasher' },
+  ZEPHYR: { speed: 1.45, jump: 1.32, smash: 0, route: 'SKY', blurb: 'high-jump speedster' },
+  SENTINEL: { speed: 1, jump: 1, smash: 1, route: 'MID', blurb: 'balanced' },
+};
+
+/** Effective stat after Trade-Off Contrast: `1 + (raw − 1) × contrast`. */
+export function choiceStat(raw: number, contrast: number): number {
+  return 1 + (raw - 1) * Math.max(0, Math.min(1, contrast));
+}
+
+export interface ChoiceState {
+  build: ChoiceBuild | null;
+  /** Effective stats this tick (neutral 1/1/1 when no shrine is equipped, or OFF). */
+  speed: number;
+  jump: number;
+  smash: number;
+  /** Trade-off contrast 0..1 (0 when OFF = a false choice). */
+  contrast: number;
+  on: boolean;
+  /** Seconds dwelling on a shrine (slow walk-over equip), and its index. */
+  dwell: number;
+  dwellIdx: number;
+  flash: number;
+  equips: number;
+  /** Highest route surface stood on this attempt. */
+  visited: Record<ChoiceRoute, boolean>;
+  clears: Record<ChoiceRoute, number>;
+  toast: string;
+  toastTimer: number;
+  resetTimer: number;
+  smashes: number;
+  clanks: number;
+}
+
 export interface Dummy {
   x: number;
   y: number;
@@ -952,6 +1157,14 @@ export interface WorldSnapshot {
   vault: VaultState | null;
   /** Race-track state (Rubber-Banding scene), else null. */
   race: RaceState | null;
+  /** Boost-pad chasm runway state (Momentum Preservation scene), else null. */
+  momentum: MomentumState | null;
+  /** Combo-dojo state (Feedback Layering scene), else null. */
+  dojo: DojoState | null;
+  /** Fire / wind / barrel chamber state (Emergence scene), else null. */
+  emerge: EmergeState | null;
+  /** Loadout-shrine state (Meaningful Choice scene), else null. */
+  choice: ChoiceState | null;
 }
 
 /** Everything a concept needs to re-integrate horizontal velocity for one fixed tick. */

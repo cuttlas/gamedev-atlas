@@ -1270,6 +1270,166 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'Store positions in typed arrays, integrate with Verlet at a fixed timestep, relax structural + shear + bend distance constraints N times per step, pin the top row, apply wind along vertex normals, resolve sphere collisions after each relaxation pass, then update the BufferGeometry and recompute vertex normals each frame.',
     },
   },
+  {
+    id: 'parallax-occlusion-mapping-pom',
+    shortName: 'Parallax (POM)',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'heightDepth',
+        label: 'Height Depth',
+        min: 0.01,
+        max: 0.14,
+        step: 0.01,
+        defaultValue: 0.08,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'marchSteps',
+        label: 'March Steps',
+        min: 4,
+        max: 32,
+        step: 1,
+        defaultValue: 20,
+        unit: '',
+        format: (v) => `${Math.round(v)}`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the cobbles and bricks look painted onto a flat board: shading wiggles but the stones never move against each other. ON, the same flat quad grows real depth — stones occlude the mortar behind them, grooves swallow light and shadows crawl across the recessed joints as you orbit.',
+      whyItWorks:
+        'The plaza and wall are just 2 triangles each. For every pixel the shader turns the view ray into tangent space and ray-marches it down through a heightfield (linear steps, then binary refinement) until it dips below the stone surface; the texture coordinates at that hit point replace the original UVs. A second short march toward the light checks whether neighbouring stones block it, giving soft parallax self-shadowing. Normal mapping alone only changes lighting — POM changes which texel you actually see.',
+      tryThis:
+        'Orbit low over the plaza so the view is oblique, then toggle POM OFF and ON. Raise Height Depth to 0.14 for canyon-deep mortar, and drop March Steps to 4 to see layered banding appear. Turn X-Ray on for the raw heightfield (bright = stone top, dark = groove) and the wireframe proving each surface is only 2 triangles.',
+      examples: ['Uncharted 4 cobblestone streets', 'Unreal Engine POM material node', 'Crysis 2 / 3', 'Unity HDRP Layered Lit'],
+      promptTip:
+        'In the fragment shader build a TBN basis, transform the view vector to tangent space, then ray-march it through a heightfield texture: P = V.xy / V.z * depthScale, step layer by layer with textureGrad until the layer depth exceeds the sampled depth, refine with a few binary-search iterations, and use the resulting UV for albedo, normal and a soft self-shadow march toward the light.',
+    },
+  },
+  {
+    id: 'fft-ocean',
+    shortName: 'Spectral Ocean',
+    category: 'sky-water',
+    color: '#0EA5E9',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'swell',
+        label: 'Swell Intensity',
+        min: 0.2,
+        max: 2.0,
+        step: 0.05,
+        defaultValue: 1.15,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'choppiness',
+        label: 'Choppiness',
+        min: 0,
+        max: 1.5,
+        step: 0.05,
+        defaultValue: 0.85,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the sea is a dead-flat blue plane and the buoy sits frozen on it. ON, long swells roll under the buoy while shorter wind chop rides on top, crests pinch into sharp ridges, white foam streaks form on the tips and the twilight sun glitters across the slopes.',
+      whyItWorks:
+        'Real oceans are a sum of many sinusoidal wave trains with different directions, wavelengths and speeds (the spectral model that FFT oceans evaluate). Here 8 Gerstner harmonics are summed per vertex: each moves points in a circle (horizontal pinching toward crests) with ω = √(g·k) dispersion, and the exact analytic normal is derived from the same sum. Where the horizontal-displacement Jacobian drops toward zero the surface folds over itself — that is where whitecap foam is painted. Fresnel mixes sky reflection with a teal subsurface glow through thin crests.',
+      tryThis:
+        'Slide Swell Intensity from 0.2 (glassy) to 2.0 (storm) and watch the buoy rise and fall with the real wave height. Push Choppiness to 1.5 for sharp crests and heavy foam, or 0 for smooth round sine swells. Toggle X-Ray for the wireframe mesh and the height / foam false-colour map.',
+      examples: ['Sea of Thieves', 'Assassin’s Creed Black Flag', 'Crest / Tessendorf ocean (Unity)', 'Unreal Engine Water System'],
+      promptTip:
+        'Sum 8 Gerstner waves in the vertex shader (P += (Q·A·D.x·cos θ, A·sin θ, Q·A·D.y·cos θ), θ = k·D·p − ω·t, ω = √(9.8·k)), derive the analytic normal and the Jacobian of the horizontal displacement for foam, then shade with a Schlick Fresnel sky reflection, a sun specular lobe and a teal crest subsurface term.',
+    },
+  },
+  {
+    id: 'white-balance',
+    shortName: 'White Balance',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'colorTemp',
+        label: 'Color Temp',
+        min: 2500,
+        max: 9500,
+        step: 50,
+        defaultValue: 3200,
+        unit: 'K',
+        format: (v) => `${Math.round(v)} K`,
+      },
+      {
+        id: 'tint',
+        label: 'Tint',
+        min: -50,
+        max: 50,
+        step: 1,
+        defaultValue: 0,
+        unit: '',
+        format: (v) => `${v > 0 ? '+' : ''}${Math.round(v)}`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, a tungsten lamp paints the whole table orange — even the white reference card looks yellow-brown. ON, the white card snaps to clean neutral white while the colour patches and vase keep their natural hues, exactly like clicking the eyedropper on a grey card.',
+      whyItWorks:
+        'Light has a colour temperature: a 3200 K tungsten bulb emits far more red than blue. Our eyes adapt automatically; sensors do not. White balance estimates the illuminant (Kelvin plus a green–magenta tint), converts it to cone-response (LMS) space with a Bradford matrix and scales each cone channel so that illuminant maps to the D65 white point — a von Kries chromatic adaptation. The scene is rendered to a linear HDR target and the correction is applied as a 3×3 matrix before tone mapping.',
+      tryThis:
+        'Leave Color Temp at 3200 K and toggle OFF/ON to see the white card go from orange to neutral. Then slide Color Temp toward 6500 K to watch the orange cast creep back (the assumed light is no longer tungsten), or down to 2500 K to over-correct into blue, and nudge Tint to push everything green or magenta. Turn X-Ray on to read the live R / G / B meters sampled on the white card — equal bars mean a perfect balance.',
+      examples: ['Camera RAW / Lightroom WB eyedropper', 'DaVinci Resolve Temp & Tint', 'Unreal Engine post-process White Balance', 'Unity Post-Processing White Balance'],
+      promptTip:
+        'Render the scene into a linear float WebGLRenderTarget, then in a full-screen pass convert the chosen Kelvin (+ tint shift in CIE uv) to an XYZ white point, build a Bradford von Kries matrix to D65, multiply the colour by that mat3 before tone mapping, and verify with a neutral card whose R, G and B come out equal.',
+    },
+  },
+  {
+    id: 'grass-blades',
+    shortName: 'Instanced Grass',
+    category: 'nature',
+    color: '#22C55E',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'bladeCount',
+        label: 'Blade Count',
+        min: 500,
+        max: 4000,
+        step: 100,
+        defaultValue: 3500,
+        unit: '',
+        format: (v) => `${Math.round(v).toLocaleString('en-US')}`,
+      },
+      {
+        id: 'windGust',
+        label: 'Wind Gust',
+        min: 0,
+        max: 2.0,
+        step: 0.05,
+        defaultValue: 1.0,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the hill is a bare, lifeless green mound. ON, thousands of curved blades sway in travelling gusts, ripple like water when a gust front crosses the meadow and bend away from the glowing wind-orb that circles overhead.',
+      whyItWorks:
+        'Every blade is the same 9-triangle tapered mesh drawn through one THREE.InstancedMesh: the GPU reads a per-instance matrix (position, yaw, height) and a few random floats (lean, tint, phase), so 4,000 blades cost a single draw call. The vertex shader bends each vertex by t² along its blade (root pinned, tip free) using a travelling 2D sine gust field plus a push-away term from the orb. The fragment shader fakes root-to-tip ambient occlusion and a translucent tip highlight.',
+      tryThis:
+        'Slide Wind Gust to 0 for a still meadow, then 2.0 for a storm front sweeping across. Lower Blade Count to 500 to see how few blades the instancing needs, and watch grass flatten as the orb passes. Toggle X-Ray for the height / displacement false colour and the single-draw-call badge.',
+      examples: ['Ghost of Tsushima', 'The Legend of Zelda: Breath of the Wild', 'Genshin Impact', 'Unity / Unreal foliage instancing'],
+      promptTip:
+        'Build one tapered multi-segment blade BufferGeometry, create a single InstancedMesh with per-instance matrices and an InstancedBufferAttribute of random lean / tint / phase, and bend vertices in the vertex shader by pow(height, 2) with a travelling sine gust field and an orb-distance push; shade with root-to-tip AO and a translucent tip.',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

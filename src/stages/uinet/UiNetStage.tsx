@@ -12928,6 +12928,1472 @@ const RaceLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 };
 
 /* ============================================================================
+   WAVE 9 LABS: Accessibility, 10-Foot UI Text, Bandwidth Budget, Starvation
+   ============================================================================ */
+
+/** WCAG relative luminance helpers (sRGB channel 0–255). */
+const wcagLin = (v: number): number => {
+  const c = v / 255;
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+};
+const wcagFromLin = (c: number): number => {
+  const x = Math.max(0, Math.min(1, c));
+  return Math.round(255 * (x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055));
+};
+const wcagLum = (rgb: number[]): number => 0.2126 * wcagLin(rgb[0]) + 0.7152 * wcagLin(rgb[1]) + 0.0722 * wcagLin(rgb[2]);
+const wcagContrast = (a: number[], b: number[]): number => {
+  const la = wcagLum(a);
+  const lb = wcagLum(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+const hexRgb = (hex: string): number[] => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+
+/* ----------------------------------------------------------------------------
+   LAB 34: ACCESSIBILITY (colour-blind simulation, captions, motion comfort, remapping)
+   ---------------------------------------------------------------------------- */
+type AcVision = 'normal' | 'deut' | 'prot';
+const AC_VISION: { id: AcVision; label: string }[] = [
+  { id: 'normal', label: 'NORMAL' },
+  { id: 'deut', label: 'DEUTERANOPIA' },
+  { id: 'prot', label: 'PROTANOPIA' },
+];
+// Machado et al. (2009) severity-1.0 colour-vision-deficiency matrices, applied in linear RGB.
+const AC_MAT: Record<'deut' | 'prot', number[][]> = {
+  deut: [
+    [0.367322, 0.860646, -0.227968],
+    [0.280085, 0.672501, 0.047413],
+    [-0.01182, 0.04294, 0.968881],
+  ],
+  prot: [
+    [0.152286, 1.052583, -0.204868],
+    [0.114503, 0.786281, 0.099216],
+    [-0.003882, -0.048116, 1.051998],
+  ],
+};
+const acSimRgb = (rgb: number[], mode: AcVision): number[] => {
+  if (mode === 'normal') return rgb;
+  const l = rgb.map(wcagLin);
+  return AC_MAT[mode].map((r) => wcagFromLin(r[0] * l[0] + r[1] * l[1] + r[2] * l[2]));
+};
+const acSim = (hex: string, mode: AcVision): string => {
+  if (mode === 'normal') return hex;
+  const [r, g, b] = acSimRgb(hexRgb(hex), mode);
+  return `rgb(${r},${g},${b})`;
+};
+
+// OFF palette: red vs green only. These two collapse to the same muddy yellow under deuteranopia.
+const AC_BAD_ENEMY = '#D8502A';
+const AC_BAD_ALLY = '#7FA52C';
+// ON palette: blue circle vs orange triangle, strong outline.
+const AC_GOOD_ALLY = '#56B4E9';
+const AC_GOOD_ENEMY = '#FF9F1C';
+
+const AC_EVENTS = [
+  { text: '◄ EXPLOSION LEFT', side: -1 },
+  { text: 'ENEMY RELOADING', side: 0 },
+  { text: 'FOOTSTEPS RIGHT ►', side: 1 },
+  { text: 'ALLY: "COVER ME!"', side: 0 },
+  { text: 'GRENADE BEHIND YOU', side: 0 },
+];
+
+const acKeyLabel = (code: string): string => {
+  if (code === 'Space') return 'SPACE';
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code === 'ArrowUp') return '↑';
+  if (code === 'ArrowDown') return '↓';
+  if (code === 'ArrowLeft') return '←';
+  if (code === 'ArrowRight') return '→';
+  return code.replace('Left', ' L').replace('Right', ' R').toUpperCase();
+};
+
+const AccessibilityLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const subScale = params.subScale ?? 125;
+  const propsRef = useRef({ enabled, subScale, xray, onReadout });
+  propsRef.current = { enabled, subScale, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = 'default';
+
+    let vision: AcVision = 'normal';
+    let boundCode = 'Space';
+    let listening = false;
+    let btns: NetBtn[] = [];
+    let toast = { text: '', t: -9999, color: '#ffffff' };
+    let simT = 0;
+    let fireT = -9999;
+    let shots = 0;
+    let hitT = -9999;
+    let nextHit = 2.2;
+    let nextEv = 0.8;
+    let evIdx = 0;
+    let ev = { text: '', t: -9999, side: 0 };
+    let shake = { x: 0, y: 0 };
+
+    const markers = [
+      { kind: 'ally', rx: 0.58, ry: 0.55, ang: 0.4, w: 0.45 },
+      { kind: 'enemy', rx: 0.7, ry: 0.42, ang: 2.1, w: -0.38 },
+      { kind: 'ally', rx: 0.32, ry: 0.36, ang: 4.0, w: -0.62 },
+      { kind: 'enemy', rx: 0.44, ry: 0.68, ang: 5.3, w: 0.5 },
+    ];
+
+    const doFire = () => {
+      shots += 1;
+      fireT = simT;
+      soundEngine.playKnobTick(1);
+    };
+
+    const onKey = (e: KeyboardEvent) => {
+      const tgt = e.target as HTMLElement | null;
+      if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA')) return;
+      const on = propsRef.current.enabled;
+      if (listening && on) {
+        e.preventDefault();
+        if (e.code === 'Escape') {
+          listening = false;
+          toast = { text: 'REMAP CANCELLED', t: performance.now(), color: W7_AMBER };
+        } else {
+          boundCode = e.code;
+          listening = false;
+          toast = { text: `FIRE REBOUND → [${acKeyLabel(e.code)}]`, t: performance.now(), color: W7_GREEN };
+          soundEngine.playKnobTick(1);
+        }
+        return;
+      }
+      const active = on ? boundCode : 'Space';
+      if (e.code === active && !e.repeat) {
+        e.preventDefault();
+        doFire();
+      }
+    };
+
+    const onDown = (e: PointerEvent) => {
+      const pt = netPointerLocal(canvas, e);
+      const b = netBtnAt(btns, pt.x, pt.y);
+      if (!b) return;
+      const now = performance.now();
+      if (b.id.startsWith('cvd-')) {
+        vision = b.id.slice(4) as AcVision;
+        soundEngine.playKnobTick(1);
+      } else if (b.id === 'fire') {
+        doFire();
+      } else if (b.id === 'key') {
+        if (propsRef.current.enabled) {
+          listening = !listening;
+          soundEngine.playKnobTick(1);
+        } else {
+          toast = { text: 'HARDCODED — THIS KEY CANNOT BE REMAPPED', t: now, color: W7_RED };
+        }
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+
+    const drawMarker = (kind: string, x: number, y: number, good: boolean, sim: AcVision) => {
+      const C = (hex: string) => acSim(hex, sim);
+      if (kind === 'ally') {
+        ctx.beginPath();
+        ctx.arc(x, y, 10, 0, Math.PI * 2);
+        ctx.fillStyle = C(good ? AC_GOOD_ALLY : AC_BAD_ALLY);
+        ctx.fill();
+        if (good) {
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = '#ffffff';
+          ctx.stroke();
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = '#000000';
+          ctx.beginPath();
+          ctx.arc(x, y, 12.5, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else if (good) {
+        ctx.beginPath();
+        ctx.moveTo(x, y - 13);
+        ctx.lineTo(x + 12, y + 9);
+        ctx.lineTo(x - 12, y + 9);
+        ctx.closePath();
+        ctx.fillStyle = C(AC_GOOD_ENEMY);
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = '#000000';
+        ctx.stroke();
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(x, y, 10, 0, Math.PI * 2);
+        ctx.fillStyle = C(AC_BAD_ENEMY);
+        ctx.fill();
+      }
+    };
+
+    const loop = (now: number) => {
+      const { enabled: on, subScale: sub, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      simT += dt;
+      if (!on && listening) listening = false;
+
+      // scripted audio events + damage hits
+      if (simT >= nextEv) {
+        const e = AC_EVENTS[evIdx % AC_EVENTS.length];
+        evIdx += 1;
+        ev = { text: e.text, t: simT, side: e.side };
+        nextEv = simT + 3.2;
+      }
+      if (simT >= nextHit) {
+        hitT = simT;
+        nextHit = simT + 5.5;
+      }
+      const hitAge = simT - hitT;
+      shake = { x: 0, y: 0 };
+      if (!on && hitAge < 0.45) shake = { x: (Math.random() - 0.5) * 14, y: (Math.random() - 0.5) * 14 };
+
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · ACCESSIBILITY',
+        'LIVE ACTION HUD',
+        'Switch Simulate Color Vision, wait for an audio cue and a hit, then press FIRE or your bound key.'
+      );
+
+      const vx = 14;
+      const vw = w - 28;
+      btns = [];
+
+      // ---- simulate colour vision toggle row
+      const rowY = 88;
+      w7Text(ctx, 'SIMULATE COLOR VISION', vx, rowY + 18, `700 10px ${W7_PIX}`, 'rgba(220,218,226,0.7)');
+      const cbw = Math.max(96, Math.min(128, (vw - 196) / 3 - 6));
+      AC_VISION.forEach((v, i) => {
+        const b: NetBtn = { id: `cvd-${v.id}`, x: vx + 196 + i * (cbw + 6), y: rowY, w: cbw, h: 26 };
+        btns.push(b);
+        netDrawBtn(ctx, b, v.label, vision === v.id, W7_TEAL);
+      });
+
+      // ---- layout
+      const arenaTop = 124;
+      const bottomRowY = h - 58;
+      const arenaH = Math.max(150, bottomRowY - arenaTop - 10);
+      const showPanel = xOn && vw > 560;
+      const arenaW = showPanel ? Math.floor(vw * 0.6) : vw;
+      const ax = vx;
+      const ay = arenaTop;
+      const acx = ax + arenaW / 2;
+      const acy = ay + arenaH / 2;
+      const C = (hex: string) => acSim(hex, vision);
+
+      // ---- arena (everything inside is passed through the colour-vision simulation)
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(ax, ay, arenaW, arenaH);
+      ctx.clip();
+      ctx.translate(shake.x, shake.y);
+      ctx.fillStyle = '#10131a';
+      ctx.fillRect(ax - 20, ay - 20, arenaW + 40, arenaH + 40);
+      ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+      ctx.lineWidth = 1;
+      for (let k = 1; k <= 3; k += 1) {
+        ctx.beginPath();
+        ctx.ellipse(acx, acy, (arenaW / 2) * 0.28 * k, (arenaH / 2) * 0.28 * k, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.moveTo(ax, acy);
+      ctx.lineTo(ax + arenaW, acy);
+      ctx.moveTo(acx, ay);
+      ctx.lineTo(acx, ay + arenaH);
+      ctx.stroke();
+
+      // markers
+      const mpos: { kind: string; x: number; y: number }[] = [];
+      markers.forEach((m) => {
+        m.ang += m.w * dt;
+        mpos.push({ kind: m.kind, x: acx + Math.cos(m.ang) * m.rx * (arenaW / 2) * 0.92, y: acy + Math.sin(m.ang) * m.ry * (arenaH / 2) * 0.92 });
+      });
+      // fire pulse + beam to nearest enemy
+      const fireAge = simT - fireT;
+      if (fireAge < 0.25) {
+        let best: { x: number; y: number } | null = null;
+        let bd = Infinity;
+        mpos.forEach((m) => {
+          if (m.kind !== 'enemy') return;
+          const d = Math.hypot(m.x - acx, m.y - acy);
+          if (d < bd) {
+            bd = d;
+            best = m;
+          }
+        });
+        ctx.globalAlpha = 1 - fireAge / 0.25;
+        ctx.strokeStyle = C('#FFFFFF');
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(acx, acy, 14 + fireAge * 120, 0, Math.PI * 2);
+        ctx.stroke();
+        if (best) {
+          const bp = best as { x: number; y: number };
+          ctx.beginPath();
+          ctx.moveTo(acx, acy);
+          ctx.lineTo(bp.x, bp.y);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      }
+      mpos.forEach((m) => drawMarker(m.kind, m.x, m.y, on, vision));
+      // player
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(acx, acy - 9);
+      ctx.lineTo(acx + 8, acy);
+      ctx.lineTo(acx, acy + 9);
+      ctx.lineTo(acx - 8, acy);
+      ctx.closePath();
+      ctx.fill();
+      w7Text(ctx, 'YOU', acx, acy + 24, `700 9px ${W7_MONO}`, 'rgba(255,255,255,0.7)', 'center');
+
+      // HUD: health + legend
+      w7Text(ctx, 'HP', ax + 12, ay + 20, `700 10px ${W7_PIX}`, '#ffffff');
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(ax + 34, ay + 11, 110, 10);
+      ctx.fillStyle = C(on ? AC_GOOD_ENEMY : AC_BAD_ENEMY);
+      ctx.fillRect(ax + 34, ay + 11, 110 * (0.55 + 0.1 * Math.sin(simT)), 10);
+      const lgx = ax + arenaW - 12;
+      if (on) {
+        w7Text(ctx, '● ALLY   ▲ HOSTILE', lgx, ay + 20, `700 10px ${W7_MONO}`, '#ffffff', 'right');
+      } else {
+        const t1 = 'GREEN = ALLY   RED = HOSTILE';
+        w7Text(ctx, t1, lgx, ay + 20, `700 10px ${W7_MONO}`, '#ffffff', 'right');
+      }
+
+      // speaker / audio indicator
+      const spx = acx;
+      const spy = ay + 22;
+      const amp = Math.max(0, 1 - (simT - ev.t) / 0.9);
+      ctx.fillStyle = amp > 0 ? '#ffffff' : 'rgba(255,255,255,0.4)';
+      ctx.beginPath();
+      ctx.moveTo(spx - 9, spy - 3);
+      ctx.lineTo(spx - 4, spy - 3);
+      ctx.lineTo(spx + 1, spy - 8);
+      ctx.lineTo(spx + 1, spy + 8);
+      ctx.lineTo(spx - 4, spy + 3);
+      ctx.lineTo(spx - 9, spy + 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = `rgba(255,255,255,${0.25 + amp * 0.75})`;
+      ctx.lineWidth = 1.5;
+      for (let k = 1; k <= 2; k += 1) {
+        ctx.beginPath();
+        ctx.arc(spx + 2, spy, 5 + k * 4 * (0.6 + amp * 0.4), -0.8, 0.8);
+        ctx.stroke();
+      }
+
+      // damage feedback
+      const diag = Math.hypot(arenaW, arenaH);
+      if (on) {
+        if (hitAge < 1.4) {
+          const a = 0.55 * Math.sin((Math.PI * hitAge) / 1.4);
+          const vg = ctx.createRadialGradient(acx, acy, diag * 0.2, acx, acy, diag * 0.55);
+          const [vr, vgc, vb] = acSimRgb(hexRgb('#FF4D4D'), vision);
+          vg.addColorStop(0, `rgba(${vr},${vgc},${vb},0)`);
+          vg.addColorStop(1, `rgba(${vr},${vgc},${vb},${a.toFixed(3)})`);
+          ctx.fillStyle = vg;
+          ctx.fillRect(ax - 20, ay - 20, arenaW + 40, arenaH + 40);
+          w7Text(ctx, '▲ HIT  (soft fade)', acx, ay + arenaH * 0.3, `700 11px ${W7_MONO}`, `rgba(255,255,255,${(a * 1.6).toFixed(3)})`, 'center');
+        }
+      } else if (hitAge < 0.45 && Math.floor(hitAge * 16) % 2 === 0) {
+        const [vr, vgc, vb] = acSimRgb(hexRgb(AC_BAD_ENEMY), vision);
+        ctx.fillStyle = `rgba(${vr},${vgc},${vb},0.5)`;
+        ctx.fillRect(ax - 20, ay - 20, arenaW + 40, arenaH + 40);
+      }
+
+      // closed captions (ON only)
+      const evAge = simT - ev.t;
+      if (on && evAge < 2.6) {
+        const fs = Math.round((14 * sub) / 100);
+        const text = `[${ev.text}]`;
+        ctx.font = `700 ${fs}px "Space Grotesk", sans-serif`;
+        const tw = Math.min(arenaW - 24, ctx.measureText(text).width + 24);
+        const fade = Math.min(1, (2.6 - evAge) / 0.4);
+        ctx.globalAlpha = fade;
+        ctx.fillStyle = 'rgba(0,0,0,0.85)';
+        ctx.fillRect(acx - tw / 2, ay + arenaH - fs - 26, tw, fs + 16);
+        ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(acx - tw / 2 + 0.5, ay + arenaH - fs - 25.5, tw - 1, fs + 15);
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, acx, ay + arenaH - fs / 2 - 18, tw - 16);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        if (ev.side !== 0) {
+          const ex = ev.side < 0 ? ax + 6 : ax + arenaW - 6;
+          ctx.fillStyle = C('#FF9F1C');
+          ctx.fillRect(ev.side < 0 ? ax : ax + arenaW - 5, ay + arenaH * 0.25, 5, arenaH * 0.5);
+          w7Text(ctx, ev.side < 0 ? '◄' : '►', ex + (ev.side < 0 ? 6 : -6), acy + 5, `700 16px ${W7_MONO}`, C('#FF9F1C'), ev.side < 0 ? 'left' : 'right');
+        }
+        ctx.globalAlpha = 1;
+      } else if (!on && evAge < 1.6) {
+        w7Text(ctx, '♪ sound… ?', acx, ay + arenaH - 18, `600 11px ${W7_MONO}`, 'rgba(255,255,255,0.35)', 'center');
+      }
+      ctx.restore();
+      ctx.strokeStyle = vision === 'normal' ? NET_LINE : W7_TEAL;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ax + 0.5, ay + 0.5, arenaW - 1, arenaH - 1);
+      if (vision !== 'normal') {
+        w7Text(ctx, `SIMULATING ${vision === 'deut' ? 'DEUTERANOPIA' : 'PROTANOPIA'}`, ax + 8, ay + arenaH - 8, `700 9px ${W7_PIX}`, W7_TEAL);
+      }
+
+      // ---- WCAG checklist (X-Ray)
+      const allyRgb = acSimRgb(hexRgb(on ? AC_GOOD_ALLY : AC_BAD_ALLY), vision);
+      const enemyRgb = acSimRgb(hexRgb(on ? AC_GOOD_ENEMY : AC_BAD_ENEMY), vision);
+      const cr = wcagContrast(allyRgb, enemyRgb);
+      const score = on ? 4 : 0;
+      if (showPanel) {
+        const px = ax + arenaW + 10;
+        const pw = vw - arenaW - 10;
+        ctx.fillStyle = NET_PANEL;
+        ctx.fillRect(px, ay, pw, arenaH);
+        ctx.strokeStyle = NET_LINE;
+        ctx.strokeRect(px + 0.5, ay + 0.5, pw - 1, arenaH - 1);
+        w7Text(ctx, 'WCAG ACCESSIBILITY CHECKLIST', px + 10, ay + 18, `700 10px ${W7_PIX}`, W7_TEAL);
+        const rows = [
+          { k: 'COLOR+SHAPE', s: 'WCAG 1.4.1 · not color alone' },
+          { k: 'CAPTIONS', s: 'WCAG 1.2.2 · audio as text' },
+          { k: 'MOTION SAFE', s: 'WCAG 2.3.1 · ≤3 flashes/s' },
+          { k: 'REMAPPABLE', s: 'WCAG 2.1.4 · rebindable keys' },
+        ];
+        const rh = Math.min(48, (arenaH - 96) / 4);
+        rows.forEach((r, i) => {
+          const ry = ay + 30 + i * rh;
+          ctx.fillStyle = NET_PANEL_2;
+          ctx.fillRect(px + 8, ry, pw - 16, rh - 6);
+          w7Text(ctx, r.k, px + 16, ry + rh * 0.42, `700 12px ${W7_MONO}`, '#ffffff');
+          w7Text(ctx, r.s, px + 16, ry + rh * 0.42 + 13, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+          const bw = 46;
+          ctx.fillStyle = on ? 'rgba(52,211,153,0.22)' : 'rgba(244,91,122,0.22)';
+          ctx.fillRect(px + pw - 16 - bw, ry + 6, bw, 20);
+          ctx.strokeStyle = on ? W7_GREEN : W7_RED;
+          ctx.strokeRect(px + pw - 16 - bw + 0.5, ry + 6.5, bw - 1, 19);
+          w7Text(ctx, on ? 'PASS' : 'FAIL', px + pw - 16 - bw / 2, ry + 20, `700 10px ${W7_MONO}`, on ? W7_GREEN : W7_RED, 'center');
+        });
+        const sy = ay + 30 + 4 * rh + 6;
+        w7Text(ctx, `SCORE ${score}/4`, px + 10, sy + 14, `700 16px ${W7_HEAD}`, on ? W7_GREEN : W7_RED);
+        w7Text(ctx, `ALLY vs HOSTILE (${vision === 'normal' ? 'normal' : vision === 'deut' ? 'deut.' : 'prot.'}): ${cr.toFixed(1)}:1`, px + 10, sy + 32, `600 10px ${W7_MONO}`, cr < 3 ? W7_RED : W7_GREEN);
+        if (arenaH > 250) w7Text(ctx, cr < 3 ? 'colors alone are indistinguishable' : 'distinct + shape-coded', px + 10, sy + 46, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+      }
+
+      // ---- bottom control row
+      const keyLabel = on ? acKeyLabel(boundCode) : 'SPACE';
+      const fireBtn: NetBtn = { id: 'fire', x: vx, y: bottomRowY, w: 150, h: 30 };
+      btns.push(fireBtn);
+      netDrawBtn(ctx, fireBtn, `FIRE  [${keyLabel}]`, simT - fireT < 0.15, W7_AMBER);
+      const keyBtn: NetBtn = { id: 'key', x: vx + 160, y: bottomRowY, w: 250, h: 30 };
+      btns.push(keyBtn);
+      const keyText = !on ? `KEY [SPACE]  LOCKED` : listening ? 'PRESS ANY KEY…  (ESC CANCELS)' : `CLICK TO REMAP  [${keyLabel}]`;
+      netDrawBtn(ctx, keyBtn, keyText, listening, W7_TEAL);
+
+      if (now - toast.t < 1800) {
+        const k = 1 - (now - toast.t) / 1800;
+        ctx.globalAlpha = Math.min(1, k * 2);
+        w7Text(ctx, toast.text, vx + 424, bottomRowY + 20, `700 12px ${W7_HEAD}`, toast.color);
+        ctx.globalAlpha = 1;
+      }
+
+      const visLabel = vision === 'normal' ? 'NORMAL' : vision === 'deut' ? 'DEUTERANOPIA' : 'PROTANOPIA';
+      ctx.font = `600 12px ${W7_MONO}`;
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(`VISION ${visLabel}   WCAG ${score}/4   BOUND KEY ${keyLabel}   SHOTS ${shots}`, 18, h - 14);
+      frame += 1;
+      if (frame % 6 === 0) report(`${visLabel} · WCAG ${score}/4 · KEY ${keyLabel}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 35: 10-FOOT UI TEXT (angular size + WCAG contrast over a busy backdrop)
+   ---------------------------------------------------------------------------- */
+const LD_BACK_WORST = [225, 230, 214]; // brightest patch of the backdrop (worst case for light text)
+const LD_SCRIM = [22, 22, 30];
+const LD_TEXT_OFF = [145, 150, 162];
+const LD_TEXT_ON = [245, 246, 250];
+const LD_PITCH_FT = 2.25 / 1080; // 55" 1080p TV: 27 in screen height / 1080 px, in feet
+const LD_BODY = 'Fight through the flooded foundry, avoid the patrolling sentries and sabotage the coolant valves before the reactor overheats.';
+
+interface LdOp {
+  text: string;
+  x: number;
+  y: number;
+  font: string;
+  color: string;
+}
+
+const ldWrap = (ctx: CanvasRenderingContext2D, text: string, maxW: number): string[] => {
+  const words = text.split(' ');
+  const lines: string[] = [];
+  let cur = '';
+  words.forEach((wd) => {
+    const test = cur ? `${cur} ${wd}` : wd;
+    if (cur && ctx.measureText(test).width > maxW) {
+      lines.push(cur);
+      cur = wd;
+    } else cur = test;
+  });
+  if (cur) lines.push(cur);
+  return lines;
+};
+
+const ldBuild = (ctx: CanvasRenderingContext2D, on: boolean) => {
+  const ops: LdOp[] = [];
+  const F = '"Space Grotesk", sans-serif';
+  if (!on) {
+    const pad = 4;
+    const W = 520;
+    let y = 14;
+    const col = `rgb(${LD_TEXT_OFF.join(',')})`;
+    ops.push({ text: 'ACTIVE QUEST', x: pad, y, font: `300 9px ${F}`, color: col });
+    y += 18;
+    ops.push({ text: 'Retrieve the Ember Core', x: pad, y, font: `300 14px ${F}`, color: col });
+    y += 16;
+    ctx.font = `300 11px ${F}`;
+    ldWrap(ctx, LD_BODY, W - pad * 2).forEach((ln) => {
+      ops.push({ text: ln, x: pad, y, font: `300 11px ${F}`, color: col });
+      y += 13;
+    });
+    y += 4;
+    ops.push({ text: '▸ Sabotage coolant valves 2/3   ▸ Reach the core vault', x: pad, y, font: `300 11px ${F}`, color: col });
+    y += 18;
+    ops.push({ text: 'EMBER RIFLE   DMG 42   RPM 650   RNG 85m   MAG 30', x: pad, y, font: `300 11px ${F}`, color: col });
+    return { ops, w: W, h: y + 8 };
+  }
+  const pad = 28;
+  const W = 600;
+  let y = 28 + 18;
+  const col = `rgb(${LD_TEXT_ON.join(',')})`;
+  ops.push({ text: 'ACTIVE QUEST', x: pad, y, font: `800 26px ${F}`, color: '#7DE3D6' });
+  y += 56;
+  ops.push({ text: 'Retrieve the Ember Core', x: pad, y, font: `800 48px ${F}`, color: col });
+  y += 24;
+  ctx.font = `700 36px ${F}`;
+  ldWrap(ctx, LD_BODY, W - pad * 2).forEach((ln) => {
+    y += 54;
+    ops.push({ text: ln, x: pad, y, font: `700 36px ${F}`, color: col });
+  });
+  y += 20;
+  ops.push({ text: '▸ Sabotage valves  2/3', x: pad, y: y + 36, font: `700 36px ${F}`, color: col });
+  y += 54;
+  ops.push({ text: '▸ Reach the core vault', x: pad, y: y + 36, font: `700 36px ${F}`, color: col });
+  y += 66;
+  ops.push({ text: 'EMBER RIFLE   DMG 42   RPM 650', x: pad, y: y + 28, font: `800 32px ${F}`, color: '#FFD479' });
+  y += 28;
+  return { ops, w: W, h: y + 32 };
+};
+
+const ReadableTextLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const distance = params.distance ?? 8;
+  const scrim = params.scrim ?? 85;
+  const propsRef = useRef({ enabled, distance, scrim, xray, onReadout });
+  propsRef.current = { enabled, distance, scrim, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // busy, noisy "game world" texture rendered once into an offscreen tile
+    const TILE = 256;
+    const tile = document.createElement('canvas');
+    tile.width = TILE;
+    tile.height = TILE;
+    const tctx = tile.getContext('2d');
+    if (tctx) {
+      tctx.fillStyle = '#4a5648';
+      tctx.fillRect(0, 0, TILE, TILE);
+      for (let gy = 0; gy < TILE / 8; gy += 1) {
+        for (let gx = 0; gx < TILE / 8; gx += 1) {
+          const n = netHash01(gy * 64 + gx + 17);
+          const v = 55 + n * 170;
+          tctx.fillStyle = `rgb(${Math.round(v * 0.96)},${Math.round(v)},${Math.round(v * 0.92)})`;
+          tctx.fillRect(gx * 8, gy * 8, 8, 8);
+        }
+      }
+      tctx.fillStyle = `rgb(${LD_BACK_WORST.join(',')})`;
+      for (let k = 0; k < 24; k += 1) {
+        const x = netHash01(k * 7 + 3) * TILE;
+        const y = netHash01(k * 13 + 5) * TILE;
+        tctx.fillRect(x, y, 22 + netHash01(k) * 40, 4);
+      }
+      tctx.strokeStyle = 'rgba(20,24,20,0.7)';
+      tctx.lineWidth = 3;
+      for (let k = -TILE; k < TILE * 2; k += 22) {
+        tctx.beginPath();
+        tctx.moveTo(k, 0);
+        tctx.lineTo(k + TILE, TILE);
+        tctx.stroke();
+      }
+    }
+    const pattern = ctx.createPattern(tile, 'repeat');
+
+    let rafId = 0;
+    let frame = 0;
+    const loop = () => {
+      const { enabled: on, distance: d, scrim: sc, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · 10-FOOT UI TEXT',
+        'GAME TOOLTIP ON A COUCH TV',
+        'Drag Viewing Distance out to 10–12 ft and try to read the quest card.'
+      );
+
+      const vx = 14;
+      const vw = w - 28;
+      const panelTop = 90;
+      const rulerH = 44;
+      const panelH = Math.max(160, h - panelTop - rulerH - 44);
+
+      // --- real maths: angular cap height + WCAG contrast
+      const body = on ? 36 : 11;
+      const capPx = body * 0.72;
+      const arcmin = (Math.atan((capPx * LD_PITCH_FT) / d) * 180 * 60) / Math.PI;
+      const alpha = on ? sc / 100 : 0;
+      const bg = LD_BACK_WORST.map((v, i) => v * (1 - alpha) + LD_SCRIM[i] * alpha);
+      const textRgb = on ? LD_TEXT_ON : LD_TEXT_OFF;
+      const ratio = wcagContrast(textRgb, bg);
+      const grade = ratio >= 7 && arcmin >= 20 ? 'AAA' : ratio >= 4.5 && arcmin >= 14 ? 'AA' : 'FAIL';
+      const gradeCol = grade === 'FAIL' ? W7_RED : grade === 'AAA' ? W7_GREEN : W7_AMBER;
+
+      // --- scene
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(vx, panelTop, vw, panelH);
+      ctx.clip();
+      const { ops, w: cw, h: ch } = ldBuild(ctx, on);
+      const sDist = 2.4 / d;
+      const sFit = Math.min((vw - 24) / cw, (panelH - 24) / ch);
+      const s = Math.min(sDist, sFit);
+      if (pattern) {
+        const m = new DOMMatrix().translate(vx, panelTop).scale(Math.max(0.35, s * 1.4));
+        pattern.setTransform(m);
+        ctx.fillStyle = pattern;
+      } else ctx.fillStyle = '#4a5648';
+      ctx.fillRect(vx, panelTop, vw, panelH);
+      const ox = vx + vw / 2 - (cw * s) / 2;
+      const oy = panelTop + panelH / 2 - (ch * s) / 2;
+      ctx.translate(ox, oy);
+      ctx.scale(s, s);
+      if (on) {
+        ctx.fillStyle = `rgba(${LD_SCRIM.join(',')},${alpha.toFixed(3)})`;
+        ctx.fillRect(0, 0, cw, ch);
+        ctx.strokeStyle = 'rgba(125,227,214,0.55)';
+        ctx.lineWidth = 2 / Math.max(s, 0.1);
+        ctx.strokeRect(0, 0, cw, ch);
+      }
+      ctx.textBaseline = 'alphabetic';
+      ops.forEach((o) => {
+        ctx.font = o.font;
+        ctx.fillStyle = o.color;
+        ctx.fillText(o.text, o.x, o.y);
+      });
+      ctx.restore();
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(vx + 0.5, panelTop + 0.5, vw - 1, panelH - 1);
+
+      // --- X-Ray overlays
+      if (xOn) {
+        const bodyOp = ops.find((o) => o.font.includes(`${body}px`) && o.text.length > 18) ?? ops[ops.length - 1];
+        const bx = ox + (bodyOp.x - 10) * s;
+        const baseY = oy + bodyOp.y * s;
+        const capScr = capPx * s;
+        ctx.strokeStyle = W7_TEAL;
+        ctx.fillStyle = W7_TEAL;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(bx, baseY);
+        ctx.lineTo(bx, baseY - capScr);
+        ctx.moveTo(bx - 4, baseY);
+        ctx.lineTo(bx + 4, baseY);
+        ctx.moveTo(bx - 4, baseY - capScr);
+        ctx.lineTo(bx + 4, baseY - capScr);
+        ctx.stroke();
+        // required cap-height for 14' (AA) at this distance
+        const needPx = (Math.tan((14 / 60) * (Math.PI / 180)) * d) / LD_PITCH_FT;
+        const needScr = needPx * s;
+        ctx.strokeStyle = needScr > capScr ? W7_RED : W7_GREEN;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(bx - 10, baseY);
+        ctx.lineTo(bx - 10, baseY - needScr);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const bw2 = 236;
+        const bh2 = 92;
+        const bxp = Math.min(vx + vw - bw2 - 8, Math.max(vx + 8, vx + vw - bw2 - 8));
+        const byp = panelTop + 8;
+        ctx.fillStyle = 'rgba(9,9,12,0.92)';
+        ctx.fillRect(bxp, byp, bw2, bh2);
+        ctx.strokeStyle = W7_TEAL;
+        ctx.strokeRect(bxp + 0.5, byp + 0.5, bw2 - 1, bh2 - 1);
+        w7Text(ctx, 'X-RAY · LEGIBILITY', bxp + 10, byp + 16, `700 10px ${W7_PIX}`, W7_TEAL);
+        w7Text(ctx, `CAP HEIGHT  ${arcmin.toFixed(1)}′  (AA ≥14′ · AAA ≥20′)`, bxp + 10, byp + 34, `600 10px ${W7_MONO}`, '#ffffff');
+        w7Text(ctx, `CONTRAST    ${ratio.toFixed(1)}:1  (AA 4.5 · AAA 7)`, bxp + 10, byp + 50, `600 10px ${W7_MONO}`, '#ffffff');
+        ctx.fillStyle = gradeCol;
+        ctx.globalAlpha = 0.22;
+        ctx.fillRect(bxp + 10, byp + 60, 76, 24);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = gradeCol;
+        ctx.strokeRect(bxp + 10.5, byp + 60.5, 75, 23);
+        w7Text(ctx, grade, bxp + 48, byp + 77, `700 13px ${W7_HEAD}`, gradeCol, 'center');
+        ctx.fillStyle = `rgb(${textRgb.map(Math.round).join(',')})`;
+        ctx.fillRect(bxp + 100, byp + 64, 16, 16);
+        w7Text(ctx, 'vs', bxp + 124, byp + 76, `600 10px ${W7_MONO}`, 'rgba(220,218,226,0.7)');
+        ctx.fillStyle = `rgb(${bg.map(Math.round).join(',')})`;
+        ctx.fillRect(bxp + 140, byp + 64, 16, 16);
+        ctx.strokeStyle = NET_LINE;
+        ctx.strokeRect(bxp + 140.5, byp + 64.5, 15, 15);
+        w7Text(ctx, 'worst bg', bxp + 162, byp + 76, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+      }
+
+      // --- distance ruler
+      const ry = panelTop + panelH + 22;
+      const rx0 = vx + 40;
+      const rx1 = vx + vw - 40;
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(rx0, ry);
+      ctx.lineTo(rx1, ry);
+      ctx.stroke();
+      for (let ft = 2; ft <= 12; ft += 1) {
+        const px = rx0 + ((ft - 2) / 10) * (rx1 - rx0);
+        ctx.beginPath();
+        ctx.moveTo(px, ry - 4);
+        ctx.lineTo(px, ry + 4);
+        ctx.stroke();
+        if (ft % 2 === 0) w7Text(ctx, `${ft}ft`, px, ry + 17, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.5)', 'center');
+      }
+      const vpx = rx0 + ((d - 2) / 10) * (rx1 - rx0);
+      ctx.fillStyle = W7_TEAL;
+      ctx.beginPath();
+      ctx.moveTo(vpx, ry - 2);
+      ctx.lineTo(vpx - 6, ry - 12);
+      ctx.lineTo(vpx + 6, ry - 12);
+      ctx.closePath();
+      ctx.fill();
+      w7Text(ctx, 'TV', rx0 - 14, ry + 4, `700 9px ${W7_PIX}`, 'rgba(220,218,226,0.6)', 'center');
+      w7Text(ctx, 'YOU', rx1 + 18, ry + 4, `700 9px ${W7_PIX}`, 'rgba(220,218,226,0.6)', 'center');
+
+      const legible = grade === 'FAIL' ? 'FAIL' : `${grade} PASS`;
+      ctx.font = `600 12px ${W7_MONO}`;
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(`DISTANCE ${d} ft   CONTRAST ${ratio.toFixed(1)}:1   LEGIBILITY ${legible}`, 18, h - 14);
+      frame += 1;
+      if (frame % 6 === 0) report(`${d} ft · ${ratio.toFixed(1)}:1 · ${legible}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 36: BANDWIDTH BUDGET (unbudgeted blast vs. tiered per-tick byte allocation)
+   ---------------------------------------------------------------------------- */
+interface BbStream {
+  id: string;
+  name: string;
+  tier: number;
+  kbps: number; // full-rate demand in KB/s at BB_BASE_HZ
+  color: string;
+}
+const BB_BASE_HZ = 30;
+const BB_STREAMS: BbStream[] = [
+  { id: 'input', name: 'PLAYER INPUT', tier: 1, kbps: 6, color: '#34d399' },
+  { id: 'combat', name: 'COMBAT HITS', tier: 1, kbps: 10, color: '#f45b7a' },
+  { id: 'near', name: 'NEARBY ACTORS', tier: 2, kbps: 28, color: '#06B6D4' },
+  { id: 'far', name: 'DISTANT ACTORS', tier: 3, kbps: 30, color: '#a78bfa' },
+  { id: 'cosm', name: 'COSMETICS / CHAT', tier: 3, kbps: 14, color: '#f5b82e' },
+];
+const BB_SPIKE_MULT = [1, 2.4, 1.7, 1.2, 1.3];
+const BB_QMAX = 16; // KB send buffer
+const BB_RTT = 38; // ms base latency
+const BB_SCALE = 140; // KB/s full width of the stacked bar
+
+interface BbPkt {
+  lane: number;
+  x: number;
+  dropped: boolean;
+  y: number;
+}
+
+const BandwidthLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cap = params.cap ?? 48;
+  const propsRef = useRef({ enabled, cap, xray, onReadout });
+  propsRef.current = { enabled, cap, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = 'default';
+
+    let btns: NetBtn[] = [];
+    let toast = { text: '', t: -9999, color: '#ffffff' };
+    let simT = 0;
+    let spike = 0; // seconds remaining
+    let queue = 0; // KB
+    const sentAvg = BB_STREAMS.map((s) => s.kbps);
+    const demandAvg = BB_STREAMS.map((s) => s.kbps);
+    let critLoss = 0; // %
+    let latency = BB_RTT;
+    const hist: number[] = [];
+    let histAcc = 0;
+    const pkts: BbPkt[] = [];
+    const spawnAcc = [0, 0, 0, 0, 0];
+
+    const onDown = (e: PointerEvent) => {
+      const pt = netPointerLocal(canvas, e);
+      const b = netBtnAt(btns, pt.x, pt.y);
+      if (!b) return;
+      if (b.id === 'spike') {
+        spike = 5;
+        toast = { text: 'BOSS FIGHT — traffic spike for 5 s', t: performance.now(), color: W7_AMBER };
+        soundEngine.playKnobTick(1);
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+
+    const loop = (now: number) => {
+      const { enabled: shaped, cap: capKB, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      simT += dt;
+      if (spike > 0) spike = Math.max(0, spike - dt);
+
+      // ---- demand with live jitter (+ battle spike)
+      const env = Math.min(1, spike / 0.4);
+      const demand = BB_STREAMS.map((s, i) => {
+        const m = 1 + (BB_SPIKE_MULT[i] - 1) * env;
+        return s.kbps * m * (1 + 0.07 * Math.sin(simT * (1.7 + i * 0.9) + i * 2));
+      });
+
+      // ---- shaper (per tick): strict tier order, then proportional share for tier 3
+      let sent: number[];
+      let shortfall = 0;
+      if (shaped) {
+        const budget = capKB * 0.94;
+        let rem = budget;
+        sent = [0, 0, 0, 0, 0];
+        sent[0] = Math.min(demand[0], rem);
+        rem -= sent[0];
+        sent[1] = Math.min(demand[1], rem);
+        rem -= sent[1];
+        sent[2] = Math.min(demand[2], rem);
+        rem -= sent[2];
+        const t3 = demand[3] + demand[4];
+        if (t3 <= rem) {
+          sent[3] = demand[3];
+          sent[4] = demand[4];
+        } else {
+          sent[3] = (rem * demand[3]) / t3;
+          sent[4] = (rem * demand[4]) / t3;
+        }
+        const t1 = demand[0] + demand[1];
+        shortfall = t1 > 0 ? (t1 - sent[0] - sent[1]) / t1 : 0;
+      } else {
+        sent = demand.slice();
+      }
+
+      // ---- link: fixed drain rate, finite send buffer, tail drop
+      const offered = sent.reduce((a, b) => a + b, 0) * dt;
+      queue = Math.max(0, queue + offered - capKB * dt);
+      let dropFrac = 0;
+      if (queue > BB_QMAX) {
+        dropFrac = offered > 0 ? (queue - BB_QMAX) / offered : 0;
+        queue = BB_QMAX;
+      }
+      dropFrac = Math.min(1, dropFrac);
+      const critNow = (shaped ? shortfall : dropFrac) * 100;
+      const kE = 1 - Math.exp(-dt / 0.5);
+      critLoss += (critNow - critLoss) * kE;
+      const latNow = BB_RTT + (queue / Math.max(1, capKB)) * 1000;
+      latency += (latNow - latency) * (1 - Math.exp(-dt / 0.12));
+      const kS = 1 - Math.exp(-dt / 0.15);
+      for (let i = 0; i < 5; i += 1) {
+        sentAvg[i] += (sent[i] - sentAvg[i]) * kS;
+        demandAvg[i] += (demand[i] - demandAvg[i]) * kS;
+      }
+      const used = sentAvg.reduce((a, b) => a + b, 0);
+      histAcc += dt;
+      while (histAcc >= 0.2) {
+        histAcc -= 0.2;
+        hist.push(latency);
+        if (hist.length > 60) hist.shift();
+      }
+
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · BANDWIDTH BUDGET',
+        'MULTIPLAYER SEND PIPE',
+        'Five streams share one capped uplink. Press SPIKE BATTLE and watch what survives.'
+      );
+
+      const vx = 14;
+      const vw = w - 28;
+      const rightW = Math.min(210, Math.max(160, vw * 0.26));
+      const lw = vw - rightW - 12;
+      const top = 92;
+      const btnY = h - 46;
+      const stackH = 44;
+      const rowsAvail = btnY - top - stackH - 40;
+      const rowH = Math.max(30, Math.min(54, rowsAvail / 5));
+      const trackX = vx + 156;
+      const trackW = Math.max(80, lw - 156 - 84);
+      const trackScale = trackW / 50;
+
+      // ---- stream rows
+      BB_STREAMS.forEach((s, i) => {
+        const y = top + i * rowH;
+        const hz = demandAvg[i] > 0.01 ? (BB_BASE_HZ * sentAvg[i]) / demandAvg[i] : 0;
+        ctx.fillStyle = NET_PANEL;
+        ctx.fillRect(vx, y, lw, rowH - 4);
+        ctx.fillStyle = s.color;
+        ctx.fillRect(vx, y, 3, rowH - 4);
+        w7Text(ctx, s.name, vx + 10, y + rowH * 0.36, `700 11px ${W7_MONO}`, '#ffffff');
+        const tierTxt = `TIER ${s.tier}`;
+        w7Text(ctx, tierTxt, vx + 10, y + rowH * 0.36 + 13, `600 9px ${W7_MONO}`, s.tier === 1 ? W7_GREEN : s.tier === 2 ? NET_CYAN : 'rgba(220,218,226,0.55)');
+        const hzTxt = xOn ? `${BB_BASE_HZ}Hz → ${hz.toFixed(hz < 10 ? 1 : 0)}Hz` : `${hz.toFixed(0)} Hz`;
+        w7Text(ctx, hzTxt, vx + 70, y + rowH * 0.36 + 13, `700 9px ${W7_MONO}`, hz < BB_BASE_HZ * 0.95 ? W7_AMBER : 'rgba(220,218,226,0.7)');
+        // demand ghost + sent fill
+        const by = y + rowH * 0.22;
+        const bh = rowH * 0.42;
+        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(trackX + 0.5, by + 0.5, Math.max(1, demandAvg[i] * trackScale), bh);
+        ctx.fillStyle = s.color;
+        ctx.globalAlpha = 0.9;
+        ctx.fillRect(trackX + 1, by + 1, Math.max(0, sentAvg[i] * trackScale - 1), bh - 1);
+        ctx.globalAlpha = 1;
+        w7Text(ctx, `${sentAvg[i].toFixed(1)}`, vx + lw - 8, y + rowH * 0.42, `700 12px ${W7_MONO}`, '#ffffff', 'right');
+        w7Text(ctx, 'KB/s', vx + lw - 8, y + rowH * 0.42 + 12, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.5)', 'right');
+
+        // packets flowing along the lane
+        spawnAcc[i] += hz * dt * 0.18;
+        while (spawnAcc[i] >= 1 && pkts.length < 260) {
+          spawnAcc[i] -= 1;
+          pkts.push({ lane: i, x: 0, dropped: Math.random() < dropFrac * 1.6, y: 0 });
+        }
+        if (spawnAcc[i] > 3) spawnAcc[i] = 0;
+      });
+      const laneY = (lane: number) => top + lane * rowH + rowH * 0.88 - 4;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(trackX, top, trackW + 70, rowH * 5);
+      ctx.clip();
+      for (let k = pkts.length - 1; k >= 0; k -= 1) {
+        const p = pkts[k];
+        p.x += dt * (trackW + 40) * 0.8;
+        if (p.dropped && p.x > trackW * 0.7) p.y += dt * 40;
+        const px = trackX + p.x;
+        const py = laneY(p.lane) + p.y;
+        if (p.x > trackW + 40 || p.y > 20) {
+          pkts.splice(k, 1);
+          continue;
+        }
+        ctx.fillStyle = p.dropped && p.x > trackW * 0.7 ? W7_RED : BB_STREAMS[p.lane].color;
+        ctx.fillRect(px, py - 2, 5, 4);
+      }
+      ctx.restore();
+
+      // ---- stacked allocation bar vs budget line
+      const sy = top + rowH * 5 + 14;
+      const sx = vx;
+      const sw = lw;
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(sx, sy, sw, stackH);
+      const sc = sw / BB_SCALE;
+      const barY = sy + 14;
+      const barH = stackH - 20;
+      if (xOn) {
+        let accX = 0;
+        BB_STREAMS.forEach((s, i) => {
+          const segW = sentAvg[i] * sc;
+          ctx.fillStyle = s.color;
+          ctx.globalAlpha = 0.9;
+          ctx.fillRect(sx + accX, barY, Math.max(0, segW - 1), barH);
+          ctx.globalAlpha = 1;
+          if (segW > 34) w7Text(ctx, s.id === 'input' ? 'IN' : s.id === 'combat' ? 'HIT' : s.id === 'near' ? 'NEAR' : s.id === 'far' ? 'FAR' : 'COS', sx + accX + segW / 2, barY + barH / 2 + 3, `700 9px ${W7_MONO}`, '#09090C', 'center');
+          accX += segW;
+        });
+      } else {
+        ctx.fillStyle = used > capKB * 1.02 ? W7_RED : NET_CYAN;
+        ctx.globalAlpha = 0.85;
+        ctx.fillRect(sx, barY, Math.min(sw, used * sc), barH);
+        ctx.globalAlpha = 1;
+      }
+      if (used > capKB) {
+        ctx.fillStyle = 'rgba(244,91,122,0.45)';
+        ctx.fillRect(sx + capKB * sc, barY, Math.min(sw - capKB * sc, (used - capKB) * sc), barH);
+      }
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(sx + capKB * sc, sy + 4);
+      ctx.lineTo(sx + capKB * sc, sy + stackH - 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      w7Text(ctx, `BUDGET ${capKB} KB/s`, Math.min(sx + sw - 6, sx + capKB * sc + 6), sy + 11, `700 9px ${W7_MONO}`, '#ffffff', capKB * sc > sw - 110 ? 'right' : 'left');
+      w7Text(ctx, `USED ${used.toFixed(1)} KB/s`, sx + 6, sy + 11, `600 9px ${W7_MONO}`, used > capKB * 1.02 ? W7_RED : 'rgba(220,218,226,0.75)');
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, stackH - 1);
+
+      // ---- right panel: send queue + latency
+      const rx = vx + lw + 12;
+      const rTop = top;
+      const rH = btnY - top - 8;
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(rx, rTop, rightW, rH);
+      ctx.strokeStyle = NET_LINE;
+      ctx.strokeRect(rx + 0.5, rTop + 0.5, rightW - 1, rH - 1);
+      w7Text(ctx, 'SEND QUEUE', rx + 10, rTop + 16, `700 10px ${W7_PIX}`, NET_CYAN);
+      const gH = Math.max(50, rH * 0.38);
+      const gx = rx + 12;
+      const gy = rTop + 26;
+      ctx.fillStyle = NET_BG;
+      ctx.fillRect(gx, gy, 26, gH);
+      const qf = queue / BB_QMAX;
+      ctx.fillStyle = qf > 0.9 ? W7_RED : qf > 0.35 ? W7_AMBER : W7_GREEN;
+      ctx.fillRect(gx, gy + gH * (1 - qf), 26, gH * qf);
+      ctx.strokeStyle = NET_LINE;
+      ctx.strokeRect(gx + 0.5, gy + 0.5, 25, gH - 1);
+      w7Text(ctx, `${queue.toFixed(1)} / ${BB_QMAX} KB`, gx + 36, gy + 12, `600 10px ${W7_MONO}`, '#ffffff');
+      if (qf > 0.95) w7Text(ctx, 'OVERFLOW', gx + 36, gy + 26, `700 10px ${W7_MONO}`, W7_RED);
+      const latCol = latency < 90 ? W7_GREEN : latency < 200 ? W7_AMBER : W7_RED;
+      w7Text(ctx, `${Math.round(latency)}`, gx + 36, gy + gH - 14, `700 26px ${W7_HEAD}`, latCol);
+      w7Text(ctx, 'ms queue delay', gx + 36, gy + gH, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+      const ly = gy + gH + 16;
+      w7Text(ctx, 'CRITICAL LOSS', rx + 10, ly, `600 9px ${W7_MONO}`, 'rgba(220,218,226,0.6)');
+      w7Text(ctx, `${critLoss.toFixed(critLoss < 10 ? 1 : 0)}%`, rx + 10, ly + 24, `700 24px ${W7_HEAD}`, critLoss < 0.5 ? W7_GREEN : W7_RED);
+      w7Text(ctx, 'input + hit packets', rx + 10, ly + 38, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.45)');
+      // latency sparkline
+      const spY = ly + 50;
+      const spH = rTop + rH - spY - 10;
+      if (spH > 24) {
+        w7Text(ctx, 'LATENCY · 12 s', rx + 10, spY + 2, `600 9px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+        const smax = 420;
+        ctx.strokeStyle = latCol;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        hist.forEach((v, k) => {
+          const px = rx + 8 + (k / 59) * (rightW - 16);
+          const py = spY + spH - (Math.min(v, smax) / smax) * (spH - 10);
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+        ctx.lineWidth = 1;
+        const y300 = spY + spH - (300 / smax) * (spH - 10);
+        ctx.beginPath();
+        ctx.moveTo(rx + 8, y300);
+        ctx.lineTo(rx + rightW - 8, y300);
+        ctx.stroke();
+        w7Text(ctx, '300', rx + rightW - 8, y300 - 2, `500 8px ${W7_MONO}`, 'rgba(220,218,226,0.4)', 'right');
+      }
+
+      // ---- buttons + toast
+      btns = [];
+      const sb: NetBtn = { id: 'spike', x: vx, y: btnY, w: 170, h: 30 };
+      btns.push(sb);
+      netDrawBtn(ctx, sb, spike > 0 ? `SPIKE ${spike.toFixed(1)}s` : 'SPIKE BATTLE', spike > 0, W7_AMBER);
+      if (now - toast.t < 1800) {
+        const k = 1 - (now - toast.t) / 1800;
+        ctx.globalAlpha = Math.min(1, k * 2);
+        w7Text(ctx, toast.text, vx + 184, btnY + 20, `700 12px ${W7_HEAD}`, toast.color);
+        ctx.globalAlpha = 1;
+      }
+
+      ctx.font = `600 12px ${W7_MONO}`;
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      const lossTxt = `${critLoss.toFixed(critLoss < 10 ? 1 : 0)}%`;
+      ctx.fillText(`USED ${used.toFixed(0)} / CAP ${capKB} KB/s   CRITICAL LOSS ${lossTxt}   QUEUE DELAY ${Math.round(latency)} ms`, 18, h - 14);
+      frame += 1;
+      if (frame % 6 === 0) report(`${used.toFixed(0)}/${capKB} KB/s · LOSS ${lossTxt} · ${Math.round(latency)} ms`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 37: STARVATION (strict static priority vs. priority aging)
+   ---------------------------------------------------------------------------- */
+type StKind = 'input' | 'combat' | 'save' | 'telemetry' | 'gc';
+interface StTask {
+  id: number;
+  kind: StKind;
+  high: boolean;
+  base: number;
+  arrive: number; // sim seconds
+  work: number; // slots remaining
+  total: number;
+}
+const ST_SLOT = 0.01; // 10 ms scheduler slot
+const ST_SPEED = 3; // simulation seconds per real second
+const ST_AGING = 4; // priority points per second of waiting
+const ST_STARVED_S = 10;
+const ST_HIGH_EXPIRE = 0.4; // stale high-priority jobs are dropped after 400 ms
+const ST_LOW_KINDS: { kind: StKind; name: string; base: number }[] = [
+  { kind: 'save', name: 'SAVE WORLD', base: 3 },
+  { kind: 'telemetry', name: 'TELEMETRY FLUSH', base: 2 },
+  { kind: 'gc', name: 'ASSET GC', base: 1 },
+];
+const ST_STRIP = 150;
+
+const StarvationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const load = params.load ?? 85;
+  const propsRef = useRef({ enabled, load, xray, onReadout });
+  propsRef.current = { enabled, load, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let nextId = 1;
+    let slotT = 0;
+    let acc = 0;
+    const highQ: StTask[] = [];
+    const lowQ: StTask[] = [];
+    let running: StTask | null = null;
+    let runClass: 'H' | 'L' | 'P' | 'I' = 'I';
+    let lowDone = 0;
+    let highDropped = 0;
+    let highWait = 0; // ms EMA
+    let peakWait = 0;
+    const strip: ('H' | 'L' | 'P' | 'I')[] = [];
+    let stripAcc = 0;
+    const rb = { H: 0, L: 0, P: 0, I: 0 };
+
+    const eff = (t: StTask, aging: boolean) => (aging ? t.base + (slotT - t.arrive) * ST_AGING : t.base);
+
+    const stepSlot = (aging: boolean, loadPct: number) => {
+      // arrivals: high-priority flood (load 80% ≈ exactly saturates one worker)
+      const m = (loadPct / 100) * 1.25;
+      const k = Math.floor(m) + (Math.random() < m - Math.floor(m) ? 1 : 0);
+      for (let i = 0; i < k; i += 1) {
+        const isInput = Math.random() < 0.6;
+        highQ.push({ id: nextId++, kind: isInput ? 'input' : 'combat', high: true, base: isInput ? 10 : 9, arrive: slotT, work: 1, total: 1 });
+      }
+      ST_LOW_KINDS.forEach((lk) => {
+        if (Math.random() < ST_SLOT / 5) {
+          const pending = lowQ.filter((t) => t.kind === lk.kind).length;
+          if (pending < 2) {
+            const work = 15 + Math.floor(Math.random() * 21);
+            lowQ.push({ id: nextId++, kind: lk.kind, high: false, base: lk.base, arrive: slotT, work, total: work });
+          }
+        }
+      });
+      while (highQ.length > 0 && slotT - highQ[0].arrive > ST_HIGH_EXPIRE) {
+        highQ.shift();
+        highDropped += 1;
+      }
+      // pick highest effective priority (ties go to the high-priority queue)
+      const hi = highQ.length > 0 ? highQ[0] : null;
+      let lo: StTask | null = null;
+      let loE = -Infinity;
+      for (const t of lowQ) {
+        const e = eff(t, aging);
+        if (e > loE) {
+          loE = e;
+          lo = t;
+        }
+      }
+      let pick: StTask | null = null;
+      if (hi && lo) pick = eff(hi, aging) >= loE ? hi : lo;
+      else pick = hi ?? lo;
+      if (!pick) {
+        running = null;
+        runClass = 'I';
+      } else {
+        running = pick;
+        pick.work -= 1;
+        if (pick.high) {
+          runClass = 'H';
+          if (pick.work <= 0) {
+            highQ.shift();
+            highWait += ((slotT - pick.arrive) * 1000 - highWait) * 0.05;
+          }
+        } else {
+          runClass = loE > pick.base + 0.5 && aging ? 'P' : 'L';
+          if (pick.work <= 0) {
+            lowQ.splice(lowQ.indexOf(pick), 1);
+            lowDone += 1;
+          }
+        }
+      }
+      rb[runClass] += 1;
+      slotT += ST_SLOT;
+    };
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+
+    const loop = (now: number) => {
+      const { enabled: aging, load: loadPct, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+
+      acc += dt * ST_SPEED;
+      let guard = 0;
+      while (acc >= ST_SLOT && guard < 600) {
+        acc -= ST_SLOT;
+        guard += 1;
+        stepSlot(aging, loadPct);
+        stripAcc += 1;
+        if (stripAcc >= 6) {
+          stripAcc = 0;
+          const tot = rb.H + rb.L + rb.P + rb.I;
+          const cls: 'H' | 'L' | 'P' | 'I' = rb.P > 0 ? 'P' : rb.L > 0 ? 'L' : rb.H >= tot / 2 ? 'H' : 'I';
+          strip.push(cls);
+          if (strip.length > ST_STRIP) strip.shift();
+          rb.H = 0;
+          rb.L = 0;
+          rb.P = 0;
+          rb.I = 0;
+        }
+      }
+      if (acc > ST_SLOT * 10) acc = 0;
+
+      const waits = lowQ.map((t) => slotT - t.arrive);
+      const maxWait = waits.length ? Math.max(...waits) : 0;
+      if (maxWait > peakWait) peakWait = maxWait;
+      const starved = waits.filter((x) => x >= ST_STARVED_S).length;
+
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · STARVATION',
+        'ENGINE TASK SCHEDULER',
+        'One worker, a flood of Input + Combat jobs, and three housekeeping jobs waiting their turn.'
+      );
+
+      const vx = 14;
+      const vw = w - 28;
+      const flash = 0.5 + 0.5 * Math.sin(now / 140);
+      const top = 92;
+      const footY = h - 14;
+      const stripH = 34;
+      const stripY = footY - 22 - stripH;
+
+      // ---- worker + high queue header (left) and CPU strip
+      const hdrH = 70;
+      const half = (vw - 10) / 2;
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(vx, top, half, hdrH);
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(vx + 0.5, top + 0.5, half - 1, hdrH - 1);
+      w7Text(ctx, 'WORKER THREAD · RUNNING', vx + 10, top + 16, `700 10px ${W7_PIX}`, NET_CYAN);
+      const rk = running as StTask | null;
+      const runName = rk ? (rk.high ? (rk.kind === 'input' ? 'INPUT' : 'COMBAT') : (ST_LOW_KINDS.find((x) => x.kind === rk.kind)?.name ?? '')) : 'IDLE';
+      const runCol = !rk ? 'rgba(220,218,226,0.5)' : rk.high ? W7_AMBER : runClass === 'P' ? NET_CYAN : W7_GREEN;
+      w7Text(ctx, runName, vx + 10, top + 44, `700 18px ${W7_HEAD}`, runCol);
+      w7Text(ctx, rk && !rk.high ? `${Math.round(((rk.total - rk.work) / rk.total) * 100)}% done` : rk ? 'slice' : '—', vx + 10, top + 60, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+
+      const hx = vx + half + 10;
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(hx, top, half, hdrH);
+      ctx.strokeStyle = NET_LINE;
+      ctx.strokeRect(hx + 0.5, top + 0.5, half - 1, hdrH - 1);
+      w7Text(ctx, `HIGH-PRI QUEUE · ${highQ.length}`, hx + 10, top + 16, `700 10px ${W7_PIX}`, W7_AMBER);
+      const cells = Math.min(40, highQ.length);
+      const cw = Math.max(3, Math.min(8, (half - 20) / 40 - 1));
+      for (let i = 0; i < 40; i += 1) {
+        ctx.fillStyle = i < cells ? W7_AMBER : NET_PANEL_2;
+        ctx.fillRect(hx + 10 + i * (cw + 1), top + 26, cw, 14);
+      }
+      w7Text(ctx, `AVG WAIT ${highWait.toFixed(0)} ms   STALE DROPPED ${highDropped}`, hx + 10, top + 58, `600 10px ${W7_MONO}`, 'rgba(220,218,226,0.75)');
+
+      // ---- low-priority task rows (3 kinds x up to 2 pending)
+      const listTop = top + hdrH + 10;
+      const listH = stripY - listTop - 10;
+      const nRows = 6;
+      const rowH = Math.max(24, Math.min(40, listH / nRows));
+      const sorted = lowQ.slice().sort((a, b) => a.arrive - b.arrive);
+      const topEff = Math.max(10, highQ.length ? eff(highQ[0], aging) : 10);
+      for (let i = 0; i < nRows; i += 1) {
+        const y = listTop + i * rowH;
+        const t = sorted[i];
+        ctx.fillStyle = NET_PANEL;
+        ctx.fillRect(vx, y, vw, rowH - 4);
+        if (!t) {
+          w7Text(ctx, '— free slot —', vx + 10, y + rowH * 0.58, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.28)');
+          continue;
+        }
+        const name = ST_LOW_KINDS.find((x) => x.kind === t.kind)?.name ?? '';
+        const wait = slotT - t.arrive;
+        const isStarved = wait >= ST_STARVED_S;
+        const e = eff(t, aging);
+        const promoted = aging && e > t.base + 0.5 && e >= topEff - 0.5;
+        const isRun = running === t;
+        ctx.strokeStyle = isStarved ? W7_RED : promoted ? NET_CYAN : NET_LINE;
+        ctx.lineWidth = isStarved ? 1 + flash : 1;
+        ctx.strokeRect(vx + 0.5, y + 0.5, vw - 1, rowH - 5);
+        w7Text(ctx, name, vx + 10, y + rowH * 0.45, `700 11px ${W7_MONO}`, isRun ? W7_GREEN : '#ffffff');
+        w7Text(ctx, isRun ? 'RUNNING' : isStarved ? 'STARVED!' : promoted ? 'PROMOTED' : 'WAITING', vx + 10, y + rowH * 0.45 + 11, `700 8px ${W7_MONO}`, isRun ? W7_GREEN : isStarved ? W7_RED : promoted ? NET_CYAN : 'rgba(220,218,226,0.5)');
+        const tx = vx + 140;
+        const tw = Math.max(60, (vw - 140 - 230) / (xOn ? 2 : 1));
+        // wait bar (0..30 s)
+        ctx.fillStyle = NET_BG;
+        ctx.fillRect(tx, y + 6, tw, rowH - 16);
+        ctx.fillStyle = isStarved ? W7_RED : wait > 5 ? W7_AMBER : W7_GREEN;
+        ctx.fillRect(tx, y + 6, Math.min(tw, (wait / 30) * tw), rowH - 16);
+        w7Text(ctx, `wait ${wait.toFixed(1)}s`, tx + 6, y + rowH * 0.62, `700 10px ${W7_MONO}`, '#ffffff');
+        if (xOn) {
+          const ex = tx + tw + 12;
+          const escale = tw / 16;
+          ctx.fillStyle = NET_BG;
+          ctx.fillRect(ex, y + 6, tw, rowH - 16);
+          ctx.fillStyle = 'rgba(220,218,226,0.45)';
+          ctx.fillRect(ex, y + 6, t.base * escale, rowH - 16);
+          if (aging && e > t.base) {
+            ctx.fillStyle = promoted ? NET_CYAN : 'rgba(6,182,212,0.55)';
+            ctx.fillRect(ex + t.base * escale, y + 6, Math.min(tw - t.base * escale, (e - t.base) * escale), rowH - 16);
+          }
+          const hiX = ex + Math.min(tw, 10 * escale);
+          ctx.strokeStyle = W7_AMBER;
+          ctx.setLineDash([3, 2]);
+          ctx.beginPath();
+          ctx.moveTo(hiX, y + 3);
+          ctx.lineTo(hiX, y + rowH - 7);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          w7Text(ctx, `${t.base} → ${e.toFixed(1)}`, ex + 6, y + rowH * 0.62, `700 10px ${W7_MONO}`, '#ffffff');
+        }
+        // remaining work
+        const px = vx + vw - 90;
+        ctx.fillStyle = NET_BG;
+        ctx.fillRect(px, y + 6, 78, rowH - 16);
+        ctx.fillStyle = 'rgba(52,211,153,0.7)';
+        ctx.fillRect(px, y + 6, 78 * ((t.total - t.work) / t.total), rowH - 16);
+        w7Text(ctx, 'progress', px + 4, y + rowH * 0.62, `500 8px ${W7_MONO}`, '#ffffff');
+      }
+      if (xOn) {
+        w7Text(ctx, 'BASE → EFFECTIVE PRI  (dashed = input/combat 10)', vx + 140 + Math.max(60, (vw - 140 - 230) / 2) + 12, listTop - 2, `600 8px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+      }
+
+      // ---- CPU timeline strip
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(vx, stripY, vw, stripH);
+      ctx.strokeStyle = NET_LINE;
+      ctx.strokeRect(vx + 0.5, stripY + 0.5, vw - 1, stripH - 1);
+      const cwid = (vw - 100) / ST_STRIP;
+      w7Text(ctx, 'CPU', vx + 8, stripY + 21, `700 10px ${W7_PIX}`, 'rgba(220,218,226,0.6)');
+      strip.forEach((c, i) => {
+        ctx.fillStyle = c === 'H' ? W7_AMBER : c === 'L' ? W7_GREEN : c === 'P' ? NET_CYAN : NET_PANEL_2;
+        ctx.fillRect(vx + 44 + i * cwid, stripY + 6, Math.max(1, cwid - 0.5), stripH - 12);
+      });
+      w7Text(ctx, '■ high  ■ low  ■ promoted', vx + vw - 8, stripY + 21, `600 8px ${W7_MONO}`, 'rgba(220,218,226,0.5)', 'right');
+
+      const mw = maxWait;
+      ctx.font = `600 12px ${W7_MONO}`;
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(`MAX LOW-PRI WAIT ${mw.toFixed(1)} s   LOW-PRI DONE ${lowDone}   STARVED ${starved}   AGING ${aging ? 'ON' : 'OFF'}`, 18, footY);
+      frame += 1;
+      if (frame % 6 === 0) report(`MAX WAIT ${mw.toFixed(1)}s · DONE ${lowDone} · STARVED ${starved}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
    STAGE ROUTER
    ============================================================================ */
 export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
@@ -13002,6 +14468,14 @@ export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
       return <DeadlockLab {...props} />;
     case 'race-conditions':
       return <RaceLab {...props} />;
+    case 'accessibility-remapping-subtitles-colour-blind-modes-motion-comfort':
+      return <AccessibilityLab {...props} />;
+    case 'readable-text-at-distance-legibility':
+      return <ReadableTextLab {...props} />;
+    case 'bandwidth-budget':
+      return <BandwidthLab {...props} />;
+    case 'starvation':
+      return <StarvationLab {...props} />;
     default:
       return <ClientPredictionLab {...props} />;
   }

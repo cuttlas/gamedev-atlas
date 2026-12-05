@@ -4,15 +4,24 @@ import {
   AIM,
   AIM_DRONE_COUNT,
   ATTACK_IDLE_AGE,
+  CHOICE_BUILDS,
+  CHOICE_EXIT_X,
+  CHOICE_SHRINES,
   CORE_BOOST_PER_TIER,
   CORE_MAX_TIER,
   CORE_SHARDS_PER_TIER,
+  DOJO_GONG,
+  EMG_BRAZIER,
+  EMG_SWITCH,
   FOOT_DX,
   HEFT_FLOOR_Y,
   HEFT_KG,
   HEFT_PX_PER_M,
   LOOT_COLORS,
   LOOT_VALUE,
+  MOM_CHASMS,
+  MOM_LAND_GRACE,
+  MOM_PAD,
   PLATFORMER_PHYSICS,
   RACE_FINISH_X,
   RACE_HURDLES,
@@ -30,6 +39,7 @@ import {
   flowStaticChallenge,
   flowZone,
   attackPhaseOf,
+  choiceStat,
   droneAt,
   rubberBandMult,
   sentinelBeam,
@@ -37,6 +47,7 @@ import {
   segmentHitsCircle,
   steerBolt,
   terrainSample,
+  type ChoiceBuild,
   type CorePhase,
   type ConceptRuntimeContext,
   type HorizontalMove,
@@ -62,12 +73,21 @@ import {
   createLoot,
   createRagdoll,
   FLOW_ELO_K,
+  createChoice,
+  createDojo,
+  createEmerge,
   createHeft,
+  createMomentum,
   createRace,
   createSentinel,
   createVault,
+  launchEmber,
+  playBlast,
   playChargeTone,
   playFanfare,
+  playIgnite,
+  playMetalCrack,
+  stepEmerge,
   playThump,
   rivalHop,
   stepAnvil,
@@ -84,6 +104,27 @@ import {
 } from './studies';
 
 export const FIXED_DT = 1 / 60;
+
+// Meaningful Choice: number keys 1 / 2 / 3 equip a shrine. SimInput carries no digits, so a tiny lazy
+// window listener (installed only when a choice scene is created) bumps a shared sequence number that
+// every sim instance (main + raw twin) compares against its own last-seen value.
+let choiceKeySeq = 0;
+let choiceKeyLast = 0;
+let choiceKeysInstalled = false;
+function ensureChoiceKeys() {
+  if (choiceKeysInstalled || typeof window === 'undefined') return;
+  choiceKeysInstalled = true;
+  window.addEventListener('keydown', (e) => {
+    if (e.repeat) return;
+    const el = e.target as HTMLElement | null;
+    if (el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && (el as HTMLInputElement).type !== 'range'))) return;
+    const k = e.code === 'Digit1' || e.code === 'Numpad1' ? 1 : e.code === 'Digit2' || e.code === 'Numpad2' ? 2 : e.code === 'Digit3' || e.code === 'Numpad3' ? 3 : 0;
+    if (k) {
+      choiceKeyLast = k;
+      choiceKeySeq += 1;
+    }
+  });
+}
 const GRAVITY = PLATFORMER_PHYSICS.gravity;
 const MOVE_SPEED = PLATFORMER_PHYSICS.moveSpeed;
 const GROUND_ACCEL = PLATFORMER_PHYSICS.groundAccel;
@@ -148,10 +189,13 @@ export class PlatformerSim {
   public playAudio: boolean;
   private rng: () => number;
   private modules: PlatformerConceptModule<any>[];
+  private seenChoiceSeq = choiceKeySeq;
+  private momOnPad = false;
 
   constructor(modules: PlatformerConceptModule<any>[], sceneId = 'sandbox', playAudio = true) {
     this.modules = modules;
     this.scene = instantiateScene(sceneId);
+    if (this.scene.choiceChamber) ensureChoiceKeys();
     this.playAudio = playAudio;
     this.rng = createRng(1337);
     this.world = this.createInitialWorld();
@@ -161,6 +205,7 @@ export class PlatformerSim {
 
   public setScene(sceneId: string) {
     this.scene = instantiateScene(sceneId);
+    if (this.scene.choiceChamber) ensureChoiceKeys();
     this.reset();
   }
 
@@ -261,6 +306,10 @@ export class PlatformerSim {
       heft: this.scene.heftArena ? createHeft() : null,
       vault: this.scene.riskVault ? createVault() : null,
       race: this.scene.raceTrack ? createRace() : null,
+      momentum: this.scene.momentumRun ? createMomentum() : null,
+      dojo: this.scene.feedbackDojo ? createDojo() : null,
+      emerge: this.scene.emergenceChamber ? createEmerge() : null,
+      choice: this.scene.choiceChamber ? createChoice() : null,
       camera: {
         x: 0,
         y: 0,
@@ -459,6 +508,14 @@ export class PlatformerSim {
     p.attackAge = ATTACK_IDLE_AGE;
     p.tanSpeed = 0;
     p.onTerrain = false;
+    const mom = this.world.momentum;
+    if (mom) {
+      mom.falls += 1;
+      mom.ghosts = [];
+      mom.inGap = -1;
+    }
+    const ch = this.world.choice;
+    if (ch) ch.visited = { GROUND: false, MID: false, SKY: false };
   }
 
   /** Params of this scene's own concept when it is switched ON, else null (scene-owned OFF baselines gate on this). */
@@ -601,6 +658,17 @@ export class PlatformerSim {
     }
     const airSpeedMult = p.grounded ? 1 : this.runNumberPipeline('airSpeedMult', 1);
     const boost = this.coreBoost();
+    this.refreshChoice();
+    const choiceSpeed = this.world.choice ? this.world.choice.speed : 1;
+    const choiceJump = this.world.choice ? this.world.choice.jump : 1;
+    // Momentum scene: the turbo pad boosts a grounded hero standing on it (OFF and ON alike; the slider sets the strength)
+    let onMomPad = false;
+    if (this.world.momentum && p.grounded) {
+      const cx0 = p.x + p.w / 2;
+      onMomPad = cx0 >= MOM_PAD.x && cx0 <= MOM_PAD.x + MOM_PAD.w && Math.abs(p.y + p.h - (MOM_PAD.y + MOM_PAD.h)) < 4;
+    }
+    this.momOnPad = onMomPad;
+    const momBoost = onMomPad ? Math.max(1.4, Math.min(2.4, this.paramOf('momentum-preservation', 'boost', 1.85))) : 1;
     let padMult = 1;
     if (this.scene.speedPads && p.grounded) {
       const cx = p.x + p.w / 2;
@@ -609,7 +677,7 @@ export class PlatformerSim {
       }
     }
     const drive = analogOut !== null && !locked ? analogOut : moveDir;
-    const targetVx = drive * MOVE_SPEED * airSpeedMult * boost * padMult;
+    const targetVx = drive * MOVE_SPEED * airSpeedMult * boost * padMult * momBoost * choiceSpeed;
 
     // Baseline accel/decel (px/s²). Scenes may override these to define a sharper OFF state;
     // `Infinity` snaps straight to the target.
@@ -626,6 +694,13 @@ export class PlatformerSim {
       p.vx = rate === Infinity ? targetVx : Math.max(targetVx, p.vx - rate * dt);
     }
     p.vx = this.runHorizontalVelocity(p.vx, { dir: moveDir, prevVx, targetVx, grounded: p.grounded, dt });
+    // Momentum OFF baseline: the instant the hero leaves the pad or the ground, speed is hard-clamped back to MOVE_SPEED
+    const momState = this.world.momentum;
+    if (momState && !onMomPad && !this.sceneConceptParams('momentum-preservation') && Math.abs(p.vx) > MOVE_SPEED) {
+      momState.clampLost = Math.abs(p.vx) - MOVE_SPEED;
+      momState.clampFlash = 1;
+      p.vx = Math.sign(p.vx) * MOVE_SPEED;
+    }
 
     // Slope scenes: the solver (when a concept enables it) integrates speed along the surface tangent;
     // otherwise the naive path runs — plain axis-aligned stepping with no friction on slopes.
@@ -667,7 +742,7 @@ export class PlatformerSim {
     if (canJump && wantJump) {
       const fromCoyote = !p.grounded;
       const fromBuffer = !input.jumpJustPressed;
-      p.vy = JUMP_VELOCITY * boost;
+      p.vy = JUMP_VELOCITY * boost * choiceJump;
       p.grounded = false;
       p.jumpCutArmed = true;
       tangentLocked = false;
@@ -962,6 +1037,10 @@ export class PlatformerSim {
     this.updateHeft(dt);
     this.updateVault(dt);
     this.updateRace(dt);
+    this.updateMomentum(dt);
+    this.updateDojo(dt);
+    this.updateEmergence(dt);
+    this.updateChoice(dt);
 
     for (const crate of this.world.crates) {
       if (crate.hitFlash > 0) crate.hitFlash = Math.max(0, crate.hitFlash - dt);
@@ -1524,6 +1603,303 @@ export class PlatformerSim {
       } else if (this.playAudio) {
         soundEngine.playJump(risky ? 1.5 : 2.2, 0.14);
       }
+    }
+  }
+
+
+  // ───────────────────────── Wave 9 study scenes ─────────────────────────
+
+  /** Momentum Preservation: peak-speed tracking, over-cap afterimages, landing timer and chasm-clear counting. */
+  private updateMomentum(dt: number) {
+    const m = this.world.momentum;
+    if (!m) return;
+    const p = this.world.player;
+    const spd = Math.abs(p.vx);
+    const cx = p.x + p.w / 2;
+    m.onPad = this.momOnPad;
+    m.clampFlash = Math.max(0, m.clampFlash - dt * 2.6);
+    if (spd > m.peak) {
+      m.peak = spd;
+      m.peakX = cx;
+      m.peakY = p.y + p.h / 2;
+    }
+    m.sinceLand = p.grounded ? (p.wasGrounded ? m.sinceLand + dt : 0) : 0;
+    for (let i = m.ghosts.length - 1; i >= 0; i--) {
+      m.ghosts[i].age += dt;
+      if (m.ghosts[i].age > 0.42) m.ghosts.splice(i, 1);
+    }
+    if (spd > MOVE_SPEED * 1.06) {
+      m.ghostTimer -= dt;
+      if (m.ghostTimer <= 0) {
+        m.ghostTimer = 0.04;
+        m.ghosts.push({ x: p.x, y: p.y, age: 0, facing: p.facing, speed: spd });
+        if (m.ghosts.length > 16) m.ghosts.shift();
+      }
+    }
+    for (let i = 0; i < MOM_CHASMS.length; i++) {
+      const c = MOM_CHASMS[i];
+      if (!p.grounded && cx > c.x0 - 30 && cx < c.x1) m.inGap = i;
+    }
+    if (p.grounded && m.inGap >= 0) {
+      if (cx >= MOM_CHASMS[m.inGap].x1) m.clears += 1;
+      m.inGap = -1;
+    }
+  }
+
+  /** Feedback Layering: gong strike → (ON) visual + audio + haptic all fire on this very tick; (OFF) a faint tint only. */
+  private updateDojo(dt: number) {
+    const d = this.world.dojo;
+    if (!d) return;
+    const params = this.sceneConceptParams('feedback-layering-sound-visual-haptic');
+    d.on = params !== null;
+    d.intensity = params ? Math.max(0, Math.min(2, (params.intensity ?? 100) / 100)) : 0;
+    const p = this.world.player;
+    d.flash = Math.max(0, d.flash - dt * 5.5);
+    d.rumble = Math.max(0, d.rumble - dt * 4.5);
+    d.tint = Math.max(0, d.tint - dt * 7);
+    d.padBuzz = Math.max(0, d.padBuzz - dt);
+    d.comboTimer = Math.max(0, d.comboTimer - dt);
+    if (d.comboTimer === 0) d.combo = 0;
+    // Gong pendulum (ω ≈ 9.7 rad/s, lightly damped)
+    d.swingVel += (-95 * d.swing - 3.2 * d.swingVel) * dt;
+    d.swing += d.swingVel * dt;
+    while (d.impacts.length > 6) d.impacts.shift();
+
+    if (p.attackTimer > 0 && !p.attackHitIds.has(4100)) {
+      const hx = p.facing === 1 ? p.x + p.w - 2 : p.x - 44;
+      if (this.overlaps(hx, p.y - 2, 46, p.h + 4, DOJO_GONG.x - DOJO_GONG.r, DOJO_GONG.cy - DOJO_GONG.r, DOJO_GONG.r * 2, DOJO_GONG.r * 2)) {
+        p.attackHitIds.add(4100);
+        d.hits += 1;
+        d.combo = d.comboTimer > 0 ? d.combo + 1 : 1;
+        d.comboTimer = 1.25;
+        d.bestCombo = Math.max(d.bestCombo, d.combo);
+        const sx = DOJO_GONG.x - p.facing * (DOJO_GONG.r - 4);
+        const sy = DOJO_GONG.cy + (this.rng() - 0.5) * 20;
+        const I = d.intensity;
+        this.emit('hit', { target: 'dummy', heavy: true, x: DOJO_GONG.x, y: DOJO_GONG.cy });
+        if (d.on && I > 0.001) {
+          d.flash = 1;
+          d.rumble = Math.min(1.4, I);
+          d.padBuzz = 0.32;
+          d.swingVel += p.facing * (4 + 7 * I);
+          const n = Math.round((9 + Math.min(d.combo, 8) * 1.6) * I);
+          this.spawnParticles(sx, sy, '#FFE9A8', n, 220 + 140 * I);
+          this.spawnParticles(sx, sy, '#FF9F43', Math.round(n * 0.6), 180 + 100 * I);
+          this.spawnParticles(sx, sy, '#FFFFFF', Math.round(n * 0.3), 300);
+          if (this.playAudio) {
+            playThump(118 - Math.min(d.combo, 6) * 4, Math.min(0.9, 0.55 * I));
+            playMetalCrack(0.75 * I);
+          }
+          d.impacts.push({ t: this.world.time, amp: I, visual: true, audio: true, haptic: true });
+        } else if (!d.on) {
+          // Single weak isolated channel: a faint flat tint — no sparks, no sound, no rumble
+          d.tint = 1;
+          d.swingVel += p.facing * 0.8;
+          d.impacts.push({ t: this.world.time, amp: 0.3, visual: true, audio: false, haptic: false });
+        } else {
+          d.impacts.push({ t: this.world.time, amp: 0, visual: false, audio: false, haptic: false });
+        }
+      }
+    }
+  }
+
+  /** Emergence: player toggles the fan / strikes the brazier; everything else is the three rules in `stepEmerge`. */
+  private updateEmergence(dt: number) {
+    const e = this.world.emerge;
+    if (!e) return;
+    const params = this.sceneConceptParams('emergence');
+    e.on = params !== null;
+    e.spread = Math.max(0.5, Math.min(2, this.paramOf('emergence', 'spread', 110) / 100));
+    const p = this.world.player;
+
+    if (p.attackTimer > 0) {
+      const hx = p.facing === 1 ? p.x + p.w - 2 : p.x - 44;
+      if (!p.attackHitIds.has(6002) && e.switchCool <= 0 && this.overlaps(hx, p.y - 2, 46, p.h + 4, EMG_SWITCH.x, EMG_SWITCH.y, EMG_SWITCH.w, EMG_SWITCH.h)) {
+        p.attackHitIds.add(6002);
+        e.fanOn = !e.fanOn;
+        e.switchFlash = 1;
+        e.switchCool = 0.35;
+        this.spawnParticles(EMG_SWITCH.x + EMG_SWITCH.w / 2, EMG_SWITCH.y + 6, e.fanOn ? '#34D399' : '#9CA3AF', 8, 130);
+        if (this.playAudio) soundEngine.playJump(e.fanOn ? 2.2 : 1.1, 0.18);
+      }
+      if (!p.attackHitIds.has(6001) && this.overlaps(hx, p.y - 2, 46, p.h + 4, EMG_BRAZIER.x, EMG_BRAZIER.y, EMG_BRAZIER.w, EMG_BRAZIER.h)) {
+        p.attackHitIds.add(6001);
+        e.brazierFlash = 1;
+        const bx = EMG_BRAZIER.x + EMG_BRAZIER.w / 2;
+        if (e.on) {
+          // The strike flings a burst of hot sparks up into the airstream
+          for (let i = 0; i < 18; i++) launchEmber(e, bx + (this.rng() - 0.5) * 16, EMG_BRAZIER.y, this.rng, 70 + this.rng() * 170);
+          this.spawnParticles(bx, EMG_BRAZIER.y, '#FFB347', 14, 240);
+        } else {
+          this.spawnParticles(bx, EMG_BRAZIER.y, '#FFB347', 4, 90);
+        }
+        if (this.playAudio) soundEngine.playHit(1.6, 0.3, false);
+      }
+    }
+
+    const ev = stepEmerge(e, dt, this.rng);
+    for (const q of ev.ignited) {
+      this.spawnParticles(q.x + q.w / 2, q.y + q.h / 2, '#FF9F43', 8, 140);
+      if (this.playAudio) playIgnite();
+    }
+    for (const q of ev.blasted) {
+      const cx = q.x + q.w / 2;
+      const cy = q.y + q.h / 2;
+      this.spawnParticles(cx, cy, '#FFB347', 36, 440);
+      this.spawnParticles(cx, cy, '#FF3366', 18, 300);
+      this.spawnParticles(cx, cy, '#FFFFFF', 8, 520);
+      if (this.playAudio) playBlast(0.8);
+      const gate = this.scene.platforms.find((pl) => pl.role === 'gate');
+      if (gate && gate.x >= 0) {
+        const nx = Math.max(gate.x, Math.min(cx, gate.x + gate.w));
+        const ny = Math.max(gate.y, Math.min(cy, gate.y + gate.h));
+        if (Math.hypot(nx - cx, ny - cy) <= 170) {
+          this.spawnParticles(gate.x + gate.w / 2, gate.y + gate.h / 2, '#C9B79C', 26, 300);
+          gate.homeX = gate.x;
+          gate.x = -5000; // parked off-world: collisions skip it
+          e.gateOpen = true;
+        }
+      }
+      const dx = p.x + p.w / 2 - cx;
+      const dy = p.y + p.h / 2 - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 150) {
+        p.vx += Math.sign(dx || 1) * 520 * (1 - dist / 150);
+        p.vy = Math.min(p.vy, -280 * (1 - dist / 150));
+        p.grounded = false;
+      }
+    }
+  }
+
+  /** Meaningful Choice: refreshes the effective stats (and number-key equips) at the top of the tick. */
+  private refreshChoice() {
+    const c = this.world.choice;
+    if (!c) return;
+    const params = this.sceneConceptParams('meaningful-choice');
+    c.on = params !== null;
+    c.contrast = params ? Math.max(0, Math.min(1, (params.contrast ?? 100) / 100)) : 0;
+    if (choiceKeySeq !== this.seenChoiceSeq) {
+      this.seenChoiceSeq = choiceKeySeq;
+      const sh = CHOICE_SHRINES.find((s) => s.key === choiceKeyLast);
+      if (sh) this.equipShrine(sh.id);
+    }
+    const raw = c.build ? CHOICE_BUILDS[c.build] : null;
+    c.speed = raw ? choiceStat(raw.speed, c.contrast) : 1;
+    c.jump = raw ? choiceStat(raw.jump, c.contrast) : 1;
+    c.smash = raw ? choiceStat(raw.smash, c.contrast) : 1;
+  }
+
+  private equipShrine(id: ChoiceBuild) {
+    const c = this.world.choice;
+    if (!c || c.build === id) return;
+    c.build = id;
+    c.equips += 1;
+    c.flash = 1;
+    const sh = CHOICE_SHRINES.find((s) => s.id === id);
+    if (sh) {
+      this.fountain(sh.x, 392, sh.color, 16, 0.8);
+      if (this.playAudio) soundEngine.playJump(1 + sh.key * 0.28, 0.22);
+    }
+    this.refreshChoice();
+  }
+
+  private updateChoice(dt: number) {
+    const c = this.world.choice;
+    if (!c) return;
+    const p = this.world.player;
+    const cx = p.x + p.w / 2;
+    c.flash = Math.max(0, c.flash - dt * 2.4);
+    c.toastTimer = Math.max(0, c.toastTimer - dt);
+
+    // Shrines: strike = instant equip, a slow walk-over (≥ 0.3 s) = equip
+    let dwellIdx = -1;
+    for (let i = 0; i < CHOICE_SHRINES.length; i++) {
+      const sh = CHOICE_SHRINES[i];
+      if (p.attackTimer > 0 && !p.attackHitIds.has(7000 + i)) {
+        const hx = p.facing === 1 ? p.x + p.w - 2 : p.x - 44;
+        if (this.overlaps(hx, p.y - 2, 46, p.h + 4, sh.x - 26, 370, 52, 50)) {
+          p.attackHitIds.add(7000 + i);
+          this.equipShrine(sh.id);
+        }
+      }
+      if (p.grounded && Math.abs(cx - sh.x) < 24 && Math.abs(p.vx) < 70) dwellIdx = i;
+    }
+    if (dwellIdx >= 0 && dwellIdx === c.dwellIdx) {
+      c.dwell += dt;
+      if (c.dwell >= 0.3) this.equipShrine(CHOICE_SHRINES[dwellIdx].id);
+    } else {
+      c.dwell = 0;
+    }
+    c.dwellIdx = dwellIdx;
+
+    // Stone wall: damage per strike is the Smash stat. 0 smash = a dead clank.
+    const plats = this.scene.platforms;
+    if (p.attackTimer > 0) {
+      const hx = p.facing === 1 ? p.x + p.w - 2 : p.x - 44;
+      for (let i = 0; i < plats.length; i++) {
+        const b = plats[i];
+        if (b.role !== 'stone' || b.x < 0 || p.attackHitIds.has(7100 + i)) continue;
+        if (!this.overlaps(hx, p.y - 2, 46, p.h + 4, b.x, b.y, b.w, b.h)) continue;
+        p.attackHitIds.add(7100 + i);
+        b.hitFlash = 0.16;
+        const bx = b.x + (p.facing === 1 ? 0 : b.w);
+        if (c.smash <= 0.01) {
+          c.clanks += 1;
+          this.spawnParticles(bx, p.y + 14, '#FFE9A8', 5, 130);
+          p.vx = -p.facing * 140;
+          if (this.playAudio) soundEngine.playHit(2.6, 0.22, false);
+          continue;
+        }
+        b.hp = (b.hp ?? 3) - c.smash;
+        c.smashes += 1;
+        const broke = (b.hp ?? 0) <= 0.001;
+        this.spawnParticles(b.x + b.w / 2, b.y + b.h / 2, broke ? '#A89A86' : '#C9B79C', broke ? 26 : 6 + Math.round(c.smash * 4), broke ? 320 : 170 + c.smash * 30);
+        if (this.playAudio) {
+          soundEngine.playHit(broke ? 0.6 : 0.9, 0.5, broke);
+          if (c.smash > 1.5) playThump(105, 0.5);
+        }
+        if (broke) {
+          b.homeX = b.x;
+          b.x = -5000;
+          b.respawn = 9;
+        }
+      }
+    }
+    for (const b of plats) {
+      if (b.role === 'stone' && b.x < 0 && b.homeX !== undefined) {
+        b.respawn = (b.respawn ?? 0) - dt;
+        if (b.respawn <= 0 && !this.overlaps(p.x, p.y, p.w, p.h, b.homeX, b.y, b.w, b.h)) {
+          b.x = b.homeX;
+          b.hp = b.maxHp;
+        }
+      }
+    }
+
+    // Which route are we riding? (highest lane stood on this attempt)
+    if (p.grounded) {
+      const feet = p.y + p.h;
+      if (Math.abs(feet - 330) < 3 && cx > 560 && cx < 1700) c.visited.MID = true;
+      if (Math.abs(feet - 194) < 3 || Math.abs(feet - 262) < 3) c.visited.SKY = true;
+    }
+    if (c.resetTimer > 0) {
+      c.resetTimer -= dt;
+      if (c.resetTimer <= 0) {
+        this.respawnPlayer(false);
+        for (const b of plats) {
+          if (b.role === 'stone') {
+            if (b.x < 0 && b.homeX !== undefined) b.x = b.homeX;
+            b.hp = b.maxHp;
+          }
+        }
+      }
+    } else if (p.grounded && cx >= CHOICE_EXIT_X) {
+      const route = c.visited.SKY ? 'SKY' : c.visited.MID ? 'MID' : 'GROUND';
+      c.clears[route] += 1;
+      c.toast = `ROUTE CLEARED · ${route}`;
+      c.toastTimer = 1.8;
+      c.resetTimer = 1.8;
+      this.fountain(cx, p.y, '#FDE68A', 22, 0.9);
+      if (this.playAudio) playFanfare(5);
     }
   }
 

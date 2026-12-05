@@ -1686,6 +1686,179 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <path d="M 28 20 L 112 20 L 126 48 L 192 48" fill="none" stroke={accent} strokeWidth="2.2" />
         </svg>
       )}
+
+      {/* Wave 9 · World 01 */}
+      {conceptId === 'momentum-preservation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="48" width="46" height="8" fill={accent} />
+          <path d="M 68 46 Q 116 12 184 36" fill="none" stroke={accent} strokeWidth="2.4" />
+          <rect x="148" y="24" width="14" height="16" fill="#f4f2ee" opacity="0.35" />
+          <rect x="164" y="27" width="14" height="16" fill="#f4f2ee" opacity="0.65" />
+          <rect x="178" y="30" width="14" height="16" fill="#f4f2ee" />
+        </svg>
+      )}
+
+      {conceptId === 'feedback-layering-sound-visual-haptic' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polyline points="26,20 74,20 84,10 92,28 100,20 194,20" fill="none" stroke="#facc15" strokeWidth="2" />
+          <polyline points="26,36 74,36 84,24 94,48 104,36 194,36" fill="none" stroke={accent} strokeWidth="2" />
+          <polyline points="26,52 74,52 84,44 92,60 100,52 194,52" fill="none" stroke="#38bdf8" strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'emergence' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="48" cy="36" r="10" fill="#f59e0b" />
+          <path d="M 62 36 L 92 36 M 86 31 L 92 36 L 86 41" stroke="#38bdf8" strokeWidth="2" fill="none" />
+          <rect x="98" y="26" width="20" height="20" fill={accent} opacity="0.85" />
+          <path d="M 122 36 L 150 36 M 144 31 L 150 36 L 144 41" stroke="#ef4444" strokeWidth="2" fill="none" />
+          <polygon points="172,18 180,32 194,36 180,40 172,54 164,40 150,36 164,32" fill="#ef4444" />
+        </svg>
+      )}
+
+      {conceptId === 'meaningful-choice' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="20" width="38" height="32" fill="#1c1c24" stroke="#ef4444" strokeWidth="1.8" />
+          <rect x="91" y="14" width="38" height="44" fill={accent} opacity="0.25" stroke={accent} strokeWidth="2" />
+          <rect x="148" y="20" width="38" height="32" fill="#1c1c24" stroke="#38bdf8" strokeWidth="1.8" />
+          <rect x="44" y="34" width="18" height="8" fill="#ef4444" />
+          <polygon points="110,24 120,44 100,44" fill={accent} />
+          <circle cx="167" cy="36" r="7" fill="#38bdf8" />
+        </svg>
+      )}
+
+      {/* Wave 9 · World 02 */}
+      {conceptId === 'accessibility-remapping-subtitles-colour-blind-modes-motion-comfort' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="58" cy="28" r="10" fill={accent} />
+          <polygon points="110,16 122,38 98,38" fill="#f59e0b" />
+          <rect x="150" y="18" width="20" height="20" fill="#38bdf8" />
+          <rect x="38" y="48" width="144" height="12" fill="#131318" stroke="#ffffff" strokeWidth="1.4" />
+          <rect x="52" y="52" width="116" height="4" fill="#f4f2ee" />
+        </svg>
+      )}
+
+      {conceptId === 'readable-text-at-distance-legibility' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="14" width="164" height="44" fill="#131318" stroke={accent} strokeWidth="1.6" />
+          <rect x="42" y="22" width="104" height="12" fill="#ffffff" />
+          <rect x="42" y="40" width="136" height="7" fill={accent} opacity="0.85" />
+        </svg>
+      )}
+
+      {conceptId === 'bandwidth-budget' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="146" y1="10" x2="146" y2="62" stroke="#ef4444" strokeWidth="2" strokeDasharray="3 2" />
+          <rect x="26" y="18" width="46" height="14" fill="#22c55e" />
+          <rect x="74" y="18" width="40" height="14" fill={accent} />
+          <rect x="116" y="18" width="26" height="14" fill="#f59e0b" />
+          <rect x="26" y="40" width="160" height="14" fill="#ef4444" opacity="0.45" />
+        </svg>
+      )}
+
+      {conceptId === 'starvation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3].map((i) => (
+            <rect key={i} x={28 + i * 34} y="16" width="26" height="14" fill={accent} />
+          ))}
+          <rect x="28" y="42" width="26" height="14" fill="#f59e0b" stroke="#ffffff" strokeWidth="1.4" />
+          <path d="M 60 49 L 176 49 M 170 44 L 176 49 L 170 54" stroke="#f59e0b" strokeWidth="2" fill="none" strokeDasharray="4 3" />
+        </svg>
+      )}
+
+      {/* Wave 9 · World 03 */}
+      {conceptId === 'parallax-occlusion-mapping-pom' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="34,54 74,20 186,20 146,54" fill="#1c1c24" stroke={accent} strokeWidth="1.6" />
+          <polyline points="60,46 88,28 112,44 138,26 160,42" fill="none" stroke={accent} strokeWidth="2.2" />
+          <line x1="36" y1="14" x2="112" y2="44" stroke="#ffffff" strokeWidth="1.4" strokeDasharray="3 2" />
+        </svg>
+      )}
+
+      {conceptId === 'fft-ocean' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 20 44 Q 48 20 76 40 T 132 36 T 188 32 L 204 44 L 204 60 L 20 60 Z" fill={accent} opacity="0.38" stroke={accent} strokeWidth="2" />
+          <path d="M 40 28 Q 52 22 64 29" fill="none" stroke="#ffffff" strokeWidth="2" />
+          <path d="M 118 28 Q 130 22 142 29" fill="none" stroke="#ffffff" strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'white-balance' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="16" width="54" height="40" fill="#f59e0b" opacity="0.6" />
+          <rect x="83" y="16" width="54" height="40" fill="#f4f2ee" />
+          <rect x="138" y="16" width="54" height="40" fill="#38bdf8" opacity="0.6" />
+          <rect x="83" y="16" width="54" height="40" fill="none" stroke={accent} strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'grass-blades' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="24" y1="58" x2="196" y2="58" stroke="#3a3a4a" strokeWidth="2" />
+          {[36, 54, 72, 90, 108, 126, 144, 162, 180].map((x, i) => (
+            <path
+              key={i}
+              d={`M ${x} 58 Q ${x + 6} ${36 - (i % 3) * 6} ${x + 14} ${18 + (i % 2) * 10}`}
+              fill="none"
+              stroke={accent}
+              strokeWidth="2.4"
+            />
+          ))}
+        </svg>
+      )}
+
+      {/* Wave 9 · World 05 */}
+      {conceptId === 'asset-compression-texture-mesh' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="14" width="68" height="44" fill="#ef4444" opacity="0.35" stroke="#ef4444" strokeWidth="1.6" />
+          <path d="M 102 36 L 128 36 M 122 31 L 128 36 L 122 41" stroke="#ffffff" strokeWidth="2" fill="none" />
+          <rect x="136" y="24" width="54" height="24" fill={accent} opacity="0.85" stroke="#ffffff" strokeWidth="1.6" />
+        </svg>
+      )}
+
+      {conceptId === 'shader-permutations' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5].map((c) =>
+            [0, 1, 2].map((r) => {
+              const keep = (c + r) % 4 === 0;
+              return (
+                <rect
+                  key={`${c}-${r}`}
+                  x={36 + c * 25}
+                  y={14 + r * 16}
+                  width="19"
+                  height="12"
+                  fill={keep ? accent : '#1c1c24'}
+                  stroke={keep ? '#ffffff' : '#3a3a4a'}
+                  strokeWidth="1"
+                  opacity={keep ? 0.95 : 0.4}
+                />
+              );
+            })
+          )}
+        </svg>
+      )}
+
+      {conceptId === 'register-pressure-occupancy' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="16" width="164" height="16" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.2" />
+          <rect x="28" y="16" width="44" height="16" fill="#ef4444" />
+          <rect x="28" y="40" width="164" height="16" fill="#1c1c24" stroke={accent} strokeWidth="1.4" />
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <rect key={i} x={30 + i * 26} y="42" width="23" height="12" fill={accent} opacity="0.9" />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'crash-reporting' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="30" y="14" width="160" height="44" fill="#131318" stroke={accent} strokeWidth="1.6" />
+          <rect x="42" y="22" width="18" height="8" fill={accent} />
+          <rect x="66" y="22" width="96" height="8" fill="#f4f2ee" />
+          <rect x="42" y="36" width="128" height="5" fill="#9896a0" opacity="0.7" />
+          <rect x="42" y="46" width="94" height="5" fill="#22c55e" opacity="0.85" />
+        </svg>
+      )}
     </div>
   );
 };

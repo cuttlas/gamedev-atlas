@@ -1,6 +1,23 @@
 import {
   AIM,
+  CHOICE_BUILDS,
+  CHOICE_EXIT_X,
+  CHOICE_SHRINES,
   CORE_MAX_TIER,
+  DOJO_FLOOR_Y,
+  DOJO_GONG,
+  EMG_BRAZIER,
+  EMG_CHEST,
+  EMG_FAN,
+  EMG_FLOOR_Y,
+  EMG_GATE_HOME,
+  EMG_PIT,
+  EMG_SWITCH,
+  MOM_CHASMS,
+  MOM_FLOOR_Y,
+  MOM_GOAL_X,
+  MOM_PAD,
+  PLATFORMER_PHYSICS,
   RACE_FINISH_X,
   RACE_FLOOR_Y,
   RACE_HURDLES,
@@ -1690,6 +1707,584 @@ function drawWave8Hud(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
   }
 }
 
+
+// ───────────────────────── Wave 9 scene furniture ─────────────────────────
+
+function wave9Text(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, font = '700 10px "Silkscreen", monospace', align: CanvasTextAlign = 'left') {
+  ctx.font = font;
+  ctx.textAlign = align;
+  ctx.fillStyle = INK;
+  ctx.fillText(text, x + 1, y + 1);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+  ctx.textAlign = 'left';
+}
+
+/** Momentum Preservation: chasm voids, the animated turbo pad, the take-off marker and the finish flag. */
+function drawMomentumBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot, boost: number) {
+  const m = world.momentum;
+  if (!m) return;
+  const t = world.time;
+  for (const c of MOM_CHASMS) {
+    const w = c.x1 - c.x0;
+    const grad = ctx.createLinearGradient(0, MOM_FLOOR_Y, 0, 540);
+    grad.addColorStop(0, 'rgba(255, 51, 102, 0.20)');
+    grad.addColorStop(1, 'rgba(5, 5, 7, 0.96)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(c.x0, MOM_FLOOR_Y + 12, w, 120);
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+    ctx.lineWidth = 1;
+    for (let x = c.x0 + 40; x < c.x1; x += 40) {
+      ctx.beginPath();
+      ctx.moveTo(x, MOM_FLOOR_Y + 14);
+      ctx.lineTo(x, 540);
+      ctx.stroke();
+    }
+    wave9Text(ctx, `${Math.round(w)} px GAP`, c.x0 + w / 2, MOM_FLOOR_Y + 52, 'rgba(255,107,74,0.85)', '700 11px "JetBrains Mono", monospace', 'center');
+  }
+  // Turbo pad
+  ctx.fillStyle = '#2A1410';
+  ctx.fillRect(MOM_PAD.x, MOM_PAD.y, MOM_PAD.w, MOM_PAD.h);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(MOM_PAD.x, MOM_PAD.y - 2, MOM_PAD.w, MOM_PAD.h + 2);
+  ctx.clip();
+  ctx.fillStyle = '#E85D3F';
+  const shift = (t * 90) % 26;
+  for (let x = MOM_PAD.x - 26 + shift; x < MOM_PAD.x + MOM_PAD.w; x += 26) {
+    ctx.beginPath();
+    ctx.moveTo(x, MOM_PAD.y + MOM_PAD.h);
+    ctx.lineTo(x + 8, MOM_PAD.y + MOM_PAD.h);
+    ctx.lineTo(x + 16, MOM_PAD.y + MOM_PAD.h / 2);
+    ctx.lineTo(x + 8, MOM_PAD.y);
+    ctx.lineTo(x, MOM_PAD.y);
+    ctx.lineTo(x + 8, MOM_PAD.y + MOM_PAD.h / 2);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+  const glow = ctx.createLinearGradient(0, MOM_PAD.y - 40, 0, MOM_PAD.y);
+  glow.addColorStop(0, 'rgba(232, 93, 63, 0)');
+  glow.addColorStop(1, `rgba(232, 93, 63, ${0.22 + 0.1 * Math.sin(t * 6)})`);
+  ctx.fillStyle = glow;
+  ctx.fillRect(MOM_PAD.x, MOM_PAD.y - 40, MOM_PAD.w, 40);
+  wave9Text(ctx, `TURBO PAD ${boost.toFixed(2)}×`, MOM_PAD.x + MOM_PAD.w / 2, MOM_PAD.y - 48, '#FF8A6B', '700 10px "Silkscreen", monospace', 'center');
+  // Take-off marker at the chasm lip
+  const lip = MOM_CHASMS[0].x0;
+  ctx.strokeStyle = 'rgba(253, 230, 138, 0.7)';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([5, 5]);
+  ctx.beginPath();
+  ctx.moveTo(lip, MOM_FLOOR_Y - 90);
+  ctx.lineTo(lip, MOM_FLOOR_Y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  wave9Text(ctx, 'JUMP ▸', lip - 8, MOM_FLOOR_Y - 96, '#FDE68A', '700 10px "Silkscreen", monospace', 'right');
+  // Finish flag
+  const fx = MOM_GOAL_X;
+  ctx.fillStyle = '#E5E7EB';
+  ctx.fillRect(fx, MOM_FLOOR_Y - 96, 3, 96);
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 4; c++) {
+      ctx.fillStyle = (r + c) % 2 === 0 ? '#FAF6E8' : '#070914';
+      ctx.fillRect(fx + 3 + c * 9, MOM_FLOOR_Y - 96 + r * 9, 9, 9);
+    }
+  }
+  wave9Text(ctx, 'FINISH', fx + 20, MOM_FLOOR_Y - 106, '#FAF6E8', '700 10px "Silkscreen", monospace', 'center');
+  // OFF baseline: red clamp callout the moment speed is thrown away
+  if (m.clampFlash > 0.02 && m.clampLost > 4) {
+    const p = world.player;
+    ctx.globalAlpha = Math.min(1, m.clampFlash * 1.6);
+    wave9Text(ctx, `CLAMPED −${Math.round(m.clampLost)} px/s`, p.x + p.w / 2, p.y - 18 - (1 - m.clampFlash) * 18, '#FF3366', '700 12px "JetBrains Mono", monospace', 'center');
+    ctx.globalAlpha = 1;
+  }
+}
+
+/** Feedback Layering: dojo mats, the hanging armoured gong, and the little controller pad that buzzes on rumble. */
+function drawDojoBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const d = world.dojo;
+  if (!d) return;
+  // Tatami mats
+  ctx.fillStyle = 'rgba(255,255,255,0.035)';
+  for (let x = 120; x < 900; x += 120) ctx.fillRect(x, DOJO_FLOOR_Y + 10, 118, 6);
+  const gx = DOJO_GONG.x;
+  const cy = DOJO_GONG.cy;
+  const r = DOJO_GONG.r;
+  const pivotY = 296;
+  // Frame
+  ctx.fillStyle = '#2B2530';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.5;
+  ctx.fillRect(gx - 74, pivotY - 8, 148, 10);
+  ctx.strokeRect(gx - 74, pivotY - 8, 148, 10);
+  for (const px of [gx - 72, gx + 62]) {
+    ctx.fillRect(px, pivotY - 8, 10, DOJO_FLOOR_Y - pivotY + 8);
+    ctx.strokeRect(px, pivotY - 8, 10, DOJO_FLOOR_Y - pivotY + 8);
+  }
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.fillRect(gx - 62, DOJO_FLOOR_Y - 4, 124, 5);
+  // Disc swings about its pivot
+  ctx.save();
+  ctx.translate(gx, pivotY);
+  ctx.rotate(d.swing);
+  ctx.translate(-gx, -pivotY);
+  ctx.strokeStyle = '#9CA3AF';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(gx - 16, pivotY);
+  ctx.lineTo(gx - 10, cy - r + 2);
+  ctx.moveTo(gx + 16, pivotY);
+  ctx.lineTo(gx + 10, cy - r + 2);
+  ctx.stroke();
+  const hot = d.on ? d.flash : 0;
+  ctx.fillStyle = '#7C4A12';
+  ctx.beginPath();
+  ctx.arc(gx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = INK;
+  ctx.stroke();
+  ctx.fillStyle = hot > 0.05 ? `rgb(${Math.round(245 + 10 * hot)}, ${Math.round(158 + 80 * hot)}, ${Math.round(11 + 160 * hot)})` : '#C2790F';
+  ctx.beginPath();
+  ctx.arc(gx, cy, r - 7, 0, Math.PI * 2);
+  ctx.fill();
+  // Armour plates on the rim
+  ctx.strokeStyle = '#6B7280';
+  ctx.lineWidth = 5;
+  for (let i = 0; i < 4; i++) {
+    const a0 = (i * Math.PI) / 2 + 0.25;
+    ctx.beginPath();
+    ctx.arc(gx, cy, r - 3.5, a0, a0 + 1.05);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#FDE68A';
+  ctx.beginPath();
+  ctx.arc(gx, cy, 9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  // Layer visuals: ON = bright rim flash, OFF = a faint flat grey tint
+  if (d.on && d.flash > 0.02) {
+    ctx.strokeStyle = `rgba(255, 255, 255, ${Math.min(1, d.flash * Math.min(1.4, d.intensity + 0.2))})`;
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(gx, cy, r + 2, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (!d.on && d.tint > 0.02) {
+    ctx.fillStyle = `rgba(156, 163, 175, ${0.2 * d.tint})`;
+    ctx.beginPath();
+    ctx.arc(gx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  wave9Text(ctx, 'ARMOURED GONG', gx, DOJO_FLOOR_Y + 32, 'rgba(255,255,255,0.45)', '700 9px "Silkscreen", monospace', 'center');
+
+  // Simulated controller (top-right under the HUD): buzzes while the haptic layer fires
+  const px = world.camera.x + world.viewW - 78;
+  const py = world.camera.y + 64;
+  const buzz = d.padBuzz > 0 ? Math.sin(world.time * 110) * 2.4 * Math.min(1.2, d.rumble + 0.3) : 0;
+  ctx.save();
+  ctx.translate(px + buzz, py + (d.padBuzz > 0 ? Math.cos(world.time * 97) * 1.6 : 0));
+  ctx.fillStyle = 'rgba(5, 5, 8, 0.82)';
+  ctx.strokeStyle = d.padBuzz > 0 ? '#38BDF8' : 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 1.5;
+  ctx.fillRect(0, 0, 64, 34);
+  ctx.strokeRect(0, 0, 64, 34);
+  ctx.fillStyle = d.padBuzz > 0 ? '#38BDF8' : 'rgba(255,255,255,0.3)';
+  ctx.fillRect(8, 14, 12, 4);
+  ctx.fillRect(12, 10, 4, 12);
+  ctx.fillRect(42, 10, 6, 6);
+  ctx.fillRect(50, 18, 6, 6);
+  ctx.restore();
+  wave9Text(ctx, d.on ? 'RUMBLE' : 'NO RUMBLE', px + 32, py + 48, d.on ? '#38BDF8' : 'rgba(255,255,255,0.35)', '700 8px "Silkscreen", monospace', 'center');
+}
+
+/** Emergence: fan + switch, brazier, pit, wooden crates / oil barrel, gate + treasure, embers and the blast shockwave. */
+function drawEmergenceBase(ctx: CanvasRenderingContext2D, scene: SceneDef, world: WorldSnapshot) {
+  const e = world.emerge;
+  if (!e) return;
+  const t = world.time;
+  // Pit void
+  const pg = ctx.createLinearGradient(0, EMG_FLOOR_Y, 0, 540);
+  pg.addColorStop(0, 'rgba(255, 51, 102, 0.12)');
+  pg.addColorStop(1, 'rgba(5, 5, 7, 0.96)');
+  ctx.fillStyle = pg;
+  ctx.fillRect(EMG_PIT.x0, EMG_FLOOR_Y + 12, EMG_PIT.x1 - EMG_PIT.x0, 120);
+
+  // Airstream streaks (visual only — they exist ON and OFF; only ON lets them push embers)
+  if (e.fanPower > 0.05) {
+    const fx0 = EMG_FAN.x + EMG_FAN.w;
+    for (let i = 0; i < 16; i++) {
+      const sy = 322 + ((i * 37) % 92);
+      const speed = (260 + (i % 4) * 70) * e.fanPower;
+      const span = 700;
+      const x = fx0 + 6 + ((t * speed + i * 91) % span);
+      const fade = Math.exp(-(x - fx0) / 520) * e.fanPower;
+      ctx.strokeStyle = `rgba(147, 197, 253, ${0.5 * fade})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x, sy);
+      ctx.lineTo(x + 22 + (i % 3) * 8, sy);
+      ctx.stroke();
+    }
+  }
+
+  // Fan
+  const fcx = EMG_FAN.x + EMG_FAN.w / 2;
+  const fcy = EMG_FAN.y + 28;
+  ctx.fillStyle = '#2B2F3A';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.5;
+  ctx.fillRect(EMG_FAN.x - 4, EMG_FLOOR_Y - 14, EMG_FAN.w + 8, 14);
+  ctx.strokeRect(EMG_FAN.x - 4, EMG_FLOOR_Y - 14, EMG_FAN.w + 8, 14);
+  ctx.fillRect(fcx - 4, fcy, 8, EMG_FLOOR_Y - 14 - fcy);
+  ctx.beginPath();
+  ctx.arc(fcx, fcy, 28, 0, Math.PI * 2);
+  ctx.fillStyle = '#1B1E27';
+  ctx.fill();
+  ctx.stroke();
+  ctx.save();
+  ctx.translate(fcx, fcy);
+  ctx.rotate(e.fanAngle);
+  ctx.fillStyle = e.fanOn ? '#93C5FD' : '#6B7280';
+  for (let i = 0; i < 3; i++) {
+    ctx.rotate((Math.PI * 2) / 3);
+    ctx.beginPath();
+    ctx.ellipse(11, 0, 11, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  ctx.fillStyle = e.fanOn ? '#34D399' : '#FF3366';
+  ctx.fillRect(fcx - 3, fcy - 3, 6, 6);
+  wave9Text(ctx, 'WIND FAN', fcx, EMG_FLOOR_Y + 32, 'rgba(255,255,255,0.45)', '700 9px "Silkscreen", monospace', 'center');
+
+  // Switch (strike to toggle)
+  ctx.fillStyle = '#2B2F3A';
+  ctx.fillRect(EMG_SWITCH.x, EMG_SWITCH.y + 12, EMG_SWITCH.w, EMG_SWITCH.h - 12);
+  ctx.strokeRect(EMG_SWITCH.x, EMG_SWITCH.y + 12, EMG_SWITCH.w, EMG_SWITCH.h - 12);
+  ctx.save();
+  ctx.translate(EMG_SWITCH.x + EMG_SWITCH.w / 2, EMG_SWITCH.y + 14);
+  ctx.rotate(e.fanOn ? 0.7 : -0.7);
+  ctx.fillStyle = e.switchFlash > 0.05 ? '#FFFFFF' : e.fanOn ? '#34D399' : '#E85D3F';
+  ctx.fillRect(-3, -20, 6, 22);
+  ctx.strokeRect(-3, -20, 6, 22);
+  ctx.restore();
+  wave9Text(ctx, 'STRIKE ▸ SWITCH', EMG_SWITCH.x + EMG_SWITCH.w / 2, EMG_SWITCH.y - 30, 'rgba(255,255,255,0.5)', '700 8px "Silkscreen", monospace', 'center');
+
+  // Brazier
+  const bx = EMG_BRAZIER.x + EMG_BRAZIER.w / 2;
+  ctx.fillStyle = '#3B3340';
+  ctx.beginPath();
+  ctx.moveTo(EMG_BRAZIER.x, EMG_BRAZIER.y + 8);
+  ctx.lineTo(EMG_BRAZIER.x + EMG_BRAZIER.w, EMG_BRAZIER.y + 8);
+  ctx.lineTo(EMG_BRAZIER.x + EMG_BRAZIER.w - 10, EMG_BRAZIER.y + 24);
+  ctx.lineTo(EMG_BRAZIER.x + 10, EMG_BRAZIER.y + 24);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillRect(bx - 3, EMG_BRAZIER.y + 24, 6, EMG_FLOOR_Y - EMG_BRAZIER.y - 24);
+  ctx.fillRect(bx - 16, EMG_FLOOR_Y - 5, 32, 5);
+  const fl = 1 + e.brazierFlash * 0.7;
+  for (let i = 0; i < 3; i++) {
+    const hgt = (22 + 9 * Math.sin(t * 11 + i * 2.1)) * fl;
+    const wdt = (11 - i * 2.5) * fl;
+    ctx.fillStyle = i === 0 ? '#F59E0B' : i === 1 ? '#FDBA3D' : '#FFF1B8';
+    ctx.beginPath();
+    ctx.moveTo(bx - wdt, EMG_BRAZIER.y + 9);
+    ctx.quadraticCurveTo(bx - wdt * 0.2, EMG_BRAZIER.y + 9 - hgt * 0.6, bx + Math.sin(t * 9 + i) * 3, EMG_BRAZIER.y + 9 - hgt);
+    ctx.quadraticCurveTo(bx + wdt * 0.2, EMG_BRAZIER.y + 9 - hgt * 0.6, bx + wdt, EMG_BRAZIER.y + 9);
+    ctx.closePath();
+    ctx.fill();
+  }
+  wave9Text(ctx, 'FIRE BRAZIER', bx, EMG_FLOOR_Y + 32, 'rgba(255,255,255,0.45)', '700 9px "Silkscreen", monospace', 'center');
+
+  // Props: dry crates / oil barrel / burning / ash
+  for (const q of e.props) {
+    if (q.status === 'blasted') {
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(q.x - 6, EMG_FLOOR_Y - 3, q.w + 12, 4);
+      continue;
+    }
+    if (q.status === 'ash') {
+      ctx.fillStyle = '#3A3633';
+      ctx.fillRect(q.x + 3, q.y + q.h - 10, q.w - 6, 10);
+      ctx.fillStyle = '#57514B';
+      ctx.fillRect(q.x + 8, q.y + q.h - 14, q.w - 18, 5);
+      continue;
+    }
+    const heatU = Math.min(1, q.heat / (q.kind === 'barrel' ? 1.6 : 1));
+    const flash = q.flash > 0 || q.status === 'fuse' ? '#FFFFFF' : null;
+    if (q.kind === 'crate') {
+      ctx.fillStyle = flash ?? (q.status === 'burning' ? '#7C2D12' : `rgb(${Math.round(245 - 60 * heatU)}, ${Math.round(158 - 70 * heatU)}, ${Math.round(11 + 10 * heatU)})`);
+      ctx.fillRect(q.x, q.y, q.w, q.h);
+      ctx.fillStyle = q.status === 'burning' ? '#431407' : '#D97706';
+      ctx.fillRect(q.x + 5, q.y + 5, q.w - 10, q.h - 10);
+      ctx.strokeStyle = '#FFD426';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(q.x + 6, q.y + 6);
+      ctx.lineTo(q.x + q.w - 6, q.y + q.h - 6);
+      ctx.moveTo(q.x + q.w - 6, q.y + 6);
+      ctx.lineTo(q.x + 6, q.y + q.h - 6);
+      ctx.stroke();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(q.x, q.y, q.w, q.h);
+    } else {
+      const glowFuse = q.status === 'fuse' ? 0.5 + 0.5 * Math.sin(t * 40) : 0;
+      ctx.fillStyle = flash ?? (glowFuse > 0.5 ? '#FF6B4A' : '#7A2E1D');
+      ctx.fillRect(q.x, q.y, q.w, q.h);
+      ctx.fillStyle = '#2B2B33';
+      ctx.fillRect(q.x - 1, q.y + 8, q.w + 2, 5);
+      ctx.fillRect(q.x - 1, q.y + q.h - 13, q.w + 2, 5);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(q.x, q.y, q.w, q.h);
+      ctx.fillStyle = '#FDE68A';
+      ctx.font = '700 8px "Silkscreen", monospace';
+      ctx.fillText('OIL', q.x + 7, q.y + 29);
+    }
+    if (q.status === 'burning' || q.status === 'fuse') {
+      for (let i = 0; i < 3; i++) {
+        const fx = q.x + q.w * (0.2 + i * 0.3);
+        const hgt = 16 + 8 * Math.sin(t * 13 + i * 1.7 + q.id);
+        ctx.fillStyle = i === 1 ? '#FDBA3D' : '#F59E0B';
+        ctx.beginPath();
+        ctx.moveTo(fx - 6, q.y + 6);
+        ctx.quadraticCurveTo(fx, q.y - hgt * 0.5, fx + Math.sin(t * 8 + i) * 2, q.y - hgt);
+        ctx.quadraticCurveTo(fx + 2, q.y - hgt * 0.3, fx + 6, q.y + 6);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  }
+  wave9Text(ctx, 'DRY CRATES', 658, EMG_FLOOR_Y + 32, 'rgba(255,255,255,0.45)', '700 9px "Silkscreen", monospace', 'center');
+  wave9Text(ctx, 'OIL BARREL', 753, EMG_FLOOR_Y + 46, 'rgba(255,255,255,0.45)', '700 9px "Silkscreen", monospace', 'center');
+
+  // Treasure vault: chest + gate
+  const glow = e.gateOpen ? 0.5 + 0.2 * Math.sin(t * 5) : 0.12;
+  const cg = ctx.createRadialGradient(EMG_CHEST.x + 22, EMG_CHEST.y + 14, 4, EMG_CHEST.x + 22, EMG_CHEST.y + 14, 70);
+  cg.addColorStop(0, `rgba(253, 230, 138, ${glow})`);
+  cg.addColorStop(1, 'rgba(253, 230, 138, 0)');
+  ctx.fillStyle = cg;
+  ctx.fillRect(EMG_CHEST.x - 50, EMG_CHEST.y - 56, 150, 140);
+  ctx.fillStyle = '#92400E';
+  ctx.fillRect(EMG_CHEST.x, EMG_CHEST.y + 10, EMG_CHEST.w, EMG_CHEST.h - 10);
+  ctx.fillStyle = '#B45309';
+  ctx.fillRect(EMG_CHEST.x, EMG_CHEST.y, EMG_CHEST.w, 14);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(EMG_CHEST.x, EMG_CHEST.y, EMG_CHEST.w, EMG_CHEST.h);
+  ctx.fillStyle = '#FDE68A';
+  ctx.fillRect(EMG_CHEST.x + EMG_CHEST.w / 2 - 4, EMG_CHEST.y + 10, 8, 10);
+  const gate = scene.platforms.find((pl) => pl.role === 'gate');
+  if (gate && gate.x >= 0) {
+    ctx.fillStyle = '#2B2F3A';
+    ctx.fillRect(gate.x, gate.y, gate.w, gate.h);
+    ctx.fillStyle = '#434A5B';
+    for (let y = gate.y + 8; y < gate.y + gate.h; y += 22) ctx.fillRect(gate.x + 3, y, gate.w - 6, 4);
+    ctx.fillStyle = '#FF3366';
+    ctx.fillRect(gate.x + gate.w / 2 - 5, gate.y + gate.h / 2 - 6, 10, 12);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(gate.x, gate.y, gate.w, gate.h);
+  } else {
+    ctx.fillStyle = '#3A3633';
+    ctx.fillRect(EMG_GATE_HOME.x - 6, EMG_FLOOR_Y - 8, EMG_GATE_HOME.w + 12, 8);
+  }
+  wave9Text(ctx, e.gateOpen ? 'VAULT OPEN' : 'SEALED VAULT', EMG_GATE_HOME.x + 60, EMG_FLOOR_Y + 32, e.gateOpen ? '#34D399' : '#FF3366', '700 9px "Silkscreen", monospace', 'center');
+
+  // Embers
+  for (const m of e.embers) {
+    const u = 1 - m.age / m.life;
+    ctx.fillStyle = `rgba(${m.wind ? '255, 190, 80' : '255, 140, 50'}, ${Math.max(0, u)})`;
+    ctx.fillRect(m.x - 2, m.y - 2, 4, 4);
+  }
+  // Shockwave
+  if (e.blastT > 0.02) {
+    const u = 1 - e.blastT;
+    ctx.strokeStyle = `rgba(255, 190, 90, ${e.blastT})`;
+    ctx.lineWidth = 6 * e.blastT + 1;
+    ctx.beginPath();
+    ctx.arc(e.blastX, e.blastY, 12 + 150 * u, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = `rgba(255, 220, 160, ${e.blastT * 0.18})`;
+    ctx.fillRect(world.camera.x, world.camera.y, world.viewW, WORLD_HEIGHT);
+  }
+}
+
+/** Meaningful Choice: loadout shrines, the stone wall, lane signage, hero tint, the exit vault and the cleared-route toast. */
+function drawChoiceBase(ctx: CanvasRenderingContext2D, scene: SceneDef, world: WorldSnapshot) {
+  const c = world.choice;
+  if (!c) return;
+  const t = world.time;
+  const p = world.player;
+  // Lane signage (always on)
+  wave9Text(ctx, 'SKY ROUTE ▸ gaps', 1230, 170, 'rgba(56,217,232,0.55)', '700 9px "Silkscreen", monospace', 'center');
+  wave9Text(ctx, 'MID ROUTE ▸ hurdles', 1010, 318, 'rgba(245,184,46,0.55)', '700 9px "Silkscreen", monospace', 'center');
+  wave9Text(ctx, 'LOW ROUTE ▸ stone wall', 1170, 408, 'rgba(232,93,63,0.7)', '700 9px "Silkscreen", monospace', 'center');
+  // Shrines
+  for (const sh of CHOICE_SHRINES) {
+    const active = c.build === sh.id;
+    const pulse = active ? 0.55 + 0.45 * Math.sin(t * 5) : 0.25;
+    const g = ctx.createRadialGradient(sh.x, 380, 2, sh.x, 380, 54);
+    g.addColorStop(0, `${sh.color}${Math.round(pulse * 90 + 20).toString(16).padStart(2, '0')}`);
+    g.addColorStop(1, `${sh.color}00`);
+    ctx.fillStyle = g;
+    ctx.fillRect(sh.x - 60, 322, 120, 100);
+    ctx.fillStyle = '#25252E';
+    ctx.fillRect(sh.x - 26, 386, 52, 34);
+    ctx.strokeStyle = active ? sh.color : INK;
+    ctx.lineWidth = active ? 3 : 2.5;
+    ctx.strokeRect(sh.x - 26, 386, 52, 34);
+    ctx.fillStyle = sh.color;
+    ctx.globalAlpha = active ? 1 : 0.7;
+    ctx.beginPath();
+    ctx.moveTo(sh.x, 352 - (active ? 3 : 0));
+    ctx.lineTo(sh.x + 11, 372);
+    ctx.lineTo(sh.x, 386 - 4);
+    ctx.lineTo(sh.x - 11, 372);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    wave9Text(ctx, `${sh.key}`, sh.x, 408, '#FAF6E8', '700 13px "JetBrains Mono", monospace', 'center');
+    wave9Text(ctx, sh.id, sh.x, 340, active ? sh.color : 'rgba(255,255,255,0.55)', '700 9px "Silkscreen", monospace', 'center');
+  }
+  if (c.flash > 0.02) {
+    ctx.fillStyle = `rgba(255,255,255,${c.flash * 0.1})`;
+    ctx.fillRect(world.camera.x, world.camera.y, world.viewW, WORLD_HEIGHT);
+  }
+  // Stone wall
+  for (const b of scene.platforms) {
+    if (b.role !== 'stone' || b.x < 0) continue;
+    const u = Math.max(0, (b.hp ?? 3) / (b.maxHp ?? 3));
+    ctx.fillStyle = b.hitFlash && b.hitFlash > 0 ? '#FFFFFF' : '#4B4F5C';
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+    ctx.lineWidth = 2;
+    for (let y = b.y + 18; y < b.y + b.h; y += 18) {
+      ctx.beginPath();
+      ctx.moveTo(b.x, y);
+      ctx.lineTo(b.x + b.w, y);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(b.x + b.w / 2, b.y);
+    ctx.lineTo(b.x + b.w / 2, b.y + b.h);
+    ctx.stroke();
+    if (u < 0.99) {
+      ctx.strokeStyle = '#FDE68A';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(b.x + 4, b.y + 10);
+      ctx.lineTo(b.x + b.w / 2, b.y + 34);
+      ctx.lineTo(b.x + 10, b.y + 58);
+      if (u < 0.6) ctx.lineTo(b.x + b.w - 6, b.y + 78);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    wave9Text(ctx, 'THICK STONE', b.x + b.w / 2, b.y - 8, 'rgba(255,255,255,0.45)', '700 8px "Silkscreen", monospace', 'center');
+  }
+  // Exit vault
+  const ex = CHOICE_EXIT_X + 120;
+  ctx.fillStyle = 'rgba(253, 230, 138, 0.10)';
+  ctx.fillRect(ex - 40, 300, 80, 120);
+  ctx.strokeStyle = '#FDE68A';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(ex - 28, 330, 56, 90);
+  wave9Text(ctx, 'VAULT', ex, 322, '#FDE68A', '700 10px "Silkscreen", monospace', 'center');
+  ctx.strokeStyle = 'rgba(253, 230, 138, 0.5)';
+  ctx.setLineDash([5, 5]);
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(CHOICE_EXIT_X, 300);
+  ctx.lineTo(CHOICE_EXIT_X, 420);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  if (c.toastTimer > 0) {
+    ctx.globalAlpha = Math.min(1, c.toastTimer * 2);
+    wave9Text(ctx, c.toast, world.camera.x + world.viewW / 2, world.camera.y + 110, '#FDE68A', '700 18px "Chakra Petch", sans-serif', 'center');
+    ctx.globalAlpha = 1;
+  }
+}
+
+
+/** Hero tint (the ONLY thing a false choice changes) — drawn over the finished hero sprite. */
+function drawChoiceHeroTint(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const c = world.choice;
+  if (!c) return;
+  const p = world.player;
+  if (c.build) {
+    const sh = CHOICE_SHRINES.find((s) => s.id === c.build);
+    if (sh) {
+      ctx.save();
+      ctx.translate(p.x + p.w / 2, p.y + p.h + p.stepVisualY);
+      ctx.globalAlpha = 0.5;
+      ctx.fillStyle = sh.color;
+      ctx.beginPath();
+      ctx.roundRect(-p.w / 2, -p.h, p.w, p.h, 5);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.restore();
+      wave9Text(ctx, `${sh.key} ${sh.id}`, p.x + p.w / 2, p.y - 12, sh.color, '700 9px "Silkscreen", monospace', 'center');
+    }
+  }
+}
+
+/** Screen-pinned HUD chips for the Wave 9 scenes. */
+function drawWave9Hud(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const w = 168;
+  const x = world.camera.x + world.viewW - w - 14;
+  const y = world.camera.y + 14;
+  ctx.textAlign = 'left';
+  ctx.font = '700 11px "JetBrains Mono", monospace';
+  const m = world.momentum;
+  if (m) {
+    const spd = Math.abs(world.player.vx);
+    const over = spd > PLATFORMER_PHYSICS.moveSpeed * 1.04;
+    hudPanel(ctx, x, y, w, 26, m.clampFlash > 0.1 ? '#FF3366' : over ? '#E85D3F' : 'rgba(255,255,255,0.22)');
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('SPEED', x + 10, y + 17);
+    ctx.fillStyle = m.clampFlash > 0.1 ? '#FF3366' : over ? '#FF8A6B' : 'rgba(255,255,255,0.88)';
+    ctx.fillText(`${Math.round(spd)} px/s`, x + 66, y + 17);
+  }
+  const d = world.dojo;
+  if (d) {
+    hudPanel(ctx, x, y, w, 26, d.on && d.flash > 0.1 ? '#FDE68A' : 'rgba(255,255,255,0.22)');
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('COMBO', x + 10, y + 17);
+    ctx.fillStyle = d.combo > 1 ? '#FDE68A' : 'rgba(255,255,255,0.88)';
+    ctx.fillText(`×${d.combo}`, x + 66, y + 17);
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+    ctx.fillText(`HITS ${d.hits}`, x + 104, y + 17);
+  }
+  const e = world.emerge;
+  if (e) {
+    hudPanel(ctx, x, y, w, 26, e.blastT > 0.1 ? '#FF9F43' : 'rgba(255,255,255,0.22)');
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('FAN', x + 10, y + 17);
+    ctx.fillStyle = e.fanOn ? '#34D399' : '#FF3366';
+    ctx.fillText(e.fanOn ? 'ON' : 'OFF', x + 40, y + 17);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('VAULT', x + 76, y + 17);
+    ctx.fillStyle = e.gateOpen ? '#34D399' : '#FF3366';
+    ctx.fillText(e.gateOpen ? 'OPEN' : 'SEALED', x + 124, y + 17);
+  }
+  const c = world.choice;
+  if (c) {
+    const sh = CHOICE_SHRINES.find((s) => s.id === c.build);
+    hudPanel(ctx, x, y, w, 26, sh ? sh.color : 'rgba(255,255,255,0.22)');
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('BUILD', x + 10, y + 17);
+    ctx.fillStyle = sh ? sh.color : 'rgba(255,255,255,0.6)';
+    ctx.fillText(sh ? sh.id : 'NONE', x + 62, y + 17);
+  }
+}
+
 export interface RenderOptions {
   width: number;
   height: number;
@@ -2005,6 +2600,10 @@ export function renderPlatformer(
   if (world.heft) drawHeftBase(ctx, world);
   if (world.vault) drawVaultBase(ctx, scene, world);
   if (world.race) drawRaceTrack(ctx, world);
+  if (world.momentum) drawMomentumBase(ctx, world, Math.max(1.4, Math.min(2.4, sim.runtimes.get('momentum-preservation')?.params.boost ?? 1.85)));
+  if (world.dojo) drawDojoBase(ctx, world);
+  if (world.emerge) drawEmergenceBase(ctx, scene, world);
+  if (world.choice) drawChoiceBase(ctx, scene, world);
   if (world.coins.length > 0) drawCoins(ctx, world, sterile);
   if (world.flow) drawFlowBase(ctx, world);
 
@@ -2144,11 +2743,13 @@ export function renderPlatformer(
   }
 
   if (scene.aim) drawAimRange(ctx, scene, world);
+  if (world.choice) drawChoiceHeroTint(ctx, world);
 
   // Wave 7 base overlays (ON + OFF): analog stick, loot popups & shard HUD
   if (world.stick) drawStickBase(ctx, world, !!sim.runtimes.get(scene.id)?.enabled);
   if (world.loot) drawLootBase(ctx, world);
   drawWave8Hud(ctx, world);
+  drawWave9Hud(ctx, world);
 
   // Always-on world-space concept layers (popups, signifiers, beams) — independent of X-Ray
   for (const rt of sim.runtimes.values()) {

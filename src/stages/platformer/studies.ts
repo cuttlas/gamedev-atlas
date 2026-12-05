@@ -1,11 +1,22 @@
 import { soundEngine } from '../../engine/audio';
 import {
+  EMG_BRAZIER,
+  EMG_FAN,
+  EMG_FLOOR_Y,
+  EMG_WIND0,
+  EMG_WIND_FALLOFF,
   HEFT_ANVIL,
   HEFT_FLOOR_Y,
   LOOT_BASE_ODDS,
   RACE_START_X,
   type AnvilState,
+  type ChoiceState,
+  type DojoState,
+  type EmergeEmber,
+  type EmergeProp,
+  type EmergeState,
   type HeftState,
+  type MomentumState,
   type RaceState,
   type SentinelState,
   type VaultState,
@@ -563,4 +574,344 @@ export function rivalHop(x: number, hurdleXs: number[]): number {
     if (Math.abs(d) < 58) h = Math.max(h, 64 * Math.cos((d / 58) * (Math.PI / 2)));
   }
   return h;
+}
+
+
+// ───────────────────────── Wave 9 ─────────────────────────
+
+/** Metallic gong crack: a noise burst through a high-pass plus three inharmonic partials (1 : 2.76 : 5.40, the ratios of a struck plate). */
+export function playMetalCrack(volume: number) {
+  const ctx = audioCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const v = Math.min(0.9, volume);
+  const len = Math.floor(ctx.sampleRate * 0.18);
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3);
+  const noise = ctx.createBufferSource();
+  noise.buffer = buf;
+  const hp = ctx.createBiquadFilter();
+  hp.type = 'highpass';
+  hp.frequency.value = 2400;
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.45 * v, now);
+  ng.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+  noise.connect(hp);
+  hp.connect(ng);
+  ng.connect(ctx.destination);
+  noise.start(now);
+  for (const [ratio, amp, decay] of [
+    [1, 0.22, 0.42],
+    [2.76, 0.14, 0.3],
+    [5.4, 0.08, 0.2],
+  ] as const) {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(330 * ratio, now);
+    g.gain.setValueAtTime(amp * v, now);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + decay);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + decay + 0.02);
+  }
+}
+
+/** Low rumbling explosion: a filtered noise burst with a falling lowpass, plus a sub thump. */
+export function playBlast(volume: number) {
+  const ctx = audioCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const len = Math.floor(ctx.sampleRate * 0.7);
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2);
+  const noise = ctx.createBufferSource();
+  noise.buffer = buf;
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(2200, now);
+  lp.frequency.exponentialRampToValueAtTime(140, now + 0.6);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(Math.min(0.9, volume), now);
+  g.gain.exponentialRampToValueAtTime(0.001, now + 0.68);
+  noise.connect(lp);
+  lp.connect(g);
+  g.connect(ctx.destination);
+  noise.start(now);
+  playThump(70, volume * 0.8, 0.5);
+}
+
+/** Short fire-crackle tick for an ignition. */
+export function playIgnite() {
+  const ctx = audioCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  const g = ctx.createGain();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(220, now);
+  osc.frequency.exponentialRampToValueAtTime(900, now + 0.12);
+  g.gain.setValueAtTime(0.0001, now);
+  g.gain.exponentialRampToValueAtTime(0.07, now + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+  osc.connect(g);
+  g.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + 0.18);
+}
+
+export function createMomentum(): MomentumState {
+  return {
+    peak: 0,
+    peakX: 0,
+    peakY: 0,
+    ghosts: [],
+    ghostTimer: 0,
+    sinceLand: 0,
+    onPad: false,
+    clampLost: 0,
+    clampFlash: 0,
+    gaps: 0,
+    falls: 0,
+    inGap: -1,
+    clears: 0,
+  };
+}
+
+export function createDojo(): DojoState {
+  return {
+    on: false,
+    intensity: 0,
+    hits: 0,
+    combo: 0,
+    comboTimer: 0,
+    bestCombo: 0,
+    swing: 0,
+    swingVel: 0,
+    flash: 0,
+    rumble: 0,
+    tint: 0,
+    impacts: [],
+    padBuzz: 0,
+  };
+}
+
+export function createChoice(): ChoiceState {
+  return {
+    build: null,
+    speed: 1,
+    jump: 1,
+    smash: 1,
+    contrast: 0,
+    on: false,
+    dwell: 0,
+    dwellIdx: -1,
+    flash: 0,
+    equips: 0,
+    visited: { GROUND: false, MID: false, SKY: false },
+    clears: { GROUND: 0, MID: 0, SKY: 0 },
+    toast: '',
+    toastTimer: 0,
+    resetTimer: 0,
+    smashes: 0,
+    clanks: 0,
+  };
+}
+
+// ── Emergence: three simple rules, no scripted triggers ──
+
+export function createEmerge(): EmergeState {
+  const prop = (id: number, kind: EmergeProp['kind'], x: number, y: number, w: number, h: number): EmergeProp => ({
+    id,
+    kind,
+    x,
+    y,
+    w,
+    h,
+    status: 'dry',
+    heat: 0,
+    burnT: 0,
+    fuse: 0,
+    flash: 0,
+  });
+  return {
+    on: false,
+    spread: 1.1,
+    fanOn: false,
+    fanPower: 0,
+    fanAngle: 0,
+    switchFlash: 0,
+    switchCool: 0,
+    props: [
+      prop(1, 'crate', 600, EMG_FLOOR_Y - 38, 38, 38),
+      prop(2, 'crate', 640, EMG_FLOOR_Y - 38, 38, 38),
+      prop(3, 'crate', 680, EMG_FLOOR_Y - 38, 38, 38),
+      prop(4, 'crate', 620, EMG_FLOOR_Y - 76, 38, 38),
+      prop(5, 'barrel', 736, EMG_FLOOR_Y - 46, 34, 46),
+    ],
+    embers: [],
+    emberTimer: 0,
+    brazierFlash: 0,
+    gateOpen: false,
+    gateY: 0,
+    chain: 0,
+    ignitions: 0,
+    blasts: 0,
+    ruleWind: 0,
+    ruleIgnite: 0,
+    ruleBlast: 0,
+    blastT: 0,
+    blastX: 0,
+    blastY: 0,
+  };
+}
+
+/** Wind speed (px/s, + = rightward) of the fan's airstream at a point. Rule 1 input. */
+export function emergeWind(e: EmergeState, x: number, y: number): number {
+  if (!e.on || !e.fanOn || e.fanPower < 0.02) return 0;
+  const dx = x - (EMG_FAN.x + EMG_FAN.w);
+  if (dx < -8) return 0;
+  const band = Math.max(0.2, Math.min(1, 1 - Math.max(0, EMG_FLOOR_Y - 120 - y) / 220));
+  return EMG_WIND0 * e.fanPower * e.spread * Math.exp(-Math.max(0, dx) / EMG_WIND_FALLOFF) * band;
+}
+
+/** Minimum gap (px) between two axis-aligned rects (0 when they touch / overlap). */
+function rectGap(a: EmergeProp, b: EmergeProp): number {
+  const dx = Math.max(0, Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w)));
+  const dy = Math.max(0, Math.max(a.y - (b.y + b.h), b.y - (a.y + a.h)));
+  return Math.hypot(dx, dy);
+}
+
+export const EMG_CRATE_BURN = 4.8;
+export const EMG_BARREL_THRESHOLD = 1.6;
+export const EMG_FUSE = 0.55;
+export const EMG_HEAT_RANGE = 70;
+export const EMG_HEAT_RATE = 1.5;
+export const EMG_EMBER_HEAT = 0.55;
+
+export interface EmergeStepEvents {
+  ignited: EmergeProp[];
+  blasted: EmergeProp[];
+}
+
+export function launchEmber(e: EmergeState, x: number, y: number, rng: () => number, kick = 0) {
+  const ember: EmergeEmber = {
+    x,
+    y,
+    vx: (rng() - 0.5) * 80 + kick,
+    vy: -(35 + rng() * 70),
+    age: 0,
+    life: e.on ? 1.9 : 0.8,
+    wind: false,
+  };
+  e.embers.push(ember);
+  if (e.embers.length > 140) e.embers.shift();
+}
+
+/**
+ * Advances the emergent fire system one fixed tick. ON: Rule 1 (WIND × FIRE → EMBER) carries embers on the airstream,
+ * Rule 2 (EMBER × WOOD → IGNITE) heats whatever an ember touches and flames heat their neighbours, Rule 3 (FIRE × BARREL
+ * → BLAST) fuses an oily barrel. OFF: embers are decorative — no wind carry, no heat transfer, no ignition.
+ */
+export function stepEmerge(e: EmergeState, dt: number, rng: () => number): EmergeStepEvents {
+  const ev: EmergeStepEvents = { ignited: [], blasted: [] };
+  e.fanPower += ((e.fanOn ? 1 : 0) - e.fanPower) * (1 - Math.exp(-3.2 * dt));
+  e.fanAngle += e.fanPower * 22 * dt;
+  e.switchFlash = Math.max(0, e.switchFlash - dt * 2.2);
+  e.switchCool = Math.max(0, e.switchCool - dt);
+  e.brazierFlash = Math.max(0, e.brazierFlash - dt * 3);
+  e.ruleWind = Math.max(0, e.ruleWind - dt);
+  e.ruleIgnite = Math.max(0, e.ruleIgnite - dt);
+  e.ruleBlast = Math.max(0, e.ruleBlast - dt);
+  e.blastT = Math.max(0, e.blastT - dt * 1.6);
+
+  // The brazier is always lit: a steady feed of embers rising off the coals
+  e.emberTimer -= dt;
+  while (e.emberTimer <= 0) {
+    e.emberTimer += 1 / 8;
+    launchEmber(e, EMG_BRAZIER.x + EMG_BRAZIER.w / 2 + (rng() - 0.5) * 14, EMG_BRAZIER.y + 2, rng);
+  }
+
+  for (let i = e.embers.length - 1; i >= 0; i--) {
+    const m = e.embers[i];
+    m.age += dt;
+    if (m.age >= m.life || m.y > EMG_FLOOR_Y + 40) {
+      e.embers.splice(i, 1);
+      continue;
+    }
+    const w = emergeWind(e, m.x, m.y);
+    if (w > 0) {
+      m.vx += (w - m.vx) * (1 - Math.exp(-3 * dt));
+      if (w > 70) {
+        m.wind = true;
+        e.ruleWind = 0.6;
+      }
+    } else {
+      m.vx *= Math.exp(-1.2 * dt);
+    }
+    m.vy += (e.on ? 170 : 260) * dt;
+    m.x += m.vx * dt;
+    m.y += m.vy * dt;
+    if (!e.on) continue;
+    // Rule 2 contact: an ember touching dry wood / oil dumps heat into it and burns out
+    for (const q of e.props) {
+      if (q.status !== 'dry') continue;
+      if (m.x > q.x - 4 && m.x < q.x + q.w + 4 && m.y > q.y - 8 && m.y < q.y + q.h) {
+        q.heat += EMG_EMBER_HEAT * e.spread;
+        q.flash = 0.2;
+        m.life = 0;
+        break;
+      }
+    }
+  }
+
+  if (e.on) {
+    // Flames heat their neighbours (distance-weighted); burning crates also shed fresh embers into the airstream
+    for (const q of e.props) {
+      if (q.status !== 'burning') continue;
+      for (const o of e.props) {
+        if (o === q || o.status !== 'dry') continue;
+        const gap = rectGap(q, o);
+        if (gap < EMG_HEAT_RANGE) o.heat += EMG_HEAT_RATE * e.spread * (1 - gap / EMG_HEAT_RANGE) * dt;
+      }
+      if (rng() < dt * 3.5) launchEmber(e, q.x + q.w / 2 + (rng() - 0.5) * q.w, q.y, rng);
+    }
+  }
+
+  for (const q of e.props) {
+    q.flash = Math.max(0, q.flash - dt);
+    if (!e.on) continue;
+    if (q.status === 'dry') {
+      const th = q.kind === 'barrel' ? EMG_BARREL_THRESHOLD : 1;
+      if (q.heat >= th) {
+        q.status = q.kind === 'barrel' ? 'fuse' : 'burning';
+        q.fuse = EMG_FUSE;
+        q.burnT = 0;
+        e.ignitions += 1;
+        e.chain += 1;
+        e.ruleIgnite = 1.5;
+        ev.ignited.push(q);
+      }
+    } else if (q.status === 'burning') {
+      q.burnT += dt;
+      if (q.burnT >= EMG_CRATE_BURN) q.status = 'ash';
+    } else if (q.status === 'fuse') {
+      q.fuse -= dt;
+      q.burnT += dt;
+      if (q.fuse <= 0) {
+        q.status = 'blasted';
+        e.blasts += 1;
+        e.chain += 1;
+        e.ruleBlast = 2;
+        e.blastT = 1;
+        e.blastX = q.x + q.w / 2;
+        e.blastY = q.y + q.h / 2;
+        ev.blasted.push(q);
+      }
+    }
+  }
+  return ev;
 }
