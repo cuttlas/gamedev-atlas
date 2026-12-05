@@ -43,7 +43,7 @@ const ClientPredictionLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
 
-    // Local predicted state vs authoritative server state
+    let initialized = false;
     const localPos = { x: 260, y: 200, angle: 0 };
     const serverPos = { x: 260, y: 200, angle: 0 };
     const confirmedDisplayPos = { x: 260, y: 200, angle: 0 };
@@ -71,17 +71,27 @@ const ClientPredictionLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
       if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
         canvas.width = Math.floor(w * dpr);
         canvas.height = Math.floor(h * dpr);
-        localPos.x = w / 2;
-        localPos.y = h / 2 + 20;
-        serverPos.x = w / 2;
-        serverPos.y = h / 2 + 20;
-        confirmedDisplayPos.x = w / 2;
-        confirmedDisplayPos.y = h / 2 + 20;
+        if (!initialized) {
+          initialized = true;
+          localPos.x = w / 2;
+          localPos.y = h / 2 + 20;
+          serverPos.x = w / 2;
+          serverPos.y = h / 2 + 20;
+          confirmedDisplayPos.x = w / 2;
+          confirmedDisplayPos.y = h / 2 + 20;
+        } else {
+          localPos.x = Math.max(36, Math.min(w - 36, localPos.x));
+          localPos.y = Math.max(95, Math.min(h - 40, localPos.y));
+          serverPos.x = Math.max(36, Math.min(w - 36, serverPos.x));
+          serverPos.y = Math.max(95, Math.min(h - 40, serverPos.y));
+        }
       }
 
-      const dx = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
+      const dx =
+        (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
         (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-      const dy = (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) -
+      const dy =
+        (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) -
         (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
 
       const speed = 260;
@@ -89,11 +99,17 @@ const ClientPredictionLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
       const ndx = dx !== 0 || dy !== 0 ? dx / len : 0;
       const ndy = dx !== 0 || dy !== 0 ? dy / len : 0;
 
-      // 1. Apply immediately to local predicted ship
-      if (ndx !== 0 || ndy !== 0) {
-        localPos.x = Math.max(36, Math.min(w - 36, localPos.x + ndx * speed * dt));
-        localPos.y = Math.max(95, Math.min(h - 40, localPos.y + ndy * speed * dt));
-        localPos.angle = Math.atan2(ndy, ndx);
+      // 1. Apply immediately to local predicted ship (only when prediction is ON; otherwise stay synced to confirmed)
+      if (predOn) {
+        if (ndx !== 0 || ndy !== 0) {
+          localPos.x = Math.max(36, Math.min(w - 36, localPos.x + ndx * speed * dt));
+          localPos.y = Math.max(95, Math.min(h - 40, localPos.y + ndy * speed * dt));
+          localPos.angle = Math.atan2(ndy, ndx);
+        }
+      } else {
+        localPos.x = confirmedDisplayPos.x;
+        localPos.y = confirmedDisplayPos.y;
+        localPos.angle = confirmedDisplayPos.angle;
       }
 
       // 2. Queue input packet to server (arrives after RTT / 2)
@@ -130,7 +146,6 @@ const ClientPredictionLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
       ctx.fillStyle = '#09090c';
       ctx.fillRect(0, 0, w, h);
 
-      // Subtle arena grid
       ctx.strokeStyle = 'rgba(255,255,255,0.045)';
       ctx.lineWidth = 1;
       for (let gx = 0; gx < w; gx += 48) {
@@ -146,7 +161,6 @@ const ClientPredictionLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
         ctx.stroke();
       }
 
-      // Pinned scene header
       ctx.fillStyle = '#06B6D4';
       ctx.font = '700 10px "Silkscreen", monospace';
       ctx.fillText('SCENE · CLIENT-SIDE PREDICTION', 18, 26);
@@ -155,7 +169,11 @@ const ClientPredictionLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
       ctx.fillText('LATENCY ARENA', 18, 52);
       ctx.fillStyle = 'rgba(220,218,226,0.78)';
       ctx.font = '500 13px "Space Grotesk", sans-serif';
-      ctx.fillText('Steer with WASD / Arrows — feel 0ms local prediction vs. full round-trip server lag', 18, 72);
+      ctx.fillText(
+        'Steer with WASD / Arrows — feel 0ms local prediction vs. full round-trip server lag',
+        18,
+        72
+      );
 
       // X-Ray: show server ghost + lag tether line
       if (xOn) {
@@ -163,12 +181,11 @@ const ClientPredictionLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
         ctx.lineWidth = 2;
         ctx.setLineDash([5, 5]);
         ctx.beginPath();
-        ctx.moveTo(localPos.x, localPos.y);
+        ctx.moveTo(activeShip.x, activeShip.y);
         ctx.lineTo(confirmedDisplayPos.x, confirmedDisplayPos.y);
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Ghosted confirmed server ship
         ctx.save();
         ctx.translate(confirmedDisplayPos.x, confirmedDisplayPos.y);
         ctx.rotate(confirmedDisplayPos.angle);
@@ -229,7 +246,7 @@ const ClientPredictionLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 };
 
 /* ============================================================================
-   LAB 2: ENTITY INTERPOLATION (Discrete Server Snapshots vs Smooth Lerp)
+   LAB 2: ENTITY INTERPOLATION (Discrete Server Snapshots vs Smooth 1.5-Tick Lerp)
    ============================================================================ */
 const EntityInterpolationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
   enabled,
@@ -251,7 +268,7 @@ const EntityInterpolationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
     type Snap = { t: number; x: number; y: number };
     const snapshots: Snap[] = [];
     let lastTickTime = 0;
-    let startTime = performance.now();
+    const startTime = performance.now();
     let rafId = 0;
     let frame = 0;
 
@@ -269,6 +286,7 @@ const EntityInterpolationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
     const loop = (now: number) => {
       const { enabled: interpOn, tickRate, xray: xOn, onReadout: report } = propsRef.current;
       const tickMs = 1000 / Math.max(1, tickRate);
+      const interpDelayMs = tickMs * 1.5; // 1.5-tick buffer guarantees a valid [a, b] bracket
       const elapsedSec = (now - startTime) / 1000;
 
       const rect = canvas.getBoundingClientRect();
@@ -280,15 +298,13 @@ const EntityInterpolationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
         canvas.height = Math.floor(h * dpr);
       }
 
-      // Emit discrete server snapshots at tickRate Hz
       if (now - lastTickTime >= tickMs) {
         lastTickTime = now;
         const pos = getTruePos(elapsedSec, w, h);
         snapshots.push({ t: now, x: pos.x, y: pos.y });
-        if (snapshots.length > 14) snapshots.shift();
+        if (snapshots.length > 16) snapshots.shift();
       }
 
-      // Compute displayed remote entity position
       let displayX = w / 2;
       let displayY = h / 2 + 24;
 
@@ -298,15 +314,19 @@ const EntityInterpolationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
           displayX = latest.x;
           displayY = latest.y;
         } else {
-          // Render 1 tick in the past and lerp between surrounding snapshots
-          const renderTime = now - tickMs;
+          const renderTime = now - interpDelayMs;
           let a = snapshots[0];
-          let b = snapshots[snapshots.length - 1];
-          for (let i = 0; i < snapshots.length - 1; i++) {
-            if (snapshots[i].t <= renderTime && snapshots[i + 1].t >= renderTime) {
-              a = snapshots[i];
-              b = snapshots[i + 1];
-              break;
+          let b = snapshots[1];
+          if (renderTime >= snapshots[snapshots.length - 1].t) {
+            a = snapshots[snapshots.length - 2];
+            b = snapshots[snapshots.length - 1];
+          } else {
+            for (let i = 0; i < snapshots.length - 1; i++) {
+              if (snapshots[i].t <= renderTime && snapshots[i + 1].t >= renderTime) {
+                a = snapshots[i];
+                b = snapshots[i + 1];
+                break;
+              }
             }
           }
           const span = Math.max(1, b.t - a.t);
@@ -320,7 +340,6 @@ const EntityInterpolationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
       ctx.fillStyle = '#09090c';
       ctx.fillRect(0, 0, w, h);
 
-      // Grid
       ctx.strokeStyle = 'rgba(255,255,255,0.045)';
       ctx.lineWidth = 1;
       for (let gx = 0; gx < w; gx += 48) {
@@ -336,7 +355,6 @@ const EntityInterpolationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
         ctx.stroke();
       }
 
-      // Header
       ctx.fillStyle = '#06B6D4';
       ctx.font = '700 10px "Silkscreen", monospace';
       ctx.fillText('SCENE · ENTITY INTERPOLATION', 18, 26);
@@ -345,9 +363,13 @@ const EntityInterpolationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
       ctx.fillText('REMOTE SNAPSHOT STREAM', 18, 52);
       ctx.fillStyle = 'rgba(220,218,226,0.78)';
       ctx.font = '500 13px "Space Grotesk", sans-serif';
-      ctx.fillText('Watch the remote bot glide at 60fps from sparse server ticks — toggle OFF to see raw teleporting', 18, 72);
+      ctx.fillText(
+        'Watch the remote bot glide at 60fps from sparse server ticks — toggle OFF to see raw teleporting',
+        18,
+        72
+      );
 
-      // X-Ray: draw recent discrete server snapshots
+      // X-Ray: draw recent discrete server snapshots + latest server marker
       if (xOn && snapshots.length > 1) {
         ctx.strokeStyle = 'rgba(245, 184, 46, 0.35)';
         ctx.lineWidth = 1.5;
@@ -362,6 +384,10 @@ const EntityInterpolationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
           const isLatest = i === snapshots.length - 1;
           ctx.fillStyle = isLatest ? '#f5b82e' : 'rgba(245, 184, 46, 0.5)';
           ctx.fillRect(s.x - 4, s.y - 4, 8, 8);
+          if (isLatest) {
+            ctx.font = '600 9.5px "JetBrains Mono", monospace';
+            ctx.fillText('LATEST SNAP', s.x + 8, s.y + 3);
+          }
         });
       }
 
@@ -372,7 +398,6 @@ const EntityInterpolationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
       ctx.fillRect(displayX - 15, displayY - 15, 30, 30);
       ctx.strokeRect(displayX - 15, displayY - 15, 30, 30);
 
-      // Bot visor
       ctx.fillStyle = '#09090c';
       ctx.fillRect(displayX - 8, displayY - 6, 16, 7);
       ctx.fillStyle = '#34d399';
@@ -380,7 +405,11 @@ const EntityInterpolationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 
       frame += 1;
       if (frame % 8 === 0) {
-        report(interpOn ? `${tickRate}Hz → 60fps (+${Math.round(tickMs)}ms buf)` : `RAW ${tickRate}Hz SNAP`);
+        report(
+          interpOn
+            ? `${tickRate}Hz → 60fps (+${Math.round(interpDelayMs)}ms buf)`
+            : `RAW ${tickRate}Hz SNAP`
+        );
       }
 
       rafId = requestAnimationFrame(loop);
@@ -394,7 +423,7 @@ const EntityInterpolationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 };
 
 /* ============================================================================
-   LAB 3: OPTIMISTIC UI (Instant RPG Shop with Server Delay & Rollback)
+   LAB 3: OPTIMISTIC UI (Instant RPG Shop with Server Delay & Clean Rollback)
    ============================================================================ */
 interface ShopItem {
   id: string;
@@ -422,16 +451,24 @@ const OptimisticUiLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
   const [pendingIds, setPendingIds] = useState<Record<string, number>>({});
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [inFlightCount, setInFlightCount] = useState(0);
+  const timersRef = useRef<number[]>([]);
 
   const latency = params.latency ?? 600;
   const failRate = params.failRate ?? 20;
 
+  const clearTimers = () => {
+    for (const id of timersRef.current) window.clearTimeout(id);
+    timersRef.current = [];
+  };
+
   useEffect(() => {
+    clearTimers();
     setGold(500);
     setItems(INITIAL_SHOP);
     setPendingIds({});
     setToast(null);
     setInFlightCount(0);
+    return () => clearTimers();
   }, [resetSignal]);
 
   useEffect(() => {
@@ -446,7 +483,7 @@ const OptimisticUiLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 
   const handleBuy = (item: ShopItem) => {
     if (gold < item.cost) {
-      setToast({ kind: 'err', text: 'Not enough gold! Click Reset or Claim +100g.' });
+      setToast({ kind: 'err', text: 'Not enough gold! Click Reset or +200g.' });
       return;
     }
     if (!enabled && (pendingIds[item.id] ?? 0) > 0) return;
@@ -458,17 +495,15 @@ const OptimisticUiLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
     const willFail = Math.random() * 100 < failRate;
 
     if (enabled) {
-      // Optimistic: update immediately!
       setGold((g) => g - item.cost);
       setItems((prev) =>
         prev.map((it) => (it.id === item.id ? { ...it, owned: it.owned + 1 } : it))
       );
 
-      setTimeout(() => {
+      const tid = window.setTimeout(() => {
         setInFlightCount((c) => Math.max(0, c - 1));
         setPendingIds((p) => ({ ...p, [item.id]: Math.max(0, (p[item.id] ?? 1) - 1) }));
         if (willFail) {
-          // Rollback!
           soundEngine.playHit(0.7, 0.8, false);
           setGold((g) => g + item.cost);
           setItems((prev) =>
@@ -484,9 +519,9 @@ const OptimisticUiLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
           setToast({ kind: 'ok', text: `Server confirmed "${item.name}" (${latency}ms).` });
         }
       }, latency);
+      timersRef.current.push(tid);
     } else {
-      // Blocking: freeze until server replies
-      setTimeout(() => {
+      const tid = window.setTimeout(() => {
         setInFlightCount((c) => Math.max(0, c - 1));
         setPendingIds((p) => ({ ...p, [item.id]: Math.max(0, (p[item.id] ?? 1) - 1) }));
         if (willFail) {
@@ -500,6 +535,7 @@ const OptimisticUiLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
           setToast({ kind: 'ok', text: `Bought "${item.name}" after waiting ${latency}ms.` });
         }
       }, latency);
+      timersRef.current.push(tid);
     }
   };
 
@@ -556,15 +592,13 @@ const OptimisticUiLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
         })}
       </div>
 
-      {toast && (
-        <div className={`shop-toast shop-toast--${toast.kind}`}>{toast.text}</div>
-      )}
+      {toast && <div className={`shop-toast shop-toast--${toast.kind}`}>{toast.text}</div>}
     </div>
   );
 };
 
 /* ============================================================================
-   LAB 4: FITTS'S LAW (Target Acquisition Speed Test)
+   LAB 4: FITTS'S LAW (Target Acquisition Speed Test + Real Index of Difficulty)
    ============================================================================ */
 const FittsLawLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
   enabled,
@@ -573,10 +607,13 @@ const FittsLawLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
   resetSignal,
   onReadout,
 }) => {
+  const arenaRef = useRef<HTMLDivElement | null>(null);
   const [target, setTarget] = useState({ x: 52, y: 54 });
   const [lastClickPos, setLastClickPos] = useState<{ x: number; y: number } | null>(null);
+  const [started, setStarted] = useState(false);
   const [spawnedAt, setSpawnedAt] = useState(() => performance.now());
   const [times, setTimes] = useState<number[]>([]);
+  const [lastIdBits, setLastIdBits] = useState<number | null>(null);
   const [misses, setMisses] = useState(0);
 
   const size = enabled ? (params.targetSize ?? 64) : 20;
@@ -584,7 +621,9 @@ const FittsLawLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
   useEffect(() => {
     setTimes([]);
     setMisses(0);
+    setStarted(false);
     setLastClickPos(null);
+    setLastIdBits(null);
     setSpawnedAt(performance.now());
   }, [resetSignal, enabled]);
 
@@ -592,19 +631,36 @@ const FittsLawLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
     times.length > 0 ? Math.round(times.reduce((a, b) => a + b, 0) / times.length) : null;
 
   useEffect(() => {
+    const idStr = lastIdBits !== null ? ` · ID ${lastIdBits.toFixed(1)}b` : '';
     onReadout(
-      avgMs !== null ? `AVG ${avgMs}ms · MISS ${misses}` : `SIZE ${size}px · CLICK TARGET`
+      avgMs !== null ? `AVG ${avgMs}ms${idStr}` : `SIZE ${size}px · CLICK TO START`
     );
-  }, [avgMs, misses, size, onReadout]);
+  }, [avgMs, lastIdBits, size, onReadout]);
 
   const handleHit = (e: React.MouseEvent) => {
     e.stopPropagation();
     const now = performance.now();
-    const elapsed = Math.round(now - spawnedAt);
     soundEngine.playJump(1.15, 0.9);
-    setTimes((prev) => [...prev.slice(-7), elapsed]);
+
+    // First click starts the timer cleanly so reading time doesn't skew average
+    if (started && lastClickPos) {
+      const elapsed = Math.round(now - spawnedAt);
+      setTimes((prev) => [...prev.slice(-7), elapsed]);
+
+      if (arenaRef.current) {
+        const rect = arenaRef.current.getBoundingClientRect();
+        const distPx = Math.hypot(
+          ((target.x - lastClickPos.x) / 100) * rect.width,
+          ((target.y - lastClickPos.y) / 100) * rect.height
+        );
+        const idBits = Math.log2((2 * Math.max(size, distPx)) / size);
+        setLastIdBits(idBits);
+      }
+    } else {
+      setStarted(true);
+    }
+
     setLastClickPos({ x: target.x, y: target.y });
-    // Spawn next target at a clear distance away
     const nextX = target.x > 50 ? 14 + Math.random() * 28 : 58 + Math.random() * 28;
     const nextY = 30 + Math.random() * 52;
     setTarget({ x: nextX, y: nextY });
@@ -613,8 +669,10 @@ const FittsLawLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 
   return (
     <div
+      ref={arenaRef}
       className="uinet-lab-panel uinet-lab-arena"
       onClick={() => {
+        if (!started) return;
         soundEngine.playHit(0.6, 0.5, false);
         setMisses((m) => m + 1);
       }}
@@ -624,12 +682,12 @@ const FittsLawLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
           <div className="uinet-lab-code">SCENE · FITTS’S LAW</div>
           <h2 className="uinet-lab-title">TARGET ACQUISITION TEST</h2>
           <p className="uinet-lab-hint">
-            Click the glowing target as fast as you can — compare {params.targetSize ?? 64}px (ON) vs. tiny 20px (OFF)
+            Click the glowing target to start, then hit it as fast as you can — compare {params.targetSize ?? 64}px (ON) vs. tiny 20px (OFF)
           </p>
         </div>
         <div className="fitts-stats">
           <span>AVG: <strong>{avgMs ? `${avgMs}ms` : '—'}</strong></span>
-          <span>HITS: <strong>{times.length}</strong></span>
+          <span>ID: <strong>{lastIdBits ? `${lastIdBits.toFixed(1)} bits` : '—'}</strong></span>
           <span>MISSES: <strong>{misses}</strong></span>
         </div>
       </div>
@@ -658,14 +716,14 @@ const FittsLawLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
         }}
         onClick={handleHit}
       >
-        HIT
+        {started ? 'HIT' : 'GO'}
       </button>
     </div>
   );
 };
 
 /* ============================================================================
-   LAB 5: HICK'S LAW (Ability Callout Decision Speed Test)
+   LAB 5: HICK'S LAW (Ability Callout Decision Speed Test + Entropy Bits)
    ============================================================================ */
 const ALL_ABILITIES = [
   'FIREBALL', 'SHIELD', 'DASH', 'HEAL',
@@ -679,13 +737,16 @@ const ALL_ABILITIES = [
 const HicksLawLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
   enabled,
   params,
+  xray,
   resetSignal,
   onReadout,
 }) => {
   const count = enabled ? 4 : (params.choices ?? 16);
   const pool = ALL_ABILITIES.slice(0, count);
+  const entropyBits = Math.log2(count + 1);
 
   const [promptAbility, setPromptAbility] = useState(pool[0]);
+  const [started, setStarted] = useState(false);
   const [promptedAt, setPromptedAt] = useState(() => performance.now());
   const [times, setTimes] = useState<number[]>([]);
   const [wrongFlash, setWrongFlash] = useState<string | null>(null);
@@ -697,6 +758,7 @@ const HicksLawLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 
   useEffect(() => {
     setTimes([]);
+    setStarted(false);
     setPromptAbility(pickNext(ALL_ABILITIES.slice(0, count)));
     setPromptedAt(performance.now());
   }, [resetSignal, enabled, count]);
@@ -706,17 +768,24 @@ const HicksLawLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 
   useEffect(() => {
     onReadout(
-      avgMs !== null ? `${count} OPTS · AVG ${avgMs}ms` : `${count} CHOICES · PICK PROMPT`
+      avgMs !== null
+        ? `${count} OPTS · AVG ${avgMs}ms`
+        : `${count} OPTS · ${entropyBits.toFixed(1)} BITS`
     );
-  }, [avgMs, count, onReadout]);
+  }, [avgMs, count, entropyBits, onReadout]);
 
   const handlePick = (ability: string) => {
     if (ability === promptAbility) {
-      const elapsed = Math.round(performance.now() - promptedAt);
+      const now = performance.now();
       soundEngine.playJump(1.2, 0.9);
-      setTimes((prev) => [...prev.slice(-7), elapsed]);
+      if (started) {
+        const elapsed = Math.round(now - promptedAt);
+        setTimes((prev) => [...prev.slice(-7), elapsed]);
+      } else {
+        setStarted(true);
+      }
       setPromptAbility(pickNext(pool, ability));
-      setPromptedAt(performance.now());
+      setPromptedAt(now);
     } else {
       soundEngine.playHit(0.6, 0.7, false);
       setWrongFlash(ability);
@@ -736,12 +805,13 @@ const HicksLawLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
         </div>
         <div className="fitts-stats">
           <span>OPTIONS: <strong>{count}</strong></span>
+          {xray && <span>LOG₂(N+1): <strong>{entropyBits.toFixed(2)}b</strong></span>}
           <span>AVG: <strong>{avgMs ? `${avgMs}ms` : '—'}</strong></span>
         </div>
       </div>
 
       <div className="hick-prompt-banner">
-        <span>CAST NOW:</span>
+        <span>{started ? 'CAST NOW:' : 'CLICK FIRST TARGET TO START:'}</span>
         <strong>{promptAbility}</strong>
       </div>
 

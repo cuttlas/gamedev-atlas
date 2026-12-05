@@ -25,11 +25,11 @@ Status legend:
 
 | # | Concept ID | Title | Status | Notes |
 | :- | :--- | :--- | :--- | :--- |
-| 8 | `client-side-prediction` | Client Prediction | `Pending` | |
-| 9 | `entity-interpolation` | Entity Interpolation | `Pending` | |
-| 10 | `optimistic-ui` | Optimistic UI | `Pending` | |
-| 11 | `fitts-s-law` | Fitts’s Law | `Pending` | |
-| 12 | `hick-s-law` | Hick’s Law | `Pending` | |
+| 8 | `client-side-prediction` | Client Prediction | `Verified` | Fixed resize-teleport & synced localPos to confirmed pos when toggled OFF |
+| 9 | `entity-interpolation` | Entity Interpolation | `Verified` | Upgraded to 1.5-tick interpolation buffer so `[a, b]` bracket never hitches + X-Ray latest-snap label |
+| 10 | `optimistic-ui` | Optimistic UI | `Verified` | Cleared in-flight `setTimeout`s cleanly on reset/unmount to prevent stale state corruption |
+| 11 | `fitts-s-law` | Fitts’s Law | `Verified` | First click starts timer cleanly (no idle skew) + live `ID = log₂(2D/W)` bits readout |
+| 12 | `hick-s-law` | Hick’s Law | `Verified` | First click starts timer cleanly + X-Ray displays `log₂(N+1)` entropy bits |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
