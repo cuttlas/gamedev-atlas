@@ -602,6 +602,180 @@ export const SCENES_EXTRA: Record<string, SceneDef> = {
 
 Object.assign(SCENES, SCENES_EXTRA);
 
+/** Floor y of the Step-Up course (shared with the concept's X-Ray). */
+export const STEP_COURSE_FLOOR_Y = 420;
+
+/** Solid block of height `h` standing on the Step-Up course floor. */
+const stepBlock = (x: number, w: number, h: number): Platform => ({
+  x,
+  y: STEP_COURSE_FLOOR_Y - h,
+  w,
+  h: h + 120,
+  kind: 'solid',
+});
+
+/**
+ * Ledge Forgiveness climb: tops sit 98–100px above the previous surface (the jump apex is ~110px)
+ * with 100px gaps, so ~⅔ of jump timings graze the top corner instead of clearing it.
+ */
+const LEDGE_PILLARS: Platform[] = [
+  { x: 260, y: 322, w: 110, h: 218, kind: 'solid' },
+  { x: 470, y: 222, w: 110, h: 318, kind: 'solid' },
+  { x: 680, y: 122, w: 200, h: 418, kind: 'solid' },
+];
+
+export const SCENES_WAVE3: Record<string, SceneDef> = {
+  'impact-frame': {
+    id: 'impact-frame',
+    worldWidth: 960,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 250,
+    spawnY: 340,
+    platforms: [
+      { x: 0, y: 420, w: 960, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 960, y: 0, w: 40, h: 540, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · IMPACT FRAME',
+        title: 'THE CRYSTAL PILLAR',
+        hint: 'Strike the pillar & dummy (J / Z / Click) — toggle ON and watch the exact frame of contact',
+      },
+    ],
+    createCrates: () => [
+      // Three-block "crystal pillar" — breaks from the top, then respawns after ~3s
+      makeCrate(1, 560, 382, 2),
+      makeCrate(2, 560, 344, 2),
+      makeCrate(3, 560, 306, 1),
+      makeCrate(4, 650, 382, 1),
+    ],
+    createDummy: () => makeDummy(740, 356),
+  },
+
+  'ledge-forgiveness': {
+    id: 'ledge-forgiveness',
+    worldWidth: 1100,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 100,
+    spawnY: 340,
+    platforms: [
+      { x: 0, y: 420, w: 1100, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1100, y: 0, w: 40, h: 540, kind: 'solid' },
+      ...LEDGE_PILLARS,
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 160,
+        code: 'SCENE · LEDGE FORGIVENESS',
+        title: 'THE KNIFE-EDGE CLIMB',
+        hint: 'Run & jump up each pillar — clip the top corner and see if you slip off or get caught',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'step-up-step-offset': {
+    id: 'step-up-step-offset',
+    worldWidth: 2600,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 90,
+    spawnY: 340,
+    platforms: [
+      { x: 0, y: STEP_COURSE_FLOOR_Y, w: 2600, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 2600, y: 0, w: 40, h: 540, kind: 'solid' },
+      // Curbs of increasing height: 4 → 14px
+      ...[4, 6, 8, 10, 12, 14].map((h, i) => stepBlock(340 + i * 170, 52, h)),
+      // Staircase up (5 × 9px) and a gentler way back down (4 × 9px)
+      ...[1, 2, 3, 4, 5].map((n, i) => stepBlock(1420 + i * 70, 70, 9 * n)),
+      stepBlock(1770, 110, 45),
+      ...[3, 2, 1].map((n, i) => stepBlock(1880 + i * 70, 70, 9 * n)),
+      // 18px lip (steppable only once Max Step ≥ 18) and a 44px wall that must always be jumped
+      stepBlock(2130, 60, 18),
+      stepBlock(2330, 40, 44),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 160,
+        code: 'SCENE · STEP-UP',
+        title: 'CURBS, STAIRS & THE WALL',
+        hint: 'Hold → and run the whole course without jumping — green steps glide, red ones stop you',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'easing-curves': {
+    id: 'easing-curves',
+    worldWidth: 1700,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 100,
+    spawnY: 340,
+    lethalDanger: true,
+    platforms: [
+      { x: 0, y: 420, w: 260, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      // Shuttle 1: carries you across the first pit
+      {
+        x: 290,
+        y: 396,
+        w: 110,
+        h: 16,
+        kind: 'ledge',
+        motion: { axis: 'x', from: 290, to: 580, period: 5, phase: 0 },
+      },
+      { x: 700, y: 380, w: 140, h: 160, kind: 'solid' },
+      // Elevator: lifts you ~210px to the high island
+      {
+        x: 900,
+        y: 400,
+        w: 110,
+        h: 16,
+        kind: 'ledge',
+        motion: { axis: 'y', from: 400, to: 190, period: 6, phase: 0 },
+      },
+      { x: 1100, y: 190, w: 140, h: 350, kind: 'solid' },
+      // Shuttle 2: high-altitude crossing to the goal
+      {
+        x: 1260,
+        y: 190,
+        w: 110,
+        h: 16,
+        kind: 'ledge',
+        motion: { axis: 'x', from: 1260, to: 1480, period: 4, phase: 0.25 },
+      },
+      { x: 1590, y: 190, w: 110, h: 350, kind: 'solid' },
+      { x: 1700, y: 0, w: 40, h: 540, kind: 'solid' },
+    ],
+    dangerZones: [
+      { x: 260, y: 420, w: 440, h: 120 },
+      { x: 840, y: 420, w: 260, h: 120 },
+      { x: 1240, y: 420, w: 350, h: 120 },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 160,
+        code: 'SCENE · EASING CURVES',
+        title: 'THE SHUTTLE RUN',
+        hint: 'Ride the shuttle, the elevator, then the high shuttle to the goal — feel how each one starts, stops & turns',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+};
+
+Object.assign(SCENES, SCENES_WAVE3);
+
 export function getScene(sceneId: string): SceneDef {
   return SCENES[sceneId] ?? SCENES.sandbox;
 }

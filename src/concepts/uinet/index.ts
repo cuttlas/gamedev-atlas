@@ -338,6 +338,131 @@ export const BUILT_UINET_CONCEPTS: UiNetConceptModule[] = [
         'On each server snapshot, replay unacknowledged inputs on top of the authoritative state, then keep the old visual position as a decaying error offset (offset *= exp(-k * dt), k ≈ 8–12) and only hard-snap when the error exceeds a teleport threshold.',
     },
   },
+  {
+    id: 'perceived-latency',
+    shortName: 'Perceived Latency',
+    category: 'responsiveness',
+    color: '#84CC16',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'latency',
+        label: 'Server Latency',
+        min: 200,
+        max: 1200,
+        step: 50,
+        defaultValue: 650,
+        unit: 'ms',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The exact same 650ms server call feels broken and frozen when the button just sits there, yet feels snappy and alive when the press acknowledges instantly and a progress animation carries you through the wait.',
+      whyItWorks:
+        'Perceived wait is not wall-clock time. Feedback inside ~100ms reads as direct manipulation, and anything under the Doherty Threshold (~400ms) keeps flow unbroken. Instant press acknowledgement plus anticipation animation resets the user’s sense of "did it work?" and fills the wait with meaningful motion, so identical latency is judged far shorter.',
+      tryThis:
+        'Click Craft Gear with Perceived Latency OFF and watch the dead button for 650ms. Flip it ON and click again — the Wall-Clock timer reads the same, but Time to First Feedback drops from the full latency to under 16ms. Enable X-Ray to see the 100ms and 400ms lines on the timeline.',
+      examples: ['Destiny 2 gear transmog', 'Genshin Impact crafting', 'Hearthstone pack opening', 'Steam purchase buttons'],
+      promptTip:
+        'Acknowledge every press within one frame (pressed state, sound, haptic), show determinate or anticipatory progress for waits over ~100ms, and transition optimistically so the user is never staring at an unchanged screen while the network works.',
+    },
+  },
+  {
+    id: 'prefetching',
+    shortName: 'Prefetching',
+    category: 'responsiveness',
+    color: '#84CC16',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'delay',
+        label: 'Network Delay',
+        min: 150,
+        max: 900,
+        step: 50,
+        defaultValue: 450,
+        unit: 'ms',
+      },
+      {
+        id: 'intent',
+        label: 'Hover Intent',
+        min: 0,
+        max: 250,
+        step: 10,
+        defaultValue: 80,
+        unit: 'ms',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Opening a quest card feels instant because its heavy details were already fetched while your cursor was still on the way — with prefetch OFF every open stalls behind a spinner.',
+      whyItWorks:
+        'Hover and focus are strong intent signals: the pointer typically rests on a target 100–300ms before the click. Starting the fetch then hides that head start inside the user’s own motion, leaving only the remaining in-flight time (or zero on a cache hit). A short intent delay filters out accidental fly-over hovers that would waste bandwidth.',
+      tryThis:
+        'With Prefetching OFF, open three cards and feel the spinner each time. Flip ON, hover a card for ~½ second, then click it for a 0ms open. Click mid-flight to pay only the remaining ms, then Clear Cache to re-test. Raise Hover Intent to see fly-overs stop wasting fetches.',
+      examples: ['Next.js <Link> prefetch', 'Steam store hover previews', 'Wowhead tooltips', 'Epic Games launcher'],
+      promptTip:
+        'Start fetching on hover/focus after a 50–100ms intent delay, store in-flight promises in a cache keyed by resource so a click joins the existing request, cancel or deprioritise fly-overs, and track wasted-prefetch ratio to tune aggressiveness.',
+    },
+  },
+  {
+    id: 'visual-hierarchy',
+    shortName: 'Visual Hierarchy',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'contrast',
+        label: 'Hierarchy Contrast',
+        min: 0,
+        max: 100,
+        step: 10,
+        defaultValue: 100,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'On the structured loot-choice modal your eye lands on the primary button immediately; on the flat version every line shouts equally and you have to read your way to the action.',
+      whyItWorks:
+        'Size, weight, colour contrast and whitespace create ordered focal weights. A clear 3-tier typographic scale plus one high-contrast call-to-action lets the eye follow an F-pattern from heading to stats to action, cutting visual search time. Flattening all weights forces serial scanning of every element.',
+      tryThis:
+        'Press Start Scan Test and find the primary CTA with Visual Hierarchy OFF (flat soup), then ON. Compare the Last Find Time. Drag Hierarchy Contrast down to blend the tiers, and enable X-Ray to see numbered focal-weight badges and heat rings.',
+      examples: ['Diablo loot prompts', 'Hades boon selection', 'Fortnite item shop', 'Zelda: Breath of the Wild inventory'],
+      promptTip:
+        'Design a 3-tier hierarchy per screen: one dominant focal CTA (largest/highest contrast), a clear heading tier, and visibly muted secondary metadata. Group related items with whitespace and keep at most one primary action per view.',
+    },
+  },
+  {
+    id: 'focus-states-controller-navigation',
+    shortName: 'Focus & Nav',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'ring',
+        label: 'Focus Ring',
+        min: 1,
+        max: 4,
+        step: 1,
+        defaultValue: 2,
+        unit: 'px',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With spatial navigation each arrow press lands exactly on the neighbouring slot you expect and you always know where you are; with the broken mode you press right and end up somewhere random with no visible cursor.',
+      whyItWorks:
+        'Controller and keyboard users have no pointer, so a visible focus indicator is their only cursor. Spatial navigation picks the nearest focusable in the pressed direction (weighting the perpendicular offset), matching the 2D layout in the user’s head. Linear tab order ignores geometry and creates jumps and dead ends.',
+      tryThis:
+        'Use Arrow keys / WASD and Enter or Space (or the on-screen D-Pad) with the concept OFF — no visible focus and 1D tab order. Flip ON and navigate again. Enable X-Ray to see the neighbour graph arrows and distance calculation, and widen the Focus Ring slider.',
+      examples: ['Elden Ring inventory', 'Steam Big Picture', 'Xbox & PlayStation dashboards', 'Zelda item menu'],
+      promptTip:
+        'Implement spatial focus navigation: on a directional press choose the candidate whose centre lies in that direction with minimal (primary distance + 2× perpendicular offset), wrap at edges optionally, and always render a high-contrast visible focus ring plus an active/pressed state.',
+    },
+  },
 ];
 
 export const BUILT_UINET_MAP = new Map<string, UiNetConceptModule>(

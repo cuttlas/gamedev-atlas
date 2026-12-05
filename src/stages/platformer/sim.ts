@@ -2,6 +2,7 @@ import { soundEngine } from '../../engine/audio';
 import type { PedalConfig, SimInput } from '../../engine/types';
 import {
   PLATFORMER_PHYSICS,
+  platformPhase,
   type ConceptRuntimeContext,
   type HorizontalMove,
   type Platform,
@@ -21,7 +22,29 @@ const AIR_ACCEL = PLATFORMER_PHYSICS.airAccel;
 const JUMP_VELOCITY = PLATFORMER_PHYSICS.jumpVelocity;
 const MAX_FALL_SPEED = PLATFORMER_PHYSICS.maxFallSpeed;
 
-type NumberPipeline = 'jumpCutMult' | 'gravityMult' | 'airSpeedMult' | 'cornerMargin';
+type NumberPipeline =
+  | 'jumpCutMult'
+  | 'gravityMult'
+  | 'airSpeedMult'
+  | 'cornerMargin'
+  | 'ledgeMargin'
+  | 'stepHeight'
+  | 'platformRate';
+
+/** Mantle only while rising slower than this (px/s) — i.e. falling or near the jump apex. */
+const LEDGE_MAX_RISE_VY = 150;
+/** Visual glide rate (1/s) for step-up / ledge-mantle offsets. */
+const STEP_VISUAL_DECAY = 20;
+
+/**
+ * Scenes with scripted moving platforms mutate their platform rects every tick, so each sim
+ * (main + A/B raw twin) needs its own copy. Static scenes keep sharing the module-level arrays.
+ */
+function instantiateScene(sceneId: string): SceneDef {
+  const base = getScene(sceneId);
+  if (!base.platforms.some((p) => p.motion)) return base;
+  return { ...base, platforms: base.platforms.map((p) => ({ ...p })) };
+}
 
 // Deterministic Mulberry32 PRNG so A/B Twin simulations stay 100% in lockstep
 function createRng(seed: number) {
@@ -52,15 +75,16 @@ export class PlatformerSim {
 
   constructor(modules: PlatformerConceptModule<any>[], sceneId = 'sandbox', playAudio = true) {
     this.modules = modules;
-    this.scene = getScene(sceneId);
+    this.scene = instantiateScene(sceneId);
     this.playAudio = playAudio;
     this.rng = createRng(1337);
     this.world = this.createInitialWorld();
+    this.updateMovingPlatforms(false);
     this.initRuntimes();
   }
 
   public setScene(sceneId: string) {
-    this.scene = getScene(sceneId);
+    this.scene = instantiateScene(sceneId);
     this.reset();
   }
 
@@ -73,6 +97,7 @@ export class PlatformerSim {
       jumpHeld: false,
       moveDir: 0,
       platforms: this.scene.platforms,
+      platformClock: 0,
       player: {
         x: this.scene.spawnX,
         y: this.scene.spawnY,
@@ -89,6 +114,7 @@ export class PlatformerSim {
         lastLedgeX: this.scene.spawnX,
         lastLedgeY: this.scene.spawnY,
         jumpCutArmed: false,
+        stepVisualY: 0,
       },
       camera: {
         x: 0,
@@ -122,6 +148,7 @@ export class PlatformerSim {
   public reset() {
     this.rng = createRng(1337);
     this.world = this.createInitialWorld();
+    this.updateMovingPlatforms(false);
     for (const rt of this.runtimes.values()) {
       rt.state = rt.module.createState();
     }
@@ -194,6 +221,52 @@ export class PlatformerSim {
     return value;
   }
 
+  /** Folds the platformEase pipeline over a linear ping-pong phase (identity when no concept is enabled). */
+  private runPlatformEase(t: number): number {
+    let value = t;
+    for (const rt of this.runtimes.values()) {
+      const fn = rt.enabled ? rt.module.pipelines?.platformEase : undefined;
+      if (!fn) continue;
+      value = fn(value, this.makeCtx(rt));
+    }
+    return value;
+  }
+
+  /** Positions every scripted platform for the current clock and carries a rider standing on it. */
+  private updateMovingPlatforms(carryRider: boolean) {
+    const p = this.world.player;
+    for (const plat of this.scene.platforms) {
+      const m = plat.motion;
+      if (!m) continue;
+      const eased = this.runPlatformEase(platformPhase(m, this.world.platformClock));
+      const pos = m.from + (m.to - m.from) * eased;
+      const ox = plat.x;
+      const oy = plat.y;
+      const riding =
+        carryRider &&
+        p.grounded &&
+        Math.abs(p.y + p.h - oy) <= 2 &&
+        p.x + p.w > ox &&
+        p.x < ox + plat.w;
+      if (m.axis === 'x') plat.x = pos;
+      else plat.y = pos;
+      if (riding) {
+        p.x += plat.x - ox;
+        p.y += plat.y - oy;
+      }
+    }
+  }
+
+  /** True when a player-sized box at (x, y) touches no solid platform (other than `ignore`). */
+  private isBoxFree(x: number, y: number, ignore?: Platform): boolean {
+    const p = this.world.player;
+    for (const o of this.scene.platforms) {
+      if (o === ignore || o.kind === 'ledge') continue;
+      if (this.overlaps(x, y, p.w, p.h, o.x, o.y, o.w, o.h)) return false;
+    }
+    return true;
+  }
+
   private respawnPlayer(burst: boolean) {
     const p = this.world.player;
     if (burst) this.spawnParticles(p.x + p.w / 2, p.y + p.h / 2, '#FF3366', 12, 220);
@@ -203,6 +276,7 @@ export class PlatformerSim {
     p.vy = 0;
     p.grounded = false;
     p.jumpCutArmed = false;
+    p.stepVisualY = 0;
   }
 
   public getSpriteScale(): Vec2 {
@@ -265,6 +339,13 @@ export class PlatformerSim {
     if (frozen) {
       this.updateCamera(viewportWidth);
       return;
+    }
+
+    // Scripted platforms advance only while the sim is running (hitstop freezes them too)
+    if (this.scene.platforms.some((pl) => pl.motion)) {
+      const rate = Math.max(0, this.runNumberPipeline('platformRate', 1));
+      this.world.platformClock += dt * rate;
+      this.updateMovingPlatforms(true);
     }
 
     const p = this.world.player;
@@ -346,10 +427,36 @@ export class PlatformerSim {
     p.vy = Math.min(MAX_FALL_SPEED, p.vy + GRAVITY * gravityMult * dt);
 
     // Move & collide X
+    const ledgeMargin = Math.max(0, this.runNumberPipeline('ledgeMargin', 0));
+    const stepHeight = Math.max(0, this.runNumberPipeline('stepHeight', 0));
     p.x += p.vx * dt;
     for (const plat of this.scene.platforms) {
       if (plat.kind === 'ledge') continue;
       if (this.overlaps(p.x, p.y, p.w, p.h, plat.x, plat.y, plat.w, plat.h)) {
+        // How far the feet sit below this platform's top surface (px)
+        const rise = p.y + p.h - plat.y;
+        if (rise > 0 && p.vx !== 0 && this.isBoxFree(p.x, plat.y - p.h, plat)) {
+          if (stepHeight > 0 && p.grounded && rise <= stepHeight) {
+            // Step-up: lift over the low obstacle, keep full horizontal speed
+            p.y = plat.y - p.h;
+            p.stepVisualY += rise;
+            this.emit('steppedUp', { rise, vx: p.vx, x: p.x + p.w / 2, y: p.y + p.h });
+            continue;
+          }
+          if (
+            ledgeMargin > 0 &&
+            !p.grounded &&
+            rise <= ledgeMargin &&
+            p.vy > -LEDGE_MAX_RISE_VY
+          ) {
+            // Ledge forgiveness: feet grazed the top corner — mantle up, keep horizontal momentum
+            p.y = plat.y - p.h;
+            p.vy = 0;
+            p.stepVisualY += rise;
+            this.emit('ledgeSaved', { dy: rise, vx: p.vx, x: p.x + p.w / 2, y: p.y + p.h });
+            continue;
+          }
+        }
         if (p.vx > 0) p.x = plat.x - p.w;
         else if (p.vx < 0) p.x = plat.x + plat.w;
         p.vx = 0;
@@ -431,6 +538,12 @@ export class PlatformerSim {
 
     if (p.y > this.scene.worldHeight + 80) {
       this.respawnPlayer(false);
+    }
+
+    // Glide the visual step-up / mantle offset back to zero
+    if (p.stepVisualY !== 0) {
+      p.stepVisualY *= Math.exp(-STEP_VISUAL_DECAY * dt);
+      if (Math.abs(p.stepVisualY) < 0.05) p.stepVisualY = 0;
     }
 
     // Attack / Strike

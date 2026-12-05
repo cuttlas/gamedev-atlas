@@ -12,8 +12,31 @@ export interface Rect {
   h: number;
 }
 
+/**
+ * Scripted platform motion (shuttles / elevators). Position is a pure function of the world's
+ * `platformClock`: a linear ping-pong phase `t` ∈ [0,1] is passed through the active `platformEase`
+ * pipeline (identity when no concept is enabled) and mapped onto [from, to].
+ */
+export interface PlatformMotion {
+  axis: 'x' | 'y';
+  /** Platform x (axis 'x') or y (axis 'y') at eased value 0 / 1. */
+  from: number;
+  to: number;
+  /** Seconds for one full there-and-back cycle at rate 1. */
+  period: number;
+  /** Cycle offset (0..1) so several platforms can be staggered. */
+  phase: number;
+}
+
 export interface Platform extends Rect {
   kind: 'solid' | 'ledge' | 'bounce';
+  motion?: PlatformMotion;
+}
+
+/** Linear ping-pong phase t ∈ [0,1] of a moving platform at a given clock (what OFF feels like). */
+export function platformPhase(motion: PlatformMotion, clock: number): number {
+  const u = (((clock / motion.period + motion.phase) % 1) + 1) % 1;
+  return u < 0.5 ? u * 2 : 2 - u * 2;
 }
 
 /** Shared platformer constants (px, px/s, px/s²) so concepts can reason about the real sim numbers. */
@@ -107,6 +130,8 @@ export interface PlayerState {
   lastLedgeY: number;
   /** True from the moment a jump fires until the variable-height cut is evaluated (or the apex passes). */
   jumpCutArmed: boolean;
+  /** Visual-only downward offset (px) that decays to 0 — lets step-ups / ledge mantles glide instead of teleporting. */
+  stepVisualY: number;
 }
 
 export interface WorldSnapshot {
@@ -133,6 +158,8 @@ export interface WorldSnapshot {
   moveDir: -1 | 0 | 1;
   /** Live reference to the active scene's collision geometry (read-only for concepts / X-Ray). */
   platforms: Platform[];
+  /** Seconds of moving-platform time elapsed (advances only while unfrozen, scaled by `platformRate`). */
+  platformClock: number;
 }
 
 /** Everything a concept needs to re-integrate horizontal velocity for one fixed tick. */
@@ -159,6 +186,10 @@ export type PlatformerEventMap = {
   jumpReleased: { vyBefore: number; vyAfter: number; x: number; y: number };
   cornerNudged: { dx: number; x: number; y: number };
   bonked: { x: number; y: number; vy: number };
+  /** Ledge forgiveness lifted the player onto a platform top (dy = px climbed, dx = momentum kept in px/s). */
+  ledgeSaved: { dy: number; vx: number; x: number; y: number };
+  /** Step-up lifted a grounded player over a low obstacle (rise = px climbed). */
+  steppedUp: { rise: number; vx: number; x: number; y: number };
 };
 
 export interface SfxMod {
@@ -183,6 +214,25 @@ export interface PlatformerPipelines {
   cornerMargin: (base: number, world: WorldSnapshot) => number;
   /** Re-integrates horizontal velocity for this tick (acceleration curves, friction, air control). */
   horizontalVelocity: (base: number, move: HorizontalMove, world: WorldSnapshot) => number;
+  /** Ledge-forgiveness window in px: feet this close under a platform top get mantled up (0 = off). */
+  ledgeMargin: (base: number, world: WorldSnapshot) => number;
+  /** Max auto step-up height in px for grounded movement (0 = off). */
+  stepHeight: (base: number, world: WorldSnapshot) => number;
+  /** Time-scale on moving platforms (1 = normal). */
+  platformRate: (base: number, world: WorldSnapshot) => number;
+  /** Remaps a moving platform's linear ping-pong phase t ∈ [0,1] to its eased position (identity = linear). */
+  platformEase: (t: number, world: WorldSnapshot) => number;
+}
+
+/** Screen-space frame info handed to `renderOverlay` (always-on, independent of X-Ray). */
+export interface OverlayFrame {
+  /** Canvas size in device-independent canvas px. */
+  width: number;
+  height: number;
+  /** World→canvas scale (canvas px per world px). */
+  scale: number;
+  camX: number;
+  camY: number;
 }
 
 export interface ConceptRuntimeContext<S extends object = Record<string, unknown>> {
@@ -226,7 +276,20 @@ export interface PlatformerConceptModule<S extends object = Record<string, unkno
      * accel/decel step, so returning `base` leaves movement untouched.
      */
     horizontalVelocity: (base: number, ctx: ConceptRuntimeContext<S>, move: HorizontalMove) => number;
+    ledgeMargin: (px: number, ctx: ConceptRuntimeContext<S>) => number;
+    stepHeight: (px: number, ctx: ConceptRuntimeContext<S>) => number;
+    platformRate: (mult: number, ctx: ConceptRuntimeContext<S>) => number;
+    platformEase: (t: number, ctx: ConceptRuntimeContext<S>) => number;
   }>;
+  /**
+   * Always-on screen-space overlay drawn on top of the finished world (before the HUD labels),
+   * for effects that must be visible with X-Ray OFF — e.g. an impact-frame flash.
+   */
+  renderOverlay?: (
+    g: CanvasRenderingContext2D,
+    ctx: ConceptRuntimeContext<S>,
+    frame: OverlayFrame
+  ) => void;
   renderXray?: (
     g: CanvasRenderingContext2D,
     ctx: ConceptRuntimeContext<S>

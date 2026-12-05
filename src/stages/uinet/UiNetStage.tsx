@@ -3584,6 +3584,1461 @@ const RubberBandingLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 
   return <canvas ref={canvasRef} className="stage-canvas" />;
 };
+/* ============================================================================
+   SHARED HELPERS FOR LABS 12–15 (color math, panels)
+   ============================================================================ */
+const LIME = '#84CC16';
+const TEAL = '#14B8A6';
+const WARN_RED = '#F87171';
+const WARN_AMBER = '#F5B82E';
+
+const LAB_CARD: React.CSSProperties = {
+  background: '#131318',
+  border: '1.5px solid #3a3a4a',
+  borderRadius: 0,
+  padding: 14,
+};
+
+const LAB_TAG: React.CSSProperties = {
+  fontFamily: 'var(--font-pixel)',
+  fontSize: 9,
+  letterSpacing: 0.5,
+  color: 'var(--ink-muted)',
+};
+
+const hexToRgb = (hex: string): [number, number, number] => {
+  const h = hex.replace('#', '');
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+};
+
+const mixHex = (a: string, b: string, t: number): string => {
+  const ca = hexToRgb(a);
+  const cb = hexToRgb(b);
+  const k = Math.max(0, Math.min(1, t));
+  const ch = (i: number) => Math.round(ca[i] + (cb[i] - ca[i]) * k);
+  return `rgb(${ch(0)}, ${ch(1)}, ${ch(2)})`;
+};
+
+const rgbStrToTriplet = (s: string): [number, number, number] => {
+  if (s.startsWith('#')) return hexToRgb(s);
+  const m = s.match(/\d+/g) ?? ['0', '0', '0'];
+  return [Number(m[0]), Number(m[1]), Number(m[2])];
+};
+
+/** WCAG relative luminance */
+const relLuminance = (color: string): number => {
+  const [r, g, b] = rgbStrToTriplet(color).map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+
+/** WCAG contrast ratio between two colors (1..21) */
+const contrastRatio = (a: string, b: string): number => {
+  const la = relLuminance(a);
+  const lb = relLuminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+
+const lerpN = (a: number, b: number, t: number) => a + (b - a) * Math.max(0, Math.min(1, t));
+
+/* ============================================================================
+   LAB 12: PERCEIVED LATENCY (same wall-clock, very different feel)
+   ============================================================================ */
+interface PlAction {
+  id: string;
+  label: string;
+  verb: string;
+  phases: string[];
+  result: string;
+}
+
+const PL_ACTIONS: PlAction[] = [
+  {
+    id: 'craft',
+    label: 'Craft Gear',
+    verb: 'CRAFTING',
+    phases: ['Gathering ore…', 'Heating the forge…', 'Hammering steel…', 'Quenching blade…'],
+    result: 'Ember Blade +3 forged',
+  },
+  {
+    id: 'claim',
+    label: 'Claim Reward',
+    verb: 'CLAIMING',
+    phases: ['Verifying quest…', 'Rolling loot table…', 'Wrapping chest…', 'Delivering…'],
+    result: 'Legendary chest claimed',
+  },
+  {
+    id: 'equip',
+    label: 'Equip Loadout',
+    verb: 'EQUIPPING',
+    phases: ['Checking slots…', 'Swapping gear…', 'Applying set bonus…', 'Syncing stats…'],
+    result: 'Loadout “Stormcaller” equipped',
+  },
+];
+
+interface PlRun {
+  action: PlAction;
+  t0: number;
+  latency: number;
+  uid: number;
+}
+
+interface PlResult {
+  uid: number;
+  text: string;
+  confirmed: boolean;
+}
+
+const PerceivedLatencyLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const latency = params.latency ?? 650;
+  const [run, setRun] = useState<PlRun | null>(null);
+  const [now, setNow] = useState(0);
+  const [ack, setAck] = useState<number | null>(null);
+  const [done, setDone] = useState<{ actual: number; ack: number } | null>(null);
+  const [completed, setCompleted] = useState(0);
+  const [results, setResults] = useState<PlResult[]>([]);
+  const [lastActual, setLastActual] = useState<number | null>(null);
+  const [lastAck, setLastAck] = useState<number | null>(null);
+
+  const runRef = useRef<PlRun | null>(null);
+  const uidRef = useRef(0);
+  const timeoutRef = useRef<number | null>(null);
+  const intervalRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const ackRef = useRef<number | null>(null);
+
+  const clearTimers = () => {
+    if (timeoutRef.current !== null) window.clearTimeout(timeoutRef.current);
+    if (intervalRef.current !== null) window.clearInterval(intervalRef.current);
+    if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+    timeoutRef.current = null;
+    intervalRef.current = null;
+    rafRef.current = null;
+  };
+
+  useEffect(() => {
+    clearTimers();
+    runRef.current = null;
+    setRun(null);
+    setAck(null);
+    setDone(null);
+    ackRef.current = null;
+    return () => clearTimers();
+  }, [resetSignal, enabled]);
+
+  useEffect(() => {
+    setCompleted(0);
+    setResults([]);
+    setLastActual(null);
+    setLastAck(null);
+    setDone(null);
+  }, [resetSignal]);
+
+  useEffect(() => {
+    onReadout(
+      `${latency}ms SERVER · FIRST FEEDBACK ${lastAck !== null ? `${lastAck}ms` : '—'}`
+    );
+  }, [latency, lastAck, onReadout]);
+
+  const startAction = (action: PlAction) => {
+    if (runRef.current) return; // OFF: dead button. ON: one action in flight at a time.
+    const t0 = performance.now();
+    const uid = ++uidRef.current;
+    const r: PlRun = { action, t0, latency, uid };
+    runRef.current = r;
+    setRun(r);
+    setNow(t0);
+    setDone(null);
+    setAck(null);
+    ackRef.current = null;
+
+    if (enabled) {
+      soundEngine.playPresetSnap();
+      setResults((prev) => [...prev.slice(-2), { uid, text: action.result, confirmed: false }]);
+      // Time to first feedback = time until the frame that paints the pressed state.
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        const a = Math.max(1, Math.round(performance.now() - t0));
+        ackRef.current = a;
+        setAck(a);
+      });
+    }
+
+    intervalRef.current = window.setInterval(() => setNow(performance.now()), 33);
+    timeoutRef.current = window.setTimeout(() => {
+      const actual = Math.round(performance.now() - t0);
+      if (intervalRef.current !== null) window.clearInterval(intervalRef.current);
+      intervalRef.current = null;
+      timeoutRef.current = null;
+      runRef.current = null;
+      setRun(null);
+      const firstFeedback = enabled ? (ackRef.current ?? 1) : actual;
+      setDone({ actual, ack: firstFeedback });
+      setLastActual(actual);
+      setLastAck(firstFeedback);
+      setCompleted((c) => c + 1);
+      soundEngine.playJump(1.2, 0.9);
+      setResults((prev) =>
+        enabled
+          ? prev.map((x) => (x.uid === uid ? { ...x, confirmed: true } : x))
+          : [...prev.slice(-2), { uid, text: action.result, confirmed: true }]
+      );
+    }, latency);
+  };
+
+  const elapsed = run ? Math.max(0, now - run.t0) : done ? done.actual : 0;
+  const runLatency = run ? run.latency : done ? done.actual : latency;
+  const frac = Math.min(1, elapsed / Math.max(1, runLatency));
+  const deadAir = run ? (enabled ? (ack ?? 0) : elapsed) : done ? done.ack : 0;
+  const phaseIdx = run ? Math.min(run.action.phases.length - 1, Math.floor(frac * run.action.phases.length)) : 0;
+
+  const timelineMax = Math.max(latency, 450) + 120;
+  const pct = (ms: number) => `${Math.min(100, (ms / timelineMax) * 100)}%`;
+  const tlAck = lastAck ?? (enabled ? 0 : latency);
+
+  return (
+    <div className="uinet-lab-panel">
+      <div className="uinet-lab-header">
+        <div>
+          <div className="uinet-lab-code" style={{ color: LIME }}>SCENE · PERCEIVED LATENCY</div>
+          <h2 className="uinet-lab-title">ACTION CONSOLE</h2>
+          <p className="uinet-lab-hint">
+            Same {latency}ms server round-trip every time — compare a dead button (OFF) vs. instant ack + anticipation (ON)
+          </p>
+        </div>
+        <div style={LAB_STATS}>
+          <span>ACTUAL: <strong style={WHITE}>{lastActual !== null ? `${lastActual}ms` : '—'}</strong></span>
+          <span>FIRST FEEDBACK: <strong style={WHITE}>{lastAck !== null ? `${lastAck}ms` : '—'}</strong></span>
+          <span>DONE: <strong style={WHITE}>{completed}</strong></span>
+        </div>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
+        {PL_ACTIONS.map((a) => {
+          const active = run?.action.id === a.id;
+          const showProgress = enabled && active;
+          return (
+            <button
+              key={a.id}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => startAction(a)}
+              style={{
+                position: 'relative',
+                overflow: 'hidden',
+                height: 84,
+                borderRadius: 0,
+                cursor: 'pointer',
+                textAlign: 'left',
+                padding: '12px 14px',
+                fontFamily: 'var(--font-display)',
+                color: showProgress ? '#050507' : 'var(--ink)',
+                background: showProgress ? '#2a3a12' : 'var(--surface-2)',
+                border: `1.5px solid ${showProgress ? LIME : 'var(--line-strong)'}`,
+                transform: showProgress ? 'translateY(2px) scale(0.985)' : 'none',
+                transition: enabled ? 'transform 60ms, border-color 60ms, background 60ms' : 'none',
+                opacity: enabled && run && !active ? 0.45 : 1,
+              }}
+            >
+              {showProgress && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    top: 0,
+                    bottom: 0,
+                    width: `${(1 - Math.pow(1 - frac, 2)) * 100}%`,
+                    background: LIME,
+                    opacity: 0.95,
+                  }}
+                />
+              )}
+              <div style={{ position: 'relative', fontSize: 18, fontWeight: 700 }}>
+                {showProgress ? `${a.verb} ${Math.round(frac * 100)}%` : a.label}
+              </div>
+              <div style={{ position: 'relative', fontSize: 11, marginTop: 6, fontFamily: 'var(--font-mono)', opacity: 0.85 }}>
+                {showProgress ? a.phases[phaseIdx] : 'Server call · ' + latency + 'ms'}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
+        <div style={LAB_CARD}>
+          <div style={LAB_TAG}>WALL-CLOCK TIMER · what the server took</div>
+          <div style={{ fontFamily: 'var(--font-mono)', fontSize: 34, color: '#fff', margin: '6px 0' }}>
+            {Math.round(elapsed)}
+            <span style={{ fontSize: 14, color: 'var(--ink-muted)' }}> ms</span>
+          </div>
+          <div style={{ height: 10, background: '#1c1c24', border: '1px solid #3a3a4a' }}>
+            <div style={{ width: `${frac * 100}%`, height: '100%', background: '#9ca3af' }} />
+          </div>
+        </div>
+        <div style={LAB_CARD}>
+          <div style={LAB_TAG}>PERCEIVED WAIT · dead air with nothing changing</div>
+          <div
+            style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: 34,
+              margin: '6px 0',
+              color: deadAir > 100 ? WARN_RED : LIME,
+            }}
+          >
+            {Math.round(deadAir)}
+            <span style={{ fontSize: 14, color: 'var(--ink-muted)' }}> ms</span>
+          </div>
+          <div style={{ height: 10, background: '#1c1c24', border: '1px solid #3a3a4a' }}>
+            <div
+              style={{
+                width: `${Math.min(1, deadAir / Math.max(1, runLatency)) * 100}%`,
+                height: '100%',
+                background: deadAir > 100 ? WARN_RED : LIME,
+              }}
+            />
+          </div>
+          <div style={{ marginTop: 6, fontSize: 11, color: 'var(--ink-muted)', fontFamily: 'var(--font-mono)' }}>
+            {run
+              ? enabled
+                ? 'ALIVE — ack landed, progress animating'
+                : 'FROZEN — screen identical to before the click'
+              : done
+                ? `Both clocks ran ${done.actual}ms ✓ — first feedback at ${done.ack}ms`
+                : 'Click an action to start both clocks'}
+          </div>
+        </div>
+      </div>
+
+      <div style={LAB_CARD}>
+        <div style={LAB_TAG}>INVENTORY LOG</div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8, minHeight: 78 }}>
+          {results.length === 0 && (
+            <div style={{ color: 'var(--ink-muted)', fontSize: 12 }}>Nothing yet — try an action above.</div>
+          )}
+          {results.map((r) => (
+            <div
+              key={r.uid}
+              style={{
+                padding: '6px 10px',
+                fontFamily: 'var(--font-mono)',
+                fontSize: 12,
+                color: r.confirmed ? '#fff' : LIME,
+                background: r.confirmed ? '#1c1c24' : 'transparent',
+                border: `1.5px ${r.confirmed ? 'solid' : 'dashed'} ${r.confirmed ? '#3a3a4a' : LIME}`,
+              }}
+            >
+              {r.confirmed ? '✓ ' : '… '}
+              {r.text}
+              {!r.confirmed && ' (pending)'}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {xray && (
+        <div style={LAB_CARD}>
+          <div style={LAB_TAG}>X-RAY · TIMELINE (0 → {latency}ms)</div>
+          <div style={{ position: 'relative', height: 74, marginTop: 14 }}>
+            {/* bar */}
+            <div style={{ position: 'absolute', left: 0, right: 0, top: 30, height: 14, background: '#1c1c24', border: '1px solid #3a3a4a' }} />
+            {/* dead air segment */}
+            <div
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: 30,
+                height: 14,
+                width: pct(tlAck),
+                background: tlAck > 100 ? WARN_RED : LIME,
+                opacity: 0.85,
+              }}
+            />
+            {/* animated feedback segment (ON) */}
+            {enabled && (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: pct(tlAck),
+                  top: 30,
+                  height: 14,
+                  width: `calc(${pct(latency)} - ${pct(tlAck)})`,
+                  background: `repeating-linear-gradient(90deg, ${LIME} 0 6px, #4d7c0f 6px 12px)`,
+                }}
+              />
+            )}
+            {/* 100ms instant line */}
+            <div style={{ position: 'absolute', left: pct(100), top: 14, bottom: 8, width: 0, borderLeft: `1.5px dashed ${LIME}` }} />
+            <div style={{ position: 'absolute', left: pct(100), top: 0, transform: 'translateX(-50%)', fontFamily: 'var(--font-mono)', fontSize: 10, color: LIME }}>100ms instant</div>
+            {/* Doherty line */}
+            <div style={{ position: 'absolute', left: pct(400), top: 14, bottom: 8, width: 0, borderLeft: `1.5px dashed ${WARN_AMBER}` }} />
+            <div style={{ position: 'absolute', left: pct(400), top: 0, transform: 'translateX(-50%)', fontFamily: 'var(--font-mono)', fontSize: 10, color: WARN_AMBER }}>400ms Doherty</div>
+            {/* markers */}
+            <div style={{ position: 'absolute', left: 0, top: 50, fontFamily: 'var(--font-mono)', fontSize: 10, color: '#fff' }}>INPUT 0ms</div>
+            <div style={{ position: 'absolute', left: pct(Math.max(tlAck, 90)), top: 50, fontFamily: 'var(--font-mono)', fontSize: 10, color: tlAck > 100 ? WARN_RED : LIME }}>
+              VISUAL ACK {tlAck}ms
+            </div>
+            <div style={{ position: 'absolute', right: 0, top: 50, fontFamily: 'var(--font-mono)', fontSize: 10, color: '#fff' }}>SERVER {latency}ms</div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* ============================================================================
+   LAB 13: PREFETCHING (speculative hover fetch into a real timed cache)
+   ============================================================================ */
+interface PfCard {
+  id: string;
+  name: string;
+  tag: string;
+  size: string;
+  blurb: string;
+}
+
+const PF_CARDS: PfCard[] = [
+  { id: 'q1', name: 'Crypt of Ash', tag: 'DUNGEON', size: '3.2 MB', blurb: 'Skeleton legions guard a sunken vault. Recommended level 14.' },
+  { id: 'q2', name: 'Stormwatch Pass', tag: 'RAID', size: '5.8 MB', blurb: 'Climb the lightning spire and silence the Tempest Warden.' },
+  { id: 'q3', name: 'Glass Canyon', tag: 'EXPLORE', size: '2.4 MB', blurb: 'Chart crystal ridges for the cartographers’ guild.' },
+  { id: 'q4', name: 'Hollow Market', tag: 'SOCIAL', size: '1.6 MB', blurb: 'Barter rare reagents with masked merchants after dark.' },
+  { id: 'q5', name: 'Iron Coliseum', tag: 'PVP', size: '4.4 MB', blurb: 'Ranked 3v3 duels with seasonal rewards and titles.' },
+  { id: 'q6', name: 'Tidal Reliquary', tag: 'STORY', size: '6.1 MB', blurb: 'Finale of the Drowned Crown saga. Cinematic payload.' },
+];
+
+interface PfEntry {
+  status: 'fetching' | 'cached';
+  startedAt: number;
+  duration: number;
+  speculative: boolean;
+  opened: boolean;
+}
+
+interface PfOpen {
+  id: string;
+  loading: boolean;
+  startedAt: number;
+  wait: number;
+}
+
+const PrefetchingLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const delay = params.delay ?? 450;
+  const intent = params.intent ?? 80;
+
+  const cacheRef = useRef<Record<string, PfEntry>>({});
+  const fetchTimers = useRef<Record<string, number>>({});
+  const intentTimers = useRef<Record<string, number>>({});
+  const openTimer = useRef<number | null>(null);
+  const [cache, setCache] = useState<Record<string, PfEntry>>({});
+  const [open, setOpen] = useState<PfOpen | null>(null);
+  const [now, setNow] = useState(() => performance.now());
+  const [clicks, setClicks] = useState(0);
+  const [hits, setHits] = useState(0);
+  const [lastOpen, setLastOpen] = useState<number | null>(null);
+
+  const commit = () => setCache({ ...cacheRef.current });
+
+  const clearCacheTimers = () => {
+    for (const k of Object.keys(fetchTimers.current)) window.clearTimeout(fetchTimers.current[k]);
+    for (const k of Object.keys(intentTimers.current)) window.clearTimeout(intentTimers.current[k]);
+    fetchTimers.current = {};
+    intentTimers.current = {};
+  };
+
+  const clearOpenTimer = () => {
+    if (openTimer.current !== null) window.clearTimeout(openTimer.current);
+    openTimer.current = null;
+  };
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(performance.now()), 50);
+    return () => {
+      window.clearInterval(id);
+      clearCacheTimers();
+      clearOpenTimer();
+    };
+  }, []);
+
+  // Reset or mode flip: wipe cache + intent state.
+  useEffect(() => {
+    clearCacheTimers();
+    clearOpenTimer();
+    cacheRef.current = {};
+    commit();
+    setOpen(null);
+  }, [resetSignal, enabled]);
+
+  useEffect(() => {
+    setClicks(0);
+    setHits(0);
+    setLastOpen(null);
+  }, [resetSignal]);
+
+  const hitRate = clicks > 0 ? Math.round((hits / clicks) * 100) : null;
+
+  useEffect(() => {
+    onReadout(
+      `OPEN ${lastOpen !== null ? `${lastOpen}ms` : '—'} · HIT ${hitRate !== null ? `${hitRate}%` : '—'}`
+    );
+  }, [lastOpen, hitRate, onReadout]);
+
+  const startFetch = (id: string, speculative: boolean) => {
+    if (cacheRef.current[id]) return;
+    cacheRef.current[id] = {
+      status: 'fetching',
+      startedAt: performance.now(),
+      duration: delay,
+      speculative,
+      opened: !speculative,
+    };
+    commit();
+    fetchTimers.current[id] = window.setTimeout(() => {
+      delete fetchTimers.current[id];
+      const e = cacheRef.current[id];
+      if (e) {
+        e.status = 'cached';
+        commit();
+      }
+    }, delay);
+  };
+
+  const beginIntent = (id: string) => {
+    if (!enabled || cacheRef.current[id] || intentTimers.current[id] !== undefined) return;
+    if (intent <= 0) {
+      startFetch(id, true);
+      return;
+    }
+    intentTimers.current[id] = window.setTimeout(() => {
+      delete intentTimers.current[id];
+      startFetch(id, true);
+    }, intent);
+  };
+
+  const cancelIntent = (id: string) => {
+    if (intentTimers.current[id] !== undefined) {
+      window.clearTimeout(intentTimers.current[id]);
+      delete intentTimers.current[id];
+    }
+  };
+
+  const clickCard = (id: string) => {
+    const t0 = performance.now();
+    clearOpenTimer();
+    cancelIntent(id);
+    const e = cacheRef.current[id];
+    let wait = delay;
+    let hit = false;
+    if (enabled && e?.status === 'cached') {
+      wait = 0;
+      hit = true;
+    } else if (enabled && e?.status === 'fetching') {
+      wait = Math.max(0, Math.round(e.startedAt + e.duration - t0));
+    } else if (enabled) {
+      startFetch(id, false);
+    }
+    if (e) e.opened = true;
+    commit();
+
+    setClicks((c) => c + 1);
+    if (hit) setHits((h) => h + 1);
+    setLastOpen(wait);
+    if (wait === 0) {
+      soundEngine.playPresetSnap();
+      setOpen({ id, loading: false, startedAt: t0, wait: 0 });
+    } else {
+      soundEngine.playStomp(false);
+      setOpen({ id, loading: true, startedAt: t0, wait });
+      openTimer.current = window.setTimeout(() => {
+        openTimer.current = null;
+        soundEngine.playJump(1.1, 0.9);
+        setOpen({ id, loading: false, startedAt: t0, wait });
+      }, wait);
+    }
+  };
+
+  const clearCache = () => {
+    soundEngine.playHit(0.5, 0.7, false);
+    clearCacheTimers();
+    cacheRef.current = {};
+    commit();
+  };
+
+  const entries = Object.values(cache);
+  const prefetched = entries.filter((e) => e.speculative).length;
+  const wasted = entries.filter((e) => e.speculative && !e.opened).length;
+  const wastedPct = prefetched > 0 ? Math.round((wasted / prefetched) * 100) : 0;
+  const openCard = open ? PF_CARDS.find((c) => c.id === open.id) : undefined;
+  const openFrac = open && open.loading ? Math.min(1, (now - open.startedAt) / Math.max(1, open.wait)) : 1;
+
+  return (
+    <div className="uinet-lab-panel">
+      <div className="uinet-lab-header">
+        <div>
+          <div className="uinet-lab-code" style={{ color: LIME }}>SCENE · PREFETCHING</div>
+          <h2 className="uinet-lab-title">QUEST ARMORY</h2>
+          <p className="uinet-lab-hint">
+            Hover or focus a quest, wait a beat, then click — compare click-time fetch (OFF) vs. speculative prefetch (ON)
+          </p>
+        </div>
+        <div style={LAB_STATS}>
+          <span>CLICK→OPEN: <strong style={WHITE}>{lastOpen !== null ? `${lastOpen}ms` : '—'}</strong></span>
+          <span>HIT RATE: <strong style={WHITE}>{hitRate !== null ? `${hitRate}%` : '—'}</strong></span>
+          <span>PREFETCHED: <strong style={WHITE}>{prefetched}</strong></span>
+          {xray && <span>WASTED: <strong style={{ color: wasted > 0 ? WARN_AMBER : '#fff' }}>{wasted}/{prefetched} ({wastedPct}%)</strong></span>}
+        </div>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 12 }}>
+        {PF_CARDS.map((c) => {
+          const e = cache[c.id];
+          const frac = e ? (e.status === 'cached' ? 1 : Math.min(0.99, (now - e.startedAt) / e.duration)) : 0;
+          const badge = !e ? 'COLD' : e.status === 'cached' ? 'CACHED (0ms)' : `FETCHING ${Math.round(frac * 100)}%`;
+          const badgeColor = !e ? 'var(--ink-muted)' : e.status === 'cached' ? LIME : WARN_AMBER;
+          const selected = open?.id === c.id;
+          return (
+            <button
+              key={c.id}
+              onPointerEnter={() => beginIntent(c.id)}
+              onPointerLeave={() => cancelIntent(c.id)}
+              onFocus={() => beginIntent(c.id)}
+              onBlur={() => cancelIntent(c.id)}
+              onClick={() => clickCard(c.id)}
+              style={{
+                position: 'relative',
+                textAlign: 'left',
+                padding: '12px 14px',
+                minHeight: 96,
+                borderRadius: 0,
+                cursor: 'pointer',
+                background: selected ? '#1c1c24' : '#131318',
+                color: 'var(--ink)',
+                border: `1.5px solid ${selected ? LIME : xray && e ? badgeColor : '#3a3a4a'}`,
+              }}
+            >
+              <div style={{ ...LAB_TAG, color: LIME }}>{c.tag}</div>
+              <div style={{ fontFamily: 'var(--font-display)', fontSize: 18, fontWeight: 700, color: '#fff', margin: '4px 0' }}>{c.name}</div>
+              <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--ink-muted)' }}>payload {c.size}</div>
+              {xray && (
+                <>
+                  <div style={{ marginTop: 8, fontFamily: 'var(--font-mono)', fontSize: 10, fontWeight: 700, color: badgeColor }}>{badge}</div>
+                  <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 4, background: '#1c1c24' }}>
+                    <div style={{ width: `${frac * 100}%`, height: '100%', background: badgeColor }} />
+                  </div>
+                </>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <button style={labBtnAccent(LIME, false)} onClick={clearCache}>CLEAR CACHE</button>
+        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-muted)' }}>
+          network {delay}ms · intent {intent}ms · {enabled ? 'prefetch ON' : 'fetch on click only'}
+        </span>
+      </div>
+
+      <div style={{ ...LAB_CARD, minHeight: 130 }}>
+        <div style={LAB_TAG}>QUEST DETAILS</div>
+        {!open || !openCard ? (
+          <div style={{ color: 'var(--ink-muted)', fontSize: 13, marginTop: 10 }}>Click a quest card to open it.</div>
+        ) : open.loading ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginTop: 14 }}>
+            <div
+              style={{
+                width: 28,
+                height: 28,
+                border: `3px solid ${LIME}`,
+                borderTopColor: 'transparent',
+                borderRadius: 0,
+                transform: `rotate(${(now * 0.5) % 360}deg)`,
+              }}
+            />
+            <div style={{ flex: 1 }}>
+              <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: '#fff' }}>
+                LOADING “{openCard.name}” · {openCard.size} · {Math.round(openFrac * 100)}%
+              </div>
+              <div style={{ height: 8, background: '#1c1c24', border: '1px solid #3a3a4a', marginTop: 8 }}>
+                <div style={{ width: `${openFrac * 100}%`, height: '100%', background: LIME }} />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div style={{ marginTop: 10 }}>
+            <div style={{ fontFamily: 'var(--font-display)', fontSize: 22, fontWeight: 700, color: '#fff' }}>{openCard.name}</div>
+            <p style={{ color: 'var(--ink-muted)', fontSize: 13, margin: '6px 0' }}>{openCard.blurb}</p>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: open.wait === 0 ? LIME : WARN_AMBER }}>
+              Opened in {open.wait}ms {open.wait === 0 ? '— served from cache' : '— waited on network'}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+   LAB 14: VISUAL HIERARCHY (3-tier scale vs flat soup + timed CTA scan test)
+   ============================================================================ */
+interface VhBtn {
+  id: string;
+  label: string;
+  primary: boolean;
+}
+
+const VH_BTNS: VhBtn[] = [
+  { id: 'claim', label: 'CLAIM BLADE', primary: true },
+  { id: 'cancel', label: 'CANCEL', primary: false },
+  { id: 'compare', label: 'COMPARE', primary: false },
+  { id: 'inspect', label: 'INSPECT', primary: false },
+  { id: 'salvage', label: 'SALVAGE', primary: false },
+];
+
+const VH_STATS = [
+  ['ATTACK', '+142'],
+  ['CRIT', '+18%'],
+  ['SPEED', '+6%'],
+];
+
+const VH_ROUNDS = 5;
+const VH_BG = '#131318';
+const VH_FLAT_TEXT = '#8a8a98';
+
+const shuffleBtns = (): VhBtn[] => {
+  const a = [...VH_BTNS];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+
+const VisualHierarchyLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const c = enabled ? Math.max(0, Math.min(1, (params.contrast ?? 100) / 100)) : 0;
+  const [order, setOrder] = useState<VhBtn[]>(() => shuffleBtns());
+  const [phase, setPhase] = useState<'idle' | 'running' | 'done'>('idle');
+  const [round, setRound] = useState(1);
+  const [times, setTimes] = useState<number[]>([]);
+  const [lastFind, setLastFind] = useState<number | null>(null);
+  const [misses, setMisses] = useState(0);
+  const [missFlash, setMissFlash] = useState<string | null>(null);
+  const [modeAvg, setModeAvg] = useState<{ flat: number | null; tiered: number | null }>({ flat: null, tiered: null });
+  const t0Ref = useRef(0);
+  const flashTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    setPhase('idle');
+    setRound(1);
+    setTimes([]);
+    setMisses(0);
+    setOrder(shuffleBtns());
+  }, [resetSignal, enabled]);
+
+  useEffect(() => {
+    setLastFind(null);
+    setModeAvg({ flat: null, tiered: null });
+  }, [resetSignal]);
+
+  // Computed styles (real interpolation between flat and tiered)
+  const titleSize = lerpN(13, 30, c);
+  const titleWeight = Math.round(lerpN(5, 8, c)) * 100;
+  const titleColor = mixHex(VH_FLAT_TEXT, '#ffffff', c);
+  const loreSize = lerpN(13, 11, c);
+  const loreColor = mixHex(VH_FLAT_TEXT, '#5f5f6c', c);
+  const statSize = 13;
+  const statColor = mixHex(VH_FLAT_TEXT, '#d9d9e2', c);
+  const statWeight = Math.round(lerpN(5, 6, c)) * 100;
+  const secSize = lerpN(13, 11, c);
+  const secColor = mixHex(VH_FLAT_TEXT, '#7d7d8a', c);
+  const secBg = mixHex('#1c1c24', VH_BG, c);
+  const secBorder = mixHex('#3a3a4a', '#26262f', c);
+  const ctaBg = mixHex('#1c1c24', TEAL, c);
+  const ctaColor = mixHex(VH_FLAT_TEXT, '#050507', c);
+  const ctaSize = lerpN(13, 17, c);
+  const ctaWeight = Math.round(lerpN(5, 8, c)) * 100;
+  const ctaBorder = mixHex('#3a3a4a', TEAL, c);
+  const groupGap = lerpN(6, 24, c);
+  const pad = lerpN(8, 14, c);
+
+  const tiers = c < 0.15 ? 1 : c < 0.55 ? 2 : 3;
+  const ctaRatio = contrastRatio(ctaBg, VH_BG);
+
+  // Visual weights (size × weight × luminance contrast vs modal background)
+  const weigh = (size: number, weight: number, color: string, bg = VH_BG) =>
+    Math.pow(size / 13, 1.6) * (weight / 500) * (contrastRatio(color, bg) / contrastRatio(VH_FLAT_TEXT, VH_BG));
+  const wCta = Math.pow(ctaSize / 13, 1.6) * (ctaWeight / 500) * (contrastRatio(ctaBg, VH_BG) / 1.1);
+  const wTitle = weigh(titleSize, titleWeight, titleColor);
+  const wStats = weigh(statSize, statWeight, statColor);
+  const wSec = weigh(secSize, 500, secColor) * 0.9;
+  const wMax = Math.max(wCta, wTitle, wStats, wSec, 0.0001);
+  const heat = (w: number): React.CSSProperties => ({
+    outline: `2px solid rgba(245, 184, 46, ${0.15 + 0.85 * (w / wMax)})`,
+    outlineOffset: 3,
+    boxShadow: `0 0 ${Math.round(4 + 22 * (w / wMax))}px rgba(245, 184, 46, ${0.1 + 0.5 * (w / wMax)})`,
+  });
+  const badge = (label: string, w: number): React.ReactNode =>
+    xray ? (
+      <span
+        style={{
+          position: 'absolute',
+          top: -10,
+          left: -10,
+          zIndex: 3,
+          padding: '1px 5px',
+          background: WARN_AMBER,
+          color: '#050507',
+          fontFamily: 'var(--font-mono)',
+          fontSize: 10,
+          fontWeight: 700,
+          pointerEvents: 'none',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {label} ×{w.toFixed(1)}
+      </span>
+    ) : null;
+
+  const avg = times.length > 0 ? Math.round(times.reduce((a, b) => a + b, 0) / times.length) : null;
+
+  useEffect(() => {
+    onReadout(
+      lastFind !== null
+        ? `FIND ${lastFind}ms · ${tiers} TIER${tiers > 1 ? 'S' : ''}`
+        : `${tiers} TIER${tiers > 1 ? 'S' : ''} · ${ctaRatio.toFixed(1)}:1`
+    );
+  }, [lastFind, tiers, ctaRatio, onReadout]);
+
+  const startTest = () => {
+    soundEngine.playPresetSnap();
+    setTimes([]);
+    setMisses(0);
+    setRound(1);
+    setOrder(shuffleBtns());
+    setPhase('running');
+    t0Ref.current = performance.now();
+  };
+
+  const clickBtn = (b: VhBtn) => {
+    if (phase !== 'running') {
+      soundEngine.playPresetSnap();
+      return;
+    }
+    if (!b.primary) {
+      soundEngine.playHit(0.6, 0.7, false);
+      setMisses((m) => m + 1);
+      setMissFlash(b.id);
+      if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
+      flashTimer.current = window.setTimeout(() => setMissFlash(null), 240);
+      return;
+    }
+    const dt = Math.round(performance.now() - t0Ref.current);
+    soundEngine.playJump(1.2, 0.9);
+    const next = [...times, dt];
+    setTimes(next);
+    setLastFind(dt);
+    if (round >= VH_ROUNDS) {
+      const a = Math.round(next.reduce((x, y) => x + y, 0) / next.length);
+      setModeAvg((m) => (enabled ? { ...m, tiered: a } : { ...m, flat: a }));
+      setPhase('done');
+    } else {
+      setRound(round + 1);
+      setOrder(shuffleBtns());
+      t0Ref.current = performance.now();
+    }
+  };
+
+  const primary = order.find((b) => b.primary)!;
+
+  const renderBtn = (b: VhBtn) => (
+    <div key={b.id} style={{ position: 'relative', flex: b.primary ? '1 1 auto' : '0 0 auto' }}>
+      {b.primary && badge('#1 Primary', wCta)}
+      {!b.primary && b.id === 'cancel' && badge('#4 Secondary', wSec)}
+      <button
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => clickBtn(b)}
+        style={{
+          width: b.primary ? '100%' : undefined,
+          padding: b.primary ? `${pad + 4}px ${pad + 10}px` : `${pad * 0.6}px ${pad}px`,
+          borderRadius: 0,
+          cursor: 'pointer',
+          fontFamily: b.primary ? 'var(--font-display)' : 'var(--font-sans)',
+          fontSize: b.primary ? ctaSize : secSize,
+          fontWeight: b.primary ? ctaWeight : 500,
+          color: b.primary ? ctaColor : secColor,
+          background: b.primary ? ctaBg : secBg,
+          border: `1.5px solid ${b.primary ? ctaBorder : secBorder}`,
+          boxShadow: b.primary && c > 0.3 ? `0 0 ${Math.round(18 * c)}px rgba(20, 184, 166, ${0.45 * c})` : 'none',
+          outline: missFlash === b.id ? `2px solid ${WARN_RED}` : 'none',
+          ...(xray && b.primary ? heat(wCta) : {}),
+          ...(xray && !b.primary && b.id === 'cancel' ? heat(wSec) : {}),
+        }}
+      >
+        {b.label}
+      </button>
+    </div>
+  );
+
+  return (
+    <div className="uinet-lab-panel">
+      <div className="uinet-lab-header">
+        <div>
+          <div className="uinet-lab-code" style={{ color: TEAL }}>SCENE · VISUAL HIERARCHY</div>
+          <h2 className="uinet-lab-title">LOOT CHOICE MODAL</h2>
+          <p className="uinet-lab-hint">
+            Start the scan test and click the primary CTA {VH_ROUNDS} times — buttons reshuffle every round
+          </p>
+        </div>
+        <div style={LAB_STATS}>
+          <span>LAST FIND: <strong style={WHITE}>{lastFind !== null ? `${lastFind}ms` : '—'}</strong></span>
+          <span>TIERS: <strong style={WHITE}>{tiers}</strong></span>
+          <span>CONTRAST: <strong style={WHITE}>{ctaRatio.toFixed(1)}:1</strong></span>
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <button style={labBtnAccent(TEAL, phase !== 'running')} onClick={startTest}>
+          {phase === 'running' ? 'RESTART SCAN TEST' : 'START SCAN TEST'}
+        </button>
+        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: phase === 'running' ? '#fff' : 'var(--ink-muted)' }}>
+          {phase === 'idle' && 'Idle — press Start'}
+          {phase === 'running' && `Round ${round}/${VH_ROUNDS} · FIND & CLICK: “${primary.label}” · misses ${misses}`}
+          {phase === 'done' && `Done · avg ${avg}ms · ${misses} miss${misses === 1 ? '' : 'es'}`}
+        </span>
+        <span style={{ marginLeft: 'auto', fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-muted)' }}>
+          FLAT AVG {modeAvg.flat !== null ? `${modeAvg.flat}ms` : '—'} · TIERED AVG {modeAvg.tiered !== null ? `${modeAvg.tiered}ms` : '—'}
+        </span>
+      </div>
+
+      <div
+        style={{
+          alignSelf: 'center',
+          width: '100%',
+          maxWidth: 520,
+          background: VH_BG,
+          border: `1.5px solid ${mixHex('#3a3a4a', '#2a2a35', c)}`,
+          borderRadius: 0,
+          padding: lerpN(14, 28, c),
+          display: 'flex',
+          flexDirection: 'column',
+          gap: groupGap,
+        }}
+      >
+        <div style={{ position: 'relative' }}>
+          {badge('#2 Heading', wTitle)}
+          <div
+            style={{
+              fontFamily: 'var(--font-display)',
+              fontSize: titleSize,
+              fontWeight: titleWeight,
+              color: titleColor,
+              lineHeight: 1.15,
+              ...(xray ? heat(wTitle) : {}),
+            }}
+          >
+            LEVEL UP — CHOOSE YOUR LOOT
+          </div>
+        </div>
+
+        <div
+          style={{
+            fontFamily: 'var(--font-sans)',
+            fontSize: loreSize,
+            fontStyle: c > 0.3 ? 'italic' : 'normal',
+            color: loreColor,
+            lineHeight: 1.45,
+          }}
+        >
+          Forged in the heart of a dying star, the Ember Blade hums with the memory of every warrior who wielded it before you.
+        </div>
+
+        <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: lerpN(4, 8, c) }}>
+          {badge('#3 Stats', wStats)}
+          {VH_STATS.map(([k, v]) => (
+            <div
+              key={k}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                fontFamily: 'var(--font-mono)',
+                fontSize: statSize,
+                fontWeight: statWeight,
+                color: statColor,
+                ...(xray ? heat(wStats) : {}),
+              }}
+            >
+              <span>{k}</span>
+              <span>{v}</span>
+            </div>
+          ))}
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: lerpN(6, 12, c), alignItems: 'stretch' }}>
+          {order.map((b) => renderBtn(b))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+   LAB 15: FOCUS STATES & CONTROLLER NAVIGATION (2D spatial vs broken 1D)
+   ============================================================================ */
+interface FnCell {
+  id: string;
+  label: string;
+  code: string;
+  col: number;
+  row: number;
+  w: number;
+  h: number;
+}
+
+type FnDir = 'up' | 'down' | 'left' | 'right';
+
+const FN_CELLS: FnCell[] = [
+  { id: 'sword', label: 'Sword', code: 'SW', col: 0, row: 0, w: 1, h: 2 },
+  { id: 'shield', label: 'Shield', code: 'SH', col: 1, row: 0, w: 1, h: 1 },
+  { id: 'potion', label: 'Potion', code: 'PO', col: 2, row: 0, w: 1, h: 1 },
+  { id: 'bow', label: 'Bow', code: 'BW', col: 3, row: 0, w: 2, h: 1 },
+  { id: 'helm', label: 'Helm', code: 'HE', col: 1, row: 1, w: 1, h: 1 },
+  { id: 'boots', label: 'Boots', code: 'BO', col: 2, row: 1, w: 1, h: 1 },
+  { id: 'ring', label: 'Ring', code: 'RI', col: 3, row: 1, w: 1, h: 1 },
+  { id: 'gem', label: 'Gem', code: 'GE', col: 4, row: 1, w: 1, h: 1 },
+  { id: 'map', label: 'Map', code: 'MA', col: 0, row: 2, w: 1, h: 1 },
+  { id: 'key', label: 'Key', code: 'KE', col: 1, row: 2, w: 2, h: 1 },
+  { id: 'scroll', label: 'Scroll', code: 'SC', col: 3, row: 2, w: 1, h: 1 },
+  { id: 'bomb', label: 'Bomb', code: 'BM', col: 4, row: 2, w: 1, h: 1 },
+  { id: 'torch', label: 'Torch', code: 'TO', col: 0, row: 3, w: 1, h: 1 },
+  { id: 'rope', label: 'Rope', code: 'RP', col: 1, row: 3, w: 1, h: 1 },
+  { id: 'food', label: 'Food', code: 'FO', col: 2, row: 3, w: 1, h: 1 },
+  { id: 'orb', label: 'Orb', code: 'OR', col: 3, row: 3, w: 1, h: 1 },
+  { id: 'cloak', label: 'Cloak', code: 'CL', col: 4, row: 3, w: 1, h: 1 },
+];
+
+/** Deliberately scrambled DOM/tab order (7 is coprime with 17 → a valid permutation). */
+const FN_TAB: number[] = FN_CELLS.map((_, i) => i).sort((a, b) => ((a * 7) % 17) - ((b * 7) % 17));
+
+const FN_S = 76;
+const FN_G = 8;
+const FN_COLS = 5;
+const FN_ROWS = 4;
+const FN_W = FN_COLS * FN_S + (FN_COLS - 1) * FN_G;
+const FN_H = FN_ROWS * FN_S + (FN_ROWS - 1) * FN_G;
+const fnLeft = (c: FnCell) => c.col * (FN_S + FN_G);
+const fnTop = (c: FnCell) => c.row * (FN_S + FN_G);
+const fnWidth = (c: FnCell) => c.w * FN_S + (c.w - 1) * FN_G;
+const fnHeight = (c: FnCell) => c.h * FN_S + (c.h - 1) * FN_G;
+const fnCx = (c: FnCell) => fnLeft(c) + fnWidth(c) / 2;
+const fnCy = (c: FnCell) => fnTop(c) + fnHeight(c) / 2;
+const gcx = (c: FnCell) => c.col + c.w / 2;
+const gcy = (c: FnCell) => c.row + c.h / 2;
+
+const FN_VEC: Record<FnDir, [number, number]> = {
+  up: [0, -1],
+  down: [0, 1],
+  left: [-1, 0],
+  right: [1, 0],
+};
+const FN_DIRS: FnDir[] = ['up', 'right', 'down', 'left'];
+const FN_ARROW: Record<FnDir, string> = { up: '↑', down: '↓', left: '←', right: '→' };
+
+interface FnEdge {
+  to: number;
+  primary: number;
+  perp: number;
+  score: number;
+  wrapped: boolean;
+}
+
+/** Nearest neighbour in the pressed direction: score = primary + 2 × perpendicular offset (grid units). */
+const spatialNeighbor = (from: number, dir: FnDir, wrap: boolean): FnEdge | null => {
+  const a = FN_CELLS[from];
+  const [dx, dy] = FN_VEC[dir];
+  let best: FnEdge | null = null;
+  let bestWrap: FnEdge | null = null;
+  const span = dx !== 0 ? FN_COLS : FN_ROWS;
+  FN_CELLS.forEach((b, i) => {
+    if (i === from) return;
+    const ddx = gcx(b) - gcx(a);
+    const ddy = gcy(b) - gcy(a);
+    const primary = ddx * dx + ddy * dy;
+    const perp = Math.abs(dx !== 0 ? ddy : ddx);
+    if (primary > 0.01) {
+      const score = primary + 2 * perp;
+      if (!best || score < best.score) best = { to: i, primary, perp, score, wrapped: false };
+    } else if (primary < -0.01) {
+      const score = 2 * perp + (span - Math.abs(primary));
+      if (!bestWrap || score < bestWrap.score) {
+        bestWrap = { to: i, primary: Math.abs(primary), perp, score, wrapped: true };
+      }
+    }
+  });
+  return best ?? (wrap ? bestWrap : null);
+};
+
+const FocusNavLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const ring = Math.max(1, Math.min(4, Math.round(params.ring ?? 2)));
+  const [focus, setFocus] = useState(0);
+  const [inputs, setInputs] = useState(0);
+  const [deadEnds, setDeadEnds] = useState(0);
+  const [wrap, setWrap] = useState(true);
+  const [pressed, setPressed] = useState(false);
+  const [equipped, setEquipped] = useState<Record<string, boolean>>({});
+  const [status, setStatus] = useState('Use Arrow keys / WASD + Enter / Space, or the D-Pad');
+  const pressTimer = useRef<number | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const handlersRef = useRef<{ move: (d: FnDir) => void; activate: () => void }>({
+    move: () => {},
+    activate: () => {},
+  });
+
+  useEffect(() => {
+    return () => {
+      if (pressTimer.current !== null) window.clearTimeout(pressTimer.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    setFocus(0);
+    setInputs(0);
+    setDeadEnds(0);
+    setPressed(false);
+    setEquipped({});
+    setStatus('Use Arrow keys / WASD + Enter / Space, or the D-Pad');
+  }, [resetSignal]);
+
+  const cell = FN_CELLS[focus];
+  useEffect(() => {
+    onReadout(`(${cell.col},${cell.row}) ${cell.label.toUpperCase()} · ${enabled ? 'SPATIAL 2D' : 'BROKEN 1D'}`);
+  }, [cell, enabled, onReadout]);
+
+  handlersRef.current.move = (dir: FnDir) => {
+    setInputs((n) => n + 1);
+    if (enabled) {
+      const e = spatialNeighbor(focus, dir, wrap);
+      if (!e) {
+        setDeadEnds((n) => n + 1);
+        soundEngine.playHit(0.4, 0.6, false);
+        return;
+      }
+      soundEngine.playPresetSnap();
+      setFocus(e.to);
+    } else {
+      const pos = FN_TAB.indexOf(focus);
+      const delta = dir === 'right' || dir === 'down' ? 1 : -1;
+      const np = pos + delta;
+      if (np < 0 || np >= FN_TAB.length) {
+        setDeadEnds((n) => n + 1);
+        soundEngine.playHit(0.4, 0.6, false);
+        return;
+      }
+      setFocus(FN_TAB[np]);
+    }
+  };
+
+  handlersRef.current.activate = () => {
+    setInputs((n) => n + 1);
+    const c = FN_CELLS[focus];
+    setEquipped((prev) => ({ ...prev, [c.id]: !prev[c.id] }));
+    setStatus(`${equipped[c.id] ? 'Unequipped' : 'Equipped'} ${c.label}`);
+    soundEngine.playStomp(!equipped[c.id]);
+    if (enabled) {
+      setPressed(true);
+      if (pressTimer.current !== null) window.clearTimeout(pressTimer.current);
+      pressTimer.current = window.setTimeout(() => {
+        pressTimer.current = null;
+        setPressed(false);
+      }, 150);
+    }
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      const tag = t?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const k = e.key.toLowerCase();
+      let dir: FnDir | null = null;
+      if (k === 'arrowup' || k === 'w') dir = 'up';
+      else if (k === 'arrowdown' || k === 's') dir = 'down';
+      else if (k === 'arrowleft' || k === 'a') dir = 'left';
+      else if (k === 'arrowright' || k === 'd') dir = 'right';
+      if (dir) {
+        e.preventDefault();
+        handlersRef.current.move(dir);
+      } else if (k === 'enter' || k === ' ') {
+        if (tag === 'BUTTON' && !rootRef.current?.contains(t)) return;
+        e.preventDefault();
+        handlersRef.current.activate();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const tabPos = FN_TAB.indexOf(focus);
+  const dpad = (label: string, dir: FnDir | 'a', gridArea: string) => (
+    <button
+      key={label}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => (dir === 'a' ? handlersRef.current.activate() : handlersRef.current.move(dir))}
+      style={{ ...(dir === 'a' ? labBtnAccent(TEAL) : LAB_BTN), gridArea, width: 46, height: 46, padding: 0, fontSize: 14 }}
+    >
+      {label}
+    </button>
+  );
+
+  const arrowEdges: React.ReactNode[] = [];
+  if (xray) {
+    if (enabled) {
+      FN_CELLS.forEach((a, i) => {
+        FN_DIRS.forEach((d) => {
+          const e = spatialNeighbor(i, d, false);
+          if (!e || i === focus) return;
+          const b = FN_CELLS[e.to];
+          const [dx, dy] = FN_VEC[d];
+          const ox = dy !== 0 ? 4 : 0;
+          const oy = dx !== 0 ? 4 : 0;
+          const x1 = fnCx(a) + ox;
+          const y1 = fnCy(a) + oy;
+          const x2 = x1 + (fnCx(b) + ox - x1) * 0.65;
+          const y2 = y1 + (fnCy(b) + oy - y1) * 0.65;
+          arrowEdges.push(
+            <line key={`f-${i}-${d}`} x1={x1} y1={y1} x2={x2} y2={y2} stroke="#5eead4" strokeOpacity={0.28} strokeWidth={1} markerEnd="url(#fn-arrow-faint)" />
+          );
+        });
+      });
+      FN_DIRS.forEach((d) => {
+        const e = spatialNeighbor(focus, d, wrap);
+        if (!e) return;
+        const a = FN_CELLS[focus];
+        const b = FN_CELLS[e.to];
+        arrowEdges.push(
+          <g key={`h-${d}`}>
+            <line
+              x1={fnCx(a)}
+              y1={fnCy(a)}
+              x2={fnCx(b)}
+              y2={fnCy(b)}
+              stroke={e.wrapped ? WARN_AMBER : TEAL}
+              strokeWidth={2}
+              strokeDasharray={e.wrapped ? '5 4' : undefined}
+              markerEnd={e.wrapped ? 'url(#fn-arrow-wrap)' : 'url(#fn-arrow-hot)'}
+            />
+            <text x={(fnCx(a) + fnCx(b)) / 2 + 4} y={(fnCy(a) + fnCy(b)) / 2 - 4} fill="#fff" fontSize={10} fontFamily="var(--font-mono)">
+              {e.score.toFixed(1)}
+            </text>
+          </g>
+        );
+      });
+    } else {
+      for (let p = 0; p < FN_TAB.length - 1; p++) {
+        const a = FN_CELLS[FN_TAB[p]];
+        const b = FN_CELLS[FN_TAB[p + 1]];
+        const hot = FN_TAB[p] === focus || FN_TAB[p + 1] === focus;
+        arrowEdges.push(
+          <line
+            key={`t-${p}`}
+            x1={fnCx(a)}
+            y1={fnCy(a)}
+            x2={fnCx(b)}
+            y2={fnCy(b)}
+            stroke={WARN_RED}
+            strokeOpacity={hot ? 1 : 0.35}
+            strokeWidth={hot ? 2 : 1}
+            markerEnd="url(#fn-arrow-bad)"
+          />
+        );
+      }
+    }
+  }
+
+  return (
+    <div className="uinet-lab-panel" ref={rootRef} tabIndex={-1} style={{ outline: 'none' }} onMouseDown={() => rootRef.current?.focus()}>
+      <div className="uinet-lab-header">
+        <div>
+          <div className="uinet-lab-code" style={{ color: TEAL }}>SCENE · FOCUS &amp; NAV</div>
+          <h2 className="uinet-lab-title">PAUSE MENU INVENTORY</h2>
+          <p className="uinet-lab-hint">
+            Arrow keys / WASD to move, Enter / Space to equip — compare broken 1D tab order (OFF) vs. spatial 2D focus (ON)
+          </p>
+        </div>
+        <div style={LAB_STATS}>
+          <span>FOCUS: <strong style={WHITE}>({cell.col},{cell.row}) {cell.label}</strong></span>
+          <span>NAV: <strong style={{ color: enabled ? TEAL : WARN_RED }}>{enabled ? 'Spatial 2D' : 'Broken 1D'}</strong></span>
+          <span>INPUTS: <strong style={WHITE}>{inputs}</strong></span>
+          {!enabled && <span>DEAD ENDS: <strong style={WHITE}>{deadEnds}</strong></span>}
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', gap: 28, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+        <div style={{ ...LAB_CARD, padding: 20 }}>
+          <div style={{ position: 'relative', width: FN_W, height: FN_H }}>
+            {FN_CELLS.map((c, i) => (
+              <div
+                key={c.id}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setFocus(i);
+                  setInputs((n) => n + 1);
+                }}
+                style={{
+                  position: 'absolute',
+                  left: fnLeft(c),
+                  top: fnTop(c),
+                  width: fnWidth(c),
+                  height: fnHeight(c),
+                  background: equipped[c.id] ? '#1d2a12' : '#1c1c24',
+                  border: `1.5px solid ${equipped[c.id] ? LIME : '#3a3a4a'}`,
+                  borderRadius: 0,
+                  padding: 6,
+                  cursor: 'pointer',
+                  fontFamily: 'var(--font-mono)',
+                  color: '#d9d9e2',
+                  userSelect: 'none',
+                }}
+              >
+                <div style={{ fontSize: 18, fontWeight: 700, color: equipped[c.id] ? LIME : '#9896a0' }}>{c.code}</div>
+                <div style={{ fontSize: 10, color: 'var(--ink-muted)' }}>{c.label}</div>
+                {equipped[c.id] && (
+                  <div style={{ position: 'absolute', right: 5, top: 5, width: 8, height: 8, background: LIME }} />
+                )}
+                {xray && !enabled && (
+                  <div style={{ position: 'absolute', right: 4, bottom: 3, fontSize: 9, color: WARN_RED }}>tab {FN_TAB.indexOf(i)}</div>
+                )}
+              </div>
+            ))}
+
+            {enabled && (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: fnLeft(cell) - ring - 1,
+                  top: fnTop(cell) - ring - 1,
+                  width: fnWidth(cell) + (ring + 1) * 2,
+                  height: fnHeight(cell) + (ring + 1) * 2,
+                  boxSizing: 'border-box',
+                  border: `${ring}px solid ${pressed ? '#ffffff' : TEAL}`,
+                  borderRadius: 0,
+                  background: pressed ? 'rgba(20, 184, 166, 0.28)' : 'transparent',
+                  boxShadow: `0 0 ${ring * 5}px ${TEAL}, inset 0 0 ${ring * 3}px rgba(20, 184, 166, 0.35)`,
+                  transform: pressed ? 'scale(0.96)' : 'scale(1)',
+                  transition: 'left 110ms ease-out, top 110ms ease-out, width 110ms ease-out, height 110ms ease-out, transform 80ms',
+                  pointerEvents: 'none',
+                }}
+              />
+            )}
+
+            {xray && (
+              <svg width={FN_W} height={FN_H} style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none', overflow: 'visible' }}>
+                <defs>
+                  {(
+                    [
+                      ['faint', '#5eead4'],
+                      ['hot', TEAL],
+                      ['wrap', WARN_AMBER],
+                      ['bad', WARN_RED],
+                    ] as const
+                  ).map(([id, color]) => (
+                    <marker key={id} id={`fn-arrow-${id}`} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+                      <path d="M0,0 L8,4 L0,8 z" fill={color} />
+                    </marker>
+                  ))}
+                </defs>
+                {arrowEdges}
+              </svg>
+            )}
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 220 }}>
+          <div style={LAB_TAG}>D-PAD</div>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateAreas: '". up ." "left a right" ". down ."',
+              gridTemplateColumns: 'repeat(3, 46px)',
+              gridTemplateRows: 'repeat(3, 46px)',
+              gap: 4,
+            }}
+          >
+            {dpad('↑', 'up', 'up')}
+            {dpad('←', 'left', 'left')}
+            {dpad('A', 'a', 'a')}
+            {dpad('→', 'right', 'right')}
+            {dpad('↓', 'down', 'down')}
+          </div>
+          <button style={labBtnAccent(TEAL, wrap && enabled)} onMouseDown={(e) => e.preventDefault()} onClick={() => setWrap((w) => !w)}>
+            EDGE WRAP: {wrap ? 'ON' : 'OFF'}
+          </button>
+          <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-muted)', maxWidth: 240 }}>{status}</div>
+
+          {xray && (
+            <div style={{ ...LAB_CARD, padding: 10, fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--ink-muted)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ color: '#fff' }}>
+                ACTIVE ({cell.col},{cell.row}) {enabled ? '' : `· tab idx ${tabPos}/${FN_TAB.length - 1}`}
+              </div>
+              {enabled
+                ? FN_DIRS.map((d) => {
+                    const e = spatialNeighbor(focus, d, wrap);
+                    if (!e) return <div key={d}>{FN_ARROW[d]} dead end</div>;
+                    const b = FN_CELLS[e.to];
+                    return (
+                      <div key={d} style={{ color: e.wrapped ? WARN_AMBER : TEAL }}>
+                        {FN_ARROW[d]} {b.label} ({b.col},{b.row}) d={e.primary.toFixed(1)}+2×{e.perp.toFixed(1)}={e.score.toFixed(1)}
+                        {e.wrapped ? ' wrap' : ''}
+                      </div>
+                    );
+                  })
+                : (
+                  <>
+                    <div style={{ color: WARN_RED }}>
+                      next → {tabPos < FN_TAB.length - 1 ? `${FN_CELLS[FN_TAB[tabPos + 1]].label} (${FN_CELLS[FN_TAB[tabPos + 1]].col},${FN_CELLS[FN_TAB[tabPos + 1]].row})` : 'dead end'}
+                    </div>
+                    <div style={{ color: WARN_RED }}>
+                      prev ← {tabPos > 0 ? `${FN_CELLS[FN_TAB[tabPos - 1]].label} (${FN_CELLS[FN_TAB[tabPos - 1]].col},${FN_CELLS[FN_TAB[tabPos - 1]].row})` : 'dead end'}
+                    </div>
+                  </>
+                )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 
 /* ============================================================================
    STAGE ROUTER
@@ -3612,6 +5067,14 @@ export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
       return <RollbackNetcodeLab {...props} />;
     case 'rubber-banding-network':
       return <RubberBandingLab {...props} />;
+    case 'perceived-latency':
+      return <PerceivedLatencyLab {...props} />;
+    case 'prefetching':
+      return <PrefetchingLab {...props} />;
+    case 'visual-hierarchy':
+      return <VisualHierarchyLab {...props} />;
+    case 'focus-states-controller-navigation':
+      return <FocusNavLab {...props} />;
     default:
       return <ClientPredictionLab {...props} />;
   }

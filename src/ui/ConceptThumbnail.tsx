@@ -720,6 +720,156 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <circle cx="166" cy="36" r="16" fill="rgba(6,182,212,0.28)" stroke="#06b6d4" strokeWidth="1" />
         </svg>
       )}
+
+      {/* Wave 3 · World 01 */}
+      {conceptId === 'impact-frame' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="64" y="10" width="92" height="52" fill="#ffffff" opacity="0.14" />
+          <polygon points="110,10 119,30 142,26 124,40 138,58 114,47 96,60 100,40 80,32 102,29" fill="#ffffff" stroke={accent} strokeWidth="2" className="thumb-burst" />
+          <rect x="34" y="28" width="16" height="20" fill="#131318" stroke="#ffffff" strokeWidth="2" />
+          <rect x="170" y="24" width="16" height="24" fill="#ffffff" stroke={accent} strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'ledge-forgiveness' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="108" y="34" width="84" height="26" fill="#23222b" stroke="#3a3a4a" strokeWidth="1.5" />
+          <rect x="102" y="34" width="10" height="10" fill={accent} opacity="0.35" stroke={accent} strokeWidth="1.2" strokeDasharray="2 2" />
+          <path d="M 48 56 Q 82 28 104 38 L 116 26" fill="none" stroke={accent} strokeWidth="2.2" />
+          <rect x="114" y="16" width="14" height="18" fill="#f4f2ee" />
+        </svg>
+      )}
+
+      {conceptId === 'step-up-step-offset' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polyline points="24,56 76,56 76,48 118,48 118,40 160,40 160,32 198,32" fill="none" stroke="#3a3a4a" strokeWidth="2" />
+          <path d="M 38 46 L 74 46 L 78 38 L 116 38 L 120 30 L 166 30" fill="none" stroke={accent} strokeWidth="2.2" />
+          <rect x="164" y="14" width="14" height="16" fill="#f4f2ee" />
+        </svg>
+      )}
+
+      {conceptId === 'easing-curves' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="36" y1="56" x2="184" y2="16" stroke="#9896a0" strokeWidth="1.4" strokeDasharray="4 3" />
+          <path d="M 36 56 C 98 56 122 16 184 16" fill="none" stroke={accent} strokeWidth="2.6" />
+          <circle cx="110" cy="36" r="4.5" fill="#f4f2ee" stroke={accent} strokeWidth="2" />
+        </svg>
+      )}
+
+      {/* Wave 3 · World 02 */}
+      {conceptId === 'perceived-latency' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="18" width="164" height="12" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.2" />
+          <rect x="28" y="18" width="130" height="12" fill="#9896a0" opacity="0.35" />
+          <rect x="28" y="40" width="164" height="12" fill="#1c1c24" stroke={accent} strokeWidth="1.4" />
+          <rect x="28" y="40" width="130" height="12" fill={accent} opacity="0.85" />
+          <circle cx="34" cy="46" r="3" fill="#09090c" />
+        </svg>
+      )}
+
+      {conceptId === 'prefetching' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="30" y="20" width="44" height="32" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.4" />
+          <rect x="88" y="20" width="44" height="32" fill="#1c1c24" stroke={accent} strokeWidth="2" />
+          <rect x="146" y="20" width="44" height="32" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.4" />
+          <path d="M 110 10 L 110 18 M 106 14 L 110 18 L 114 14" stroke={accent} strokeWidth="2" fill="none" />
+          <rect x="95" y="38" width="30" height="6" fill={accent} opacity="0.8" />
+        </svg>
+      )}
+
+      {conceptId === 'visual-hierarchy' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="14" width="96" height="12" fill="#f4f2ee" />
+          <rect x="34" y="31" width="140" height="6" fill="#9896a0" opacity="0.55" />
+          <rect x="34" y="41" width="110" height="5" fill="#9896a0" opacity="0.35" />
+          <rect x="34" y="51" width="64" height="12" fill={accent} />
+          <rect x="106" y="51" width="44" height="12" fill="none" stroke="#3a3a4a" strokeWidth="1.4" />
+        </svg>
+      )}
+
+      {conceptId === 'focus-states-controller-navigation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="44" y="16" width="38" height="18" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.2" />
+          <rect x="91" y="16" width="38" height="18" fill="#1c1c24" stroke={accent} strokeWidth="2.4" />
+          <rect x="138" y="16" width="38" height="18" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.2" />
+          <rect x="44" y="40" width="38" height="18" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.2" />
+          <rect x="91" y="40" width="38" height="18" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.2" />
+          <rect x="138" y="40" width="38" height="18" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.2" />
+          <path d="M 110 34 L 110 40" stroke={accent} strokeWidth="1.8" strokeDasharray="2 2" />
+        </svg>
+      )}
+
+      {/* Wave 3 · World 03 */}
+      {conceptId === 'hdr-rendering' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="32" y="16" width="74" height="40" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.2" />
+          <rect x="44" y="26" width="50" height="20" fill="#ffffff" opacity="0.9" />
+          <rect x="114" y="16" width="74" height="40" fill="#1c1c24" stroke={accent} strokeWidth="1.4" />
+          <rect x="126" y="24" width="50" height="24" fill={accent} opacity="0.45" />
+          <rect x="134" y="29" width="34" height="14" fill="#ffffff" />
+        </svg>
+      )}
+
+      {conceptId === 'image-based-lighting-ibl' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <defs>
+            <radialGradient id="iblSphere" cx="38%" cy="32%" r="60%">
+              <stop offset="0%" stopColor="#ffffff" />
+              <stop offset="45%" stopColor={accent} />
+              <stop offset="100%" stopColor="#131318" />
+            </radialGradient>
+          </defs>
+          <ellipse cx="110" cy="36" rx="74" ry="24" fill="none" stroke="#3a3a4a" strokeWidth="1.2" strokeDasharray="4 3" />
+          <circle cx="110" cy="36" r="18" fill="url(#iblSphere)" stroke="#ffffff" strokeWidth="1.2" />
+        </svg>
+      )}
+
+      {conceptId === 'area-lights' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="64" y="10" width="92" height="10" fill="#ffffff" stroke={accent} strokeWidth="1.6" />
+          <polygon points="64,20 156,20 186,58 34,58" fill={accent} opacity="0.18" />
+          <rect x="60" y="54" width="100" height="6" fill={accent} opacity="0.7" />
+        </svg>
+      )}
+
+      {/* Wave 3 · World 05 */}
+      {conceptId === 'draw-calls' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <rect key={i} x={26 + i * 13} y={20 + (i % 2) * 14} width="9" height="14" fill="#9896a0" opacity="0.7" />
+          ))}
+          <path d="M 110 36 L 130 36" stroke={accent} strokeWidth="2" />
+          <rect x="136" y="18" width="56" height="36" fill={accent} opacity="0.28" stroke={accent} strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'time-slicing-amortization' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="32" y="12" width="16" height="46" fill="#ef4444" opacity="0.8" />
+          <line x1="22" y1="36" x2="198" y2="36" stroke="#3a3a4a" strokeWidth="1.2" strokeDasharray="3 3" />
+          {[0, 1, 2, 3, 4].map((i) => (
+            <rect key={i} x={74 + i * 24} y={40} width="16" height="18" fill={accent} opacity="0.9" />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'memory-pools-allocation-free-frames' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+            <rect
+              key={i}
+              x={30 + (i % 4) * 42}
+              y={16 + Math.floor(i / 4) * 24}
+              width="34"
+              height="16"
+              fill={i % 3 === 0 ? accent : '#1c1c24'}
+              stroke={accent}
+              strokeWidth="1.4"
+              opacity={i % 3 === 0 ? 0.9 : 0.45}
+            />
+          ))}
+        </svg>
+      )}
     </div>
   );
 };

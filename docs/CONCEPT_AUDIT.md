@@ -28,6 +28,10 @@ Status legend:
 | 51 | `deceleration-friction-curves` | Friction Curves | `Pending` | Added in Wave 2 (headless kinematic harness verified) |
 | 52 | `air-control` | Air Control | `Pending` | Added in Wave 2 (headless kinematic harness verified) |
 | 53 | `camera-damping-smoothing` | Camera Damping | `Pending` | Added in Wave 2 (headless kinematic harness verified) |
+| 57 | `impact-frame` | Impact Frame | `Pending` | Added in Wave 3 |
+| 58 | `ledge-forgiveness` | Ledge Forgiveness | `Pending` | Added in Wave 3 |
+| 59 | `step-up-step-offset` | Step-Up / Step Offset | `Pending` | Added in Wave 3 |
+| 60 | `easing-curves` | Easing Curves | `Pending` | Added in Wave 3 |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -44,6 +48,10 @@ Status legend:
 | 47 | `lag-compensation-rewind` | Lag Compensation | `Pending` | Added in Wave 2 |
 | 48 | `rollback-netcode` | Rollback Netcode | `Pending` | Added in Wave 2 |
 | 49 | `rubber-banding-network` | Network Rubber-Banding | `Pending` | Added in Wave 2 |
+| 61 | `perceived-latency` | Perceived Latency | `Pending` | Added in Wave 3 |
+| 62 | `prefetching` | Prefetching | `Pending` | Added in Wave 3 |
+| 63 | `visual-hierarchy` | Visual Hierarchy | `Pending` | Added in Wave 3 |
+| 64 | `focus-states-controller-navigation` | Focus & Controller Nav | `Pending` | Added in Wave 3 |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
@@ -60,6 +68,9 @@ Status legend:
 | 54 | `bloom-glare` | Bloom / Glare | `Pending` | Added in Wave 2 (SwiftShader visually verified) |
 | 55 | `chromatic-aberration` | Chromatic Aberration | `Pending` | Added in Wave 2 (SwiftShader visually verified) |
 | 56 | `depth-of-field-bokeh` | Depth of Field (Bokeh) | `Pending` | Added in Wave 2 (SwiftShader visually verified) |
+| 65 | `hdr-rendering` | HDR Rendering | `Pending` | Added in Wave 3 |
+| 66 | `image-based-lighting-ibl` | Image-Based Lighting (IBL) | `Pending` | Added in Wave 3 |
+| 67 | `area-lights` | Area Lights | `Pending` | Added in Wave 3 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 
@@ -89,3 +100,6 @@ Status legend:
 | 44 | `percentile-frame-times-p99-1-lows` | p99 & 1% Lows | `Pending` | Added in Wave 2 |
 | 45 | `hitches-stutter` | Hitches & Stutter | `Pending` | Added in Wave 2 |
 | 46 | `impostors` | Impostors (Billboards) | `Pending` | Added in Wave 2 |
+| 68 | `draw-calls` | Draw Calls | `Pending` | Added in Wave 3 |
+| 69 | `time-slicing-amortization` | Time Slicing | `Pending` | Added in Wave 3 |
+| 70 | `memory-pools-allocation-free-frames` | Memory Pools | `Pending` | Added in Wave 3 |

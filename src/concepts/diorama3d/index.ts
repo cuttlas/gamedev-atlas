@@ -390,6 +390,126 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'Render colour and a DepthTexture into a WebGLRenderTarget, linearise depth with perspectiveDepthToViewZ, compute CoC = (f² / N) × |d − S| / (d × S), then gather 32–64 Vogel-disc taps scaled by the CoC. Weight each tap by its own CoC so sharp foreground objects do not bleed into blurred backgrounds, and boost bright pixels so highlights form bokeh discs.',
     },
   },
+  {
+    id: 'hdr-rendering',
+    shortName: 'HDR Rendering',
+    category: 'light',
+    color: '#FACC15',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'exposure',
+        label: 'Exposure',
+        min: 0.2,
+        max: 2.5,
+        step: 0.05,
+        defaultValue: 1.0,
+        unit: '×',
+        format: (v) => `${v.toFixed(2)}×`,
+      },
+      {
+        id: 'power',
+        label: 'Emitter Power',
+        min: 1.0,
+        max: 8.0,
+        step: 0.25,
+        defaultValue: 4.5,
+        unit: '×',
+        format: (v) => `${v.toFixed(2)}×`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With HDR OFF the neon bars are flat blown-out white stripes, and turning Exposure down just dims them to dull grey — the colour is gone for good. With HDR ON the same bars keep rich tinted cores, and lowering Exposure recovers crisp detail inside the highlights.',
+      whyItWorks:
+        'Real light spans a huge range: these emitters carry radiance 4–8 while a lit wall is well under 1. An 8-bit LDR buffer clamps every channel to [0, 1] at write time, so everything brighter than 1.0 is stored as identical white and the information is destroyed before exposure or tone mapping ever runs. A half-float (RGBA16F) buffer stores the true values, so exposure and the ACES filmic curve can be applied afterwards: display = ACES(radiance × exposure).',
+      tryThis:
+        'Drop Exposure to 0.3 with HDR ON, then toggle OFF and compare: grey slabs vs saturated cores. Raise Emitter Power to 8× to push more of the scene into clipping. Turn X-Ray ON for the luminance heatmap: blue < 0.2, green 0.2–1.0, amber 1.0–3.0, magenta > 3.0 — in LDR mode nothing above 1.0 survives.',
+      examples: ['Unreal Engine / Unity HDR pipelines', 'Cyberpunk 2077 neon', 'Dolby Vision & HDR10 displays', 'Eye adaptation / auto-exposure systems'],
+      promptTip:
+        'Render the scene into a HalfFloatType WebGLRenderTarget (RGBA16F) instead of the 8-bit canvas, keep lighting and emissive values in linear unclamped radiance, then apply exposure and a tone-mapping curve (ACES / AgX) in a final full-screen pass that also does the sRGB encode. Never clamp to 1.0 before tone mapping.',
+    },
+  },
+  {
+    id: 'image-based-lighting-ibl',
+    shortName: 'IBL',
+    category: 'light',
+    color: '#FACC15',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'intensity',
+        label: 'IBL Intensity',
+        min: 0.2,
+        max: 2.5,
+        step: 0.05,
+        defaultValue: 1.3,
+        unit: '×',
+        format: (v) => `${v.toFixed(2)}×`,
+      },
+      {
+        id: 'roughness',
+        label: 'Hero Roughness',
+        min: 0.02,
+        max: 0.9,
+        step: 0.02,
+        defaultValue: 0.15,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With IBL ON, the chrome sphere mirrors a warm softbox, a cyan rim strip and a sunset sky, the red clearcoat gleams, and every pedestal in the roughness row blurs its reflection by exactly the right amount. With IBL OFF, flat ambient light turns the chrome dead black and the paint muddy — nothing feels real.',
+      whyItWorks:
+        'Instead of a handful of lights, the whole surrounding environment is the light source. The environment is pre-filtered by PMREM into a CubeUV map: each mip level holds the environment convolved for a higher roughness, so a shiny surface samples a sharp mip along its reflection vector R = reflect(−V, N) and a rough one samples a blurry mip. A low-frequency version gives diffuse irradiance. Metals have no diffuse term at all, which is why flat ambient cannot light chrome.',
+      tryThis:
+        'Toggle IBL OFF and watch the chrome sphere go black. Back ON, drag Hero Roughness from 0.02 to 0.9 and watch the reflection melt into a soft glow, then compare it with the graded sphere row. Turn X-Ray ON to see the environment panels and dome, and each surface tinted by its reflection vector.',
+      examples: ['Unreal Engine reflection captures & skylight', 'Unity HDRI skyboxes', 'Sketchfab / glTF viewers', 'Forza Horizon car showrooms'],
+      promptTip:
+        'Build an environment (HDRI or a procedural studio scene) and prefilter it with THREE.PMREMGenerator.fromScene / fromEquirectangular, assign the result to scene.environment, and tune scene.environmentIntensity. Use MeshStandardMaterial / MeshPhysicalMaterial so roughness picks the right pre-filtered mip, and dispose the PMREM render target when you are done.',
+    },
+  },
+  {
+    id: 'area-lights',
+    shortName: 'Area Lights',
+    category: 'light',
+    color: '#FACC15',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'width',
+        label: 'Panel Width',
+        min: 0.5,
+        max: 6.0,
+        step: 0.1,
+        defaultValue: 3.6,
+        unit: 'm',
+        format: (v) => `${v.toFixed(1)} m`,
+      },
+      {
+        id: 'intensity',
+        label: 'Light Intensity',
+        min: 1.0,
+        max: 12.0,
+        step: 0.5,
+        defaultValue: 6.0,
+        unit: '',
+        format: (v) => v.toFixed(1),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With the real RectAreaLight ON, the glossy floor shows a lush stretched rectangular highlight the exact shape of the panel and the sculptures are wrapped in soft, gradual light. With it OFF, the same energy comes from a pinpoint bulb: a tiny hot specular dot, razor-sharp falloff and hard-edged shadows.',
+      whyItWorks:
+        'A point light is a single direction; an area light integrates radiance over a whole polygon. Three.js evaluates it with Linearly Transformed Cosines (LTC): the shading BRDF is warped into a cosine lobe, the polygon is clipped against the horizon, and its form factor is integrated analytically — so the specular highlight takes the emitter\'s shape and softens with distance. Illuminance still follows E ≈ L · A · cosθs · cosθl / d², so a bigger panel is both softer and brighter.',
+      tryThis:
+        'Slide Panel Width from 0.5 m to 6 m and watch the floor highlight stretch with it. Toggle the light OFF to swap in a pinpoint PointLight. Turn X-Ray ON to see the exact quad bounds, the normal arrow, and rings of equal floor illuminance.',
+      examples: ['Photography softboxes & studio rigs', 'Unreal Engine Rect Lights', 'Unity HDRP Rectangle lights', 'Product-visualisation and car showrooms'],
+      promptTip:
+        'Call RectAreaLightUniformsLib.init() once (three/examples/jsm/lights/RectAreaLightUniformsLib.js), create THREE.RectAreaLight(color, intensity, width, height), orient it with lookAt(), and use MeshStandardMaterial / MeshPhysicalMaterial. Match the visible emissive quad to the light size. RectAreaLight casts no shadows, so add fill light or baked contact shadows if you need them.',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

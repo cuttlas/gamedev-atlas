@@ -347,6 +347,102 @@ export const BUILT_PROFILER_CONCEPTS: ProfilerConceptModule[] = [
         'Profile before optimizing: compare CPU frame time vs GPU frame time. If GPU-bound, reduce resolution, shader cost and overdraw; if CPU-bound, reduce draw calls, AI/physics ticks and per-frame allocations. Overlap CPU and GPU work by pipelining frames.',
     },
   },
+  {
+    id: 'draw-calls',
+    shortName: 'Draw Calls',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      {
+        id: 'objects',
+        label: 'Scene Objects',
+        min: 50,
+        max: 1500,
+        step: 50,
+        defaultValue: 450,
+        unit: '×',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'A busy courtyard of tiles, crates, characters and sparkles either glides at 60fps or chops along like a slideshow — even though the GPU has barely anything to do.',
+      whyItWorks:
+        'Every draw call makes the CPU/driver validate state, bind a material and encode a command (~0.05ms each). 450 separate objects = 450 calls = ~26ms of pure submission cost, blowing the 16.6ms budget before the GPU even starts. Batching merges meshes that share a material or texture atlas (static batching for the world, dynamic batching for small movers), so the same picture costs ~4–6 calls and ~1.3ms of CPU.',
+      tryThis:
+        'Drag Scene Objects to 1500 with Batching OFF and watch the CPU command-buffer bar shoot far past the 16.6ms line while the courtyard chops. Flip Batching ON: a few thick segments, rock-steady 60 FPS. Turn on X-Ray to colour every object by its draw-call ID — rainbow chaos versus four clean material groups.',
+      examples: ['Unity Static & Dynamic Batching / SRP Batcher', 'Unreal Engine HLOD & Instanced Static Meshes', 'Mobile sprite atlases (Cocos2d, Phaser)', 'Minecraft chunk meshes'],
+      promptTip:
+        'Reduce draw calls before reducing triangles: give meshes a shared material and texture atlas, mark non-moving geometry static so it merges at build time, batch small dynamic sprites into one vertex buffer per frame, and track draw-call count per frame as a budgeted metric.',
+    },
+  },
+  {
+    id: 'time-slicing-amortization',
+    shortName: 'Time Slicing',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      {
+        id: 'budget',
+        label: 'Slice Budget',
+        min: 1,
+        max: 8,
+        step: 0.5,
+        defaultValue: 3,
+        unit: 'ms',
+      },
+      {
+        id: 'units',
+        label: 'Workload Size',
+        min: 40,
+        max: 300,
+        step: 10,
+        defaultValue: 160,
+        unit: ' units',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'When the whole army re-plans its path at once, the game freezes for a heartbeat. Spread the same work over a few frames and nothing ever stutters — the answers just arrive a moment later.',
+      whyItWorks:
+        'Pathfinding, visibility and navmesh rebuilds are big batches of independent small jobs. Run them all in one frame and a ~40ms burst lands on top of normal frame work (a hitch). Time slicing drains a queue each frame only until a millisecond budget is spent, then yields — total work is identical, but every frame stays under 16.6ms and the result is simply amortized over a dozen frames.',
+      tryThis:
+        'With Slicing OFF press Trigger Pathfind / Rebuild: the world freezes and the frame-time graph spikes past 40ms. Flip Slicing ON and trigger again: a cyan wave sweeps the grid frame by frame while the graph stays flat. Raise Workload Size or shrink Slice Budget to see the latency trade-off. X-Ray shows the exact cells computed this frame and the queue depth.',
+      examples: ['Unity Jobs / coroutine-sliced pathfinding', 'Unreal Mass AI & Time-Sliced Tick', 'Recast/Detour tile cache rebuilds', 'The Sims & RTS group path requests'],
+      promptTip:
+        'Put heavy repeatable work in a queue and process it with a per-frame time budget: loop, check a high-resolution timer after each item, stop when the slice (e.g. 2–4ms) is spent and resume next frame. Always process at least one item so the queue cannot starve.',
+    },
+  },
+  {
+    id: 'memory-pools-allocation-free-frames',
+    shortName: 'Memory Pools',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      {
+        id: 'rate',
+        label: 'Spawn Rate',
+        min: 20,
+        max: 300,
+        step: 10,
+        defaultValue: 140,
+        unit: '/s',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'A bullet-hell stage that runs perfectly for a few seconds, then freezes for a beat every so often — until recycling makes the freezes disappear completely.',
+      whyItWorks:
+        'Allocating a fresh object per projectile (plus per-frame temporary vectors) fills the heap with garbage. When it crosses the collector threshold the runtime halts everything for a 25–45ms stop-the-world GC — a guaranteed hitch every few seconds. An object pool preallocates a fixed set of slots and recycles dead ones through a free list in O(1): zero bytes allocated per frame, flat heap, no collection, no hitches.',
+      tryThis:
+        'Leave Pooling OFF and watch the Heap meter climb until the red GC pause freezes every bullet. Press Burst Volley to accelerate it, or raise Spawn Rate. Flip Pooling ON: heap flat, GC count frozen, frame times locked. X-Ray shows slot cells lighting up and dimming instead of a fragmenting heap.',
+      examples: ['Unity ObjectPool<T> for bullets & VFX', 'Unreal Niagara particle pools', 'Vampire Survivors-style projectile pools', 'Java/C# game loops avoiding per-frame `new`'],
+      promptTip:
+        'Never allocate in the hot loop: preallocate N projectile objects at load, keep a free-list stack or ring buffer of indices, acquire/release slots in O(1), reuse temporary vectors, and assert zero allocations per frame in a profiler.',
+    },
+  },
 ];
 
 export const BUILT_PROFILER_MAP = new Map<string, ProfilerConceptModule>(

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
+import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
 
 export interface Diorama3DStageProps {
   conceptId: string;
@@ -77,9 +78,30 @@ const SCENE_META: Record<string, { code: string; title: string; hint: string; ac
     hint: 'Drag to look around — slide Focus Distance & Aperture (X-Ray shows the CoC map: green sharp, magenta near, cyan far)',
     accent: '#6366F1',
   },
+  'hdr-rendering': {
+    code: 'SCENE · HDR RENDERING',
+    title: 'NEON OBSIDIAN STUDIO',
+    hint: 'Toggle OFF to clamp radiance to [0,1] — then lower Exposure: OFF goes dull grey, ON recovers colour (X-Ray = luminance heatmap)',
+    accent: '#FACC15',
+  },
+  'image-based-lighting-ibl': {
+    code: 'SCENE · IMAGE-BASED LIGHTING',
+    title: 'CHROME HERO SHOWCASE',
+    hint: 'Toggle OFF for flat ambient — chrome dies. Slide IBL Intensity & Hero Roughness (X-Ray shows the env panels + reflection vectors)',
+    accent: '#FACC15',
+  },
+  'area-lights': {
+    code: 'SCENE · AREA LIGHTS',
+    title: 'SOFTBOX SCULPTURE STUDIO',
+    hint: 'Toggle OFF for a pinpoint bulb — resize the Panel Width and watch the floor highlight stretch (X-Ray draws the quad, normal & falloff rings)',
+    accent: '#FACC15',
+  },
 };
 
 const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
+  'hdr-rendering': { radius: 11.5, targetY: 1.9 },
+  'image-based-lighting-ibl': { radius: 9.2, targetY: 1.3 },
+  'area-lights': { radius: 9.6, targetY: 1.2 },
   'height-fog': { radius: 14, targetY: 1.5 },
   'linear-colour-space': { radius: 8.5, targetY: 1.0 },
   'tone-mapping-aces-agx': { radius: 8.2, targetY: 1.6 },
@@ -220,6 +242,70 @@ function createStudioEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
   const rt = pmrem.fromScene(envScene, 0.04);
   pmrem.dispose();
   return rt.texture;
+}
+
+/** Light panels baked into the procedural IBL environment (also drawn as X-Ray markers). */
+const IBL_PANELS: Array<{ pos: [number, number, number]; size: [number, number]; rgb: [number, number, number] }> = [
+  { pos: [6, 4.5, 4], size: [5, 3.5], rgb: [9, 6.6, 4.2] }, // warm key softbox
+  { pos: [-6.5, 2.5, -3.5], size: [1.6, 6], rgb: [1.4, 6.5, 8] }, // cool cyan rim strip
+  { pos: [0, 9, 0], size: [9, 2.2], rgb: [5, 5, 5.5] }, // overhead strip
+];
+
+/** Procedural sunset-studio HDR environment → PMREM CubeUV render target (zero external images). */
+function createIblEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+  const envScene = new THREE.Scene();
+  const disposables: Array<{ dispose(): void }> = [];
+
+  // Sky dome: HDR sunset gradient (warm horizon → violet → deep blue zenith, dark ground)
+  const domeGeo = new THREE.SphereGeometry(40, 48, 24);
+  const pos = domeGeo.getAttribute('position');
+  const colors = new Float32Array(pos.count * 3);
+  const stops: Array<[number, [number, number, number]]> = [
+    [-1, [0.01, 0.01, 0.015]],
+    [-0.08, [0.03, 0.025, 0.03]],
+    [0.0, [2.6, 1.05, 0.45]],
+    [0.25, [0.55, 0.38, 0.75]],
+    [1, [0.05, 0.1, 0.38]],
+  ];
+  for (let i = 0; i < pos.count; i++) {
+    const t = pos.getY(i) / 40;
+    let k = 0;
+    while (k < stops.length - 2 && t > stops[k + 1][0]) k++;
+    const [t0, c0] = stops[k];
+    const [t1, c1] = stops[k + 1];
+    const f = Math.max(0, Math.min(1, (t - t0) / (t1 - t0)));
+    for (let c = 0; c < 3; c++) colors[i * 3 + c] = c0[c] + (c1[c] - c0[c]) * f;
+  }
+  domeGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const domeMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide });
+  envScene.add(new THREE.Mesh(domeGeo, domeMat));
+  disposables.push(domeGeo, domeMat);
+
+  // Dark floor disc
+  const floorGeo = new THREE.CircleGeometry(60, 32);
+  const floorMat = new THREE.MeshBasicMaterial({ color: 0x050507, side: THREE.DoubleSide });
+  const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+  floorMesh.rotation.x = -Math.PI / 2;
+  floorMesh.position.y = -4;
+  envScene.add(floorMesh);
+  disposables.push(floorGeo, floorMat);
+
+  // HDR softboxes (colour channels well above 1.0 so reflections carry real radiance)
+  for (const p of IBL_PANELS) {
+    const geo = new THREE.PlaneGeometry(p.size[0], p.size[1]);
+    const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(p.rgb[0], p.rgb[1], p.rgb[2]), side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(...p.pos);
+    mesh.lookAt(0, 0, 0);
+    envScene.add(mesh);
+    disposables.push(geo, mat);
+  }
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const rt = pmrem.fromScene(envScene, 0.02);
+  pmrem.dispose();
+  disposables.forEach((d) => d.dispose());
+  return rt;
 }
 
 export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
@@ -1836,6 +1922,580 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
           return Math.round(Math.min(cocW * cssW, 2 * MAX_R * cssH));
         };
         return `FOCUS ${focus.toFixed(1)}m · f/${N.toFixed(1)} · CoC NEAR(4m) ${coc(4)}px · MID(8m) ${coc(8)}px · FAR(14m) ${coc(14)}px`;
+      };
+    } else if (conceptId === 'hdr-rendering') {
+      scene.environment = null;
+      scene.background = new THREE.Color(0x030308);
+      floorGrid.visible = false;
+      hemi.intensity = 0.05;
+      keyLight.intensity = 0.9;
+      keyLight.color.set(0x9db4ff);
+
+      // Everything that sits on the floor lives in `rig`, so one clone gives a cheap planar reflection.
+      const rig = new THREE.Group();
+      scene.add(rig);
+
+      const emitters: Array<{ mat: THREE.MeshBasicMaterial; tint: THREE.Color; factor: number }> = [];
+      const addEmitter = (
+        geo: THREE.BufferGeometry,
+        tint: [number, number, number],
+        factor: number,
+        parent: THREE.Object3D
+      ) => {
+        const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        emitters.push({ mat, tint: new THREE.Color().setRGB(tint[0], tint[1], tint[2]), factor });
+        const mesh = new THREE.Mesh(geo, mat);
+        parent.add(mesh);
+        return mesh;
+      };
+
+      // Pale-tinted neon: every channel is > 1.0 at default power, so an LDR buffer clips them to pure white.
+      const barDefs: Array<{ tint: [number, number, number]; factor: number }> = [
+        { tint: [1, 0.32, 0.85], factor: 0.9 },
+        { tint: [0.3, 0.9, 1], factor: 1.2 },
+        { tint: [1, 0.62, 0.28], factor: 1.78 },
+        { tint: [0.45, 1, 0.55], factor: 1.0 },
+        { tint: [0.55, 0.45, 1], factor: 1.4 },
+        { tint: [1, 0.35, 0.4], factor: 1.55 },
+      ];
+      const barGeo = new THREE.BoxGeometry(0.22, 4.2, 0.22);
+      const pillarGeo = new THREE.BoxGeometry(0.9, 5.6, 0.9);
+      const pillarMat = new THREE.MeshStandardMaterial({ color: 0x14141c, roughness: 0.6, metalness: 0.2 });
+      const barLights: THREE.PointLight[] = [];
+      barDefs.forEach((b, i) => {
+        const ang = (i / barDefs.length) * Math.PI * 2;
+        const bar = addEmitter(barGeo, b.tint, b.factor, rig);
+        bar.position.set(Math.cos(ang) * 4.4, 2.3, Math.sin(ang) * 4.4);
+        const pillar = new THREE.Mesh(pillarGeo, pillarMat);
+        const pa = ang + Math.PI / barDefs.length;
+        pillar.position.set(Math.cos(pa) * 5.8, 2.8, Math.sin(pa) * 5.8);
+        pillar.castShadow = true;
+        pillar.receiveShadow = true;
+        rig.add(pillar);
+        const l = new THREE.PointLight(new THREE.Color().setRGB(b.tint[0], b.tint[1], b.tint[2]), 1, 0, 2);
+        l.position.set(Math.cos(ang) * 3.9, 2.3, Math.sin(ang) * 3.9);
+        scene.add(l);
+        barLights.push(l);
+      });
+      const ring = addEmitter(new THREE.TorusGeometry(3.1, 0.09, 16, 96), [1, 0.62, 0.28], 1.2, rig);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = 5.0;
+
+      const plinth = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.0, 1.25, 0.9, 40),
+        new THREE.MeshStandardMaterial({ color: 0x0a0a10, roughness: 0.3, metalness: 0.5 })
+      );
+      plinth.position.y = 0.45;
+      plinth.castShadow = true;
+      rig.add(plinth);
+      const core = addEmitter(new THREE.SphereGeometry(0.55, 40, 28), [1, 0.7, 0.35], 1.4, rig);
+      core.position.y = 1.85;
+      const coreLight = new THREE.PointLight(0xffb15c, 1, 0, 2);
+      coreLight.position.set(0, 1.85, 0);
+      scene.add(coreLight);
+
+      const mirror = new THREE.Group();
+      mirror.scale.y = -1;
+      const rigClone = rig.clone();
+      rigClone.traverse((o) => {
+        o.castShadow = false;
+        o.receiveShadow = false;
+      });
+      mirror.add(rigClone);
+      scene.add(mirror);
+
+      const floor = new THREE.Mesh(
+        new THREE.CircleGeometry(14, 64),
+        new THREE.MeshStandardMaterial({ color: 0x050508, roughness: 0.12, metalness: 0.6, transparent: true, opacity: 0.82 })
+      );
+      floor.rotation.x = -Math.PI / 2;
+      floor.receiveShadow = true;
+      scene.add(floor);
+
+      // Two scene buffers: true float HDR (RGBA16F) vs a classic 8-bit sRGB LDR target (RGBA8)
+      const fsq = createFullscreenPass(renderer);
+      const rtHalf = makePostRT(2, 2, { samples: 4, depth: true });
+      const rtByte = new THREE.WebGLRenderTarget(2, 2, {
+        type: THREE.UnsignedByteType,
+        format: THREE.RGBAFormat,
+        colorSpace: THREE.SRGBColorSpace,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        depthBuffer: true,
+        samples: 4,
+      });
+      const CLIP_W = 64;
+      const CLIP_H = 36;
+      const clipRT = new THREE.WebGLRenderTarget(CLIP_W, CLIP_H, {
+        type: THREE.UnsignedByteType,
+        format: THREE.RGBAFormat,
+        minFilter: THREE.NearestFilter,
+        magFilter: THREE.NearestFilter,
+        depthBuffer: false,
+      });
+      const clipBuf = new Uint8Array(CLIP_W * CLIP_H * 4);
+
+      const compositeMat = makePostMaterial(
+        { tSrc: { value: rtHalf.texture }, uOn: { value: 1 }, uExposure: { value: 1 }, uXray: { value: 0 } },
+        `
+          uniform sampler2D tSrc;
+          uniform float uOn, uExposure, uXray;
+          varying vec2 vUv;
+          void main() {
+            vec3 buf = texture2D(tSrc, vUv).rgb;
+            // ON: renderer exposure + ACES (via tonemapping_fragment). OFF: plain exposure multiply, no curve.
+            vec3 hdr = uOn > 0.5 ? buf : buf * uExposure;
+            gl_FragColor = vec4(hdr, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            if (uXray > 0.5) {
+              float L = dot(buf, vec3(0.2126, 0.7152, 0.0722));
+              vec3 col = vec3(0.10, 0.25, 0.95);                                   // shadows  < 0.2
+              col = mix(col, vec3(0.10, 0.85, 0.35), smoothstep(0.15, 0.25, L));   // midtones 0.2 - 1.0
+              col = mix(col, vec3(1.00, 0.70, 0.05), smoothstep(0.90, 1.10, L));   // HDR      1.0 - 3.0
+              col = mix(col, vec3(1.00, 0.10, 0.85), smoothstep(2.80, 3.20, L));   // super-bright > 3.0
+              col *= mix(0.35, 1.0, smoothstep(0.0, 0.2, L));
+              gl_FragColor = vec4(col, 1.0);
+            }
+          }
+        `,
+        true
+      );
+      const clipMat = makePostMaterial(
+        {
+          tSrc: { value: rtHalf.texture },
+          uOn: { value: 1 },
+          uExposure: { value: 1 },
+          uCell: { value: new THREE.Vector2(1 / CLIP_W, 1 / CLIP_H) },
+        },
+        `
+          uniform sampler2D tSrc;
+          uniform float uOn, uExposure;
+          uniform vec2 uCell;
+          varying vec2 vUv;
+          float aces(float v) {
+            float c = v * uExposure / 0.6;
+            float a = c * (c + 0.0245786) - 0.000090537;
+            float b = c * (0.983729 * c + 0.432951) + 0.238081;
+            return clamp(a / b, 0.0, 1.0);
+          }
+          void main() {
+            float hit = 0.0;
+            for (int j = 0; j < 4; j++) {
+              for (int i = 0; i < 4; i++) {
+                vec2 uv = vUv - 0.5 * uCell + (vec2(float(i), float(j)) + 0.5) / 4.0 * uCell;
+                vec3 c = texture2D(tSrc, uv).rgb;
+                bool clipped = uOn > 0.5
+                  ? (aces(c.r) > 0.985 && aces(c.g) > 0.985 && aces(c.b) > 0.985)  // display saturated (white-out)
+                  : (min(c.r, min(c.g, c.b)) > 0.999);                               // stored at the 8-bit ceiling
+                hit += clipped ? 1.0 : 0.0;
+              }
+            }
+            gl_FragColor = vec4(hit / 16.0, 0.0, 0.0, 1.0);
+          }
+        `
+      );
+
+      // X-Ray legend: the four heatmap bands
+      overlayScene = new THREE.Scene();
+      const legend = new THREE.Group();
+      overlayScene.add(legend);
+      [0x1a40f2, 0x1ad959, 0xffb30d, 0xff1ad9].forEach((hex, i) => {
+        const m = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.2, 0.05),
+          new THREE.MeshBasicMaterial({ color: hex, depthTest: false, toneMapped: false })
+        );
+        m.position.set(0.11 + i * 0.21, 0, 0);
+        legend.add(m);
+      });
+      layoutOverlay = (aspect) => legend.position.set(-aspect + 0.04, -0.92, 0);
+
+      resizePost = (pw, ph) => {
+        rtHalf.setSize(pw, ph);
+        rtByte.setSize(pw, ph);
+      };
+      disposePost = () => {
+        [rtHalf, rtByte, clipRT].forEach((rt) => rt.dispose());
+        [compositeMat, clipMat].forEach((m) => m.dispose());
+        fsq.dispose();
+      };
+
+      let clipPct = 0;
+      let frameNo = 0;
+      let peakRad = 0;
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const exposure = p.exposure ?? 1;
+        const rt = on ? rtHalf : rtByte;
+
+        renderer.setRenderTarget(rt);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+
+        renderer.toneMapping = on ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+        renderer.toneMappingExposure = on ? exposure : 1;
+        compositeMat.uniforms.tSrc.value = rt.texture;
+        compositeMat.uniforms.uOn.value = on ? 1 : 0;
+        compositeMat.uniforms.uExposure.value = exposure;
+        compositeMat.uniforms.uXray.value = xOn ? 1 : 0;
+        fsq.run(compositeMat, null);
+
+        // Real clipped-pixel measurement: 4×4 supersampled coverage mask read back every few frames
+        if (frameNo++ % 8 === 0) {
+          clipMat.uniforms.tSrc.value = rt.texture;
+          clipMat.uniforms.uOn.value = on ? 1 : 0;
+          clipMat.uniforms.uExposure.value = exposure;
+          fsq.run(clipMat, clipRT);
+          renderer.readRenderTargetPixels(clipRT, 0, 0, CLIP_W, CLIP_H, clipBuf);
+          let sum = 0;
+          for (let i = 0; i < clipBuf.length; i += 4) sum += clipBuf[i];
+          clipPct = (sum / 255 / (CLIP_W * CLIP_H)) * 100;
+        }
+      };
+
+      updateScene = () => {
+        const { enabled: on, params: p } = propsRef.current;
+        const power = p.power ?? 4.5;
+        peakRad = 0;
+        for (const e of emitters) {
+          const radiance = power * e.factor;
+          e.mat.color.copy(e.tint).multiplyScalar(radiance);
+          peakRad = Math.max(peakRad, radiance);
+        }
+        barLights.forEach((l, i) => (l.intensity = power * barDefs[i].factor * 2.2));
+        coreLight.intensity = power * 9;
+        const stored = on ? peakRad : Math.min(1, peakRad);
+        const nits = Math.round(stored * 100);
+        const stops = Math.log2(Math.max(stored, 1e-3));
+        return on
+          ? `RGBA16F · PEAK ${stored.toFixed(1)} (${nits} nits, ${stops >= 0 ? '+' : ''}${stops.toFixed(1)} stops) · CLIPPED ${clipPct.toFixed(1)}%`
+          : `RGBA8 · PEAK 1.0 (100 nits, +0.0 stops — clamped from ${peakRad.toFixed(1)}) · CLIPPED ${clipPct.toFixed(1)}%`;
+      };
+    } else if (conceptId === 'image-based-lighting-ibl') {
+      scene.background = new THREE.Color(0x0a0a10);
+      floorGrid.visible = false;
+      hemi.visible = false;
+      keyLight.visible = false;
+      scene.environment = null;
+
+      const iblRT = createIblEnvironment(renderer);
+      const AMBIENT_FLAT = 2.6;
+      const ambient = new THREE.AmbientLight(0xb8bcc8, 0);
+      scene.add(ambient);
+
+      const floor = new THREE.Mesh(
+        new THREE.CircleGeometry(12, 64),
+        new THREE.MeshStandardMaterial({ color: 0x16161d, roughness: 0.35, metalness: 0.1 })
+      );
+      floor.rotation.x = -Math.PI / 2;
+      scene.add(floor);
+
+      const pedMat = new THREE.MeshStandardMaterial({ color: 0x1c1c25, roughness: 0.6, metalness: 0.2 });
+      const pedGeo = new THREE.CylinderGeometry(1.1, 1.2, 0.5, 40);
+      const addPed = (x: number, z: number, geo: THREE.CylinderGeometry = pedGeo, h = 0.5) => {
+        const m = new THREE.Mesh(geo, pedMat);
+        m.position.set(x, h / 2, z);
+        scene.add(m);
+      };
+
+      // Hero: brushed chrome sphere (roughness slider)
+      const chromeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1, roughness: 0.15 });
+      const chrome = new THREE.Mesh(new THREE.SphereGeometry(0.9, 64, 48), chromeMat);
+      chrome.position.set(-1.9, 1.4, -0.6);
+      scene.add(chrome);
+      addPed(-1.9, -0.6);
+
+      // Hero: clearcoat painted torus-knot "helmet"
+      const paintMat = new THREE.MeshPhysicalMaterial({
+        color: 0xb3122e,
+        metalness: 0.25,
+        roughness: 0.38,
+        clearcoat: 1,
+        clearcoatRoughness: 0.04,
+      });
+      const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(0.75, 0.27, 160, 24), paintMat);
+      knot.position.set(1.9, 1.75, -0.6);
+      scene.add(knot);
+      addPed(1.9, -0.6);
+
+      // Roughness-graded pedestal row: 0.05 → 0.85
+      const rowGeo = new THREE.SphereGeometry(0.38, 40, 28);
+      const rowPedGeo = new THREE.CylinderGeometry(0.5, 0.56, 0.4, 32);
+      const rowMats: THREE.MeshStandardMaterial[] = [];
+      const rowMeshes: THREE.Mesh[] = [];
+      for (let i = 0; i < 6; i++) {
+        const mat = new THREE.MeshStandardMaterial({ color: 0xf0e6d2, metalness: 1, roughness: 0.05 + (i / 5) * 0.8 });
+        rowMats.push(mat);
+        const s = new THREE.Mesh(rowGeo, mat);
+        const x = -3.0 + i * 1.2;
+        s.position.set(x, 0.78, 3.0);
+        scene.add(s);
+        rowMeshes.push(s);
+        addPed(x, 3.0, rowPedGeo, 0.4);
+      }
+
+      // X-Ray A: reflection-vector tint (reflect(-V, N) as colour)
+      const dbgMat = new THREE.ShaderMaterial({
+        vertexShader: `
+          varying vec3 vN;
+          varying vec3 vW;
+          void main() {
+            vec4 w = modelMatrix * vec4(position, 1.0);
+            vW = w.xyz;
+            vN = normalize(mat3(modelMatrix) * normal);
+            gl_Position = projectionMatrix * viewMatrix * w;
+          }
+        `,
+        fragmentShader: `
+          varying vec3 vN;
+          varying vec3 vW;
+          void main() {
+            vec3 N = normalize(vN);
+            vec3 V = normalize(cameraPosition - vW);
+            vec3 R = reflect(-V, N);
+            gl_FragColor = vec4(mix(N * 0.5 + 0.5, R * 0.5 + 0.5, 0.65), 1.0);
+          }
+        `,
+      });
+      const shaded: Array<{ mesh: THREE.Mesh; mat: THREE.Material }> = [
+        { mesh: chrome, mat: chromeMat },
+        { mesh: knot, mat: paintMat },
+        ...rowMeshes.map((mesh, i) => ({ mesh, mat: rowMats[i] as THREE.Material })),
+      ];
+
+      // X-Ray B: environment panel / dome markers
+      const envViz = new THREE.Group();
+      envViz.visible = false;
+      scene.add(envViz);
+      const domeViz = new THREE.Mesh(
+        new THREE.SphereGeometry(13, 28, 14),
+        new THREE.MeshBasicMaterial({ color: 0x4b5563, wireframe: true, transparent: true, opacity: 0.35, toneMapped: false })
+      );
+      envViz.add(domeViz);
+      for (const pnl of IBL_PANELS) {
+        const dir = new THREE.Vector3(...pnl.pos).normalize().multiplyScalar(9);
+        const peak = Math.max(...pnl.rgb);
+        const col = new THREE.Color().setRGB(pnl.rgb[0] / peak, pnl.rgb[1] / peak, pnl.rgb[2] / peak);
+        const g = new THREE.Group();
+        g.position.copy(dir);
+        g.lookAt(0, 0, 0);
+        const w = pnl.size[0] * 0.8;
+        const h = pnl.size[1] * 0.8;
+        g.add(
+          new THREE.Mesh(
+            new THREE.PlaneGeometry(w, h),
+            new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.35, side: THREE.DoubleSide, toneMapped: false })
+          )
+        );
+        const edge = new THREE.LineLoop(
+          new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(-w / 2, -h / 2, 0),
+            new THREE.Vector3(w / 2, -h / 2, 0),
+            new THREE.Vector3(w / 2, h / 2, 0),
+            new THREE.Vector3(-w / 2, h / 2, 0),
+          ]),
+          new THREE.LineBasicMaterial({ color: col, toneMapped: false })
+        );
+        g.add(edge);
+        envViz.add(g);
+      }
+
+      disposePost = () => {
+        iblRT.dispose();
+        dbgMat.dispose();
+        shaded.forEach((s) => s.mat.dispose());
+      };
+
+      let lastX = false;
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const intensity = p.intensity ?? 1.3;
+        const rough = p.roughness ?? 0.15;
+        chromeMat.roughness = rough;
+        scene.environment = on ? iblRT.texture : null;
+        scene.environmentIntensity = intensity;
+        ambient.intensity = on ? 0 : AMBIENT_FLAT;
+        if (xOn !== lastX) {
+          lastX = xOn;
+          shaded.forEach((s) => (s.mesh.material = xOn ? dbgMat : s.mat));
+        }
+        envViz.visible = xOn;
+        knot.rotation.y = t * 0.35;
+        knot.rotation.x = Math.sin(t * 0.3) * 0.3;
+        return on
+          ? `IBL ${intensity.toFixed(2)}× · ROUGHNESS ${rough.toFixed(2)} · ENV PMREM CubeUV`
+          : `IBL OFF · ROUGHNESS ${rough.toFixed(2)} · ENV Flat Ambient (${AMBIENT_FLAT.toFixed(1)})`;
+      };
+    } else if (conceptId === 'area-lights') {
+      RectAreaLightUniformsLib.init();
+      scene.environment = null;
+      scene.background = new THREE.Color(0x050509);
+      floorGrid.visible = false;
+      hemi.intensity = 0.07;
+      keyLight.visible = false;
+
+      const floor = new THREE.Mesh(
+        new THREE.PlaneGeometry(40, 40),
+        new THREE.MeshStandardMaterial({ color: 0x2b2d36, roughness: 0.2, metalness: 0.05 })
+      );
+      floor.rotation.x = -Math.PI / 2;
+      floor.receiveShadow = true;
+      scene.add(floor);
+
+      const sculpt: Array<{ mesh: THREE.Mesh; spin: number }> = [];
+      const addSculpt = (geo: THREE.BufferGeometry, color: number, rough: number, x: number, y: number, z: number, spin = 0, flat = false) => {
+        const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0.1, flatShading: flat }));
+        m.position.set(x, y, z);
+        m.castShadow = true;
+        m.receiveShadow = true;
+        scene.add(m);
+        sculpt.push({ mesh: m, spin });
+        return m;
+      };
+      addSculpt(new THREE.IcosahedronGeometry(0.9, 1), 0xd9d9e3, 0.4, -2.2, 0.92, 0.2, 0.3, true);
+      addSculpt(new THREE.BoxGeometry(1.2, 1.2, 1.2), 0xe8c07a, 0.5, 0, 0.6, 0.8, 0.2).rotation.y = 0.5;
+      addSculpt(new THREE.CylinderGeometry(0.45, 0.45, 2.4, 40), 0x7aa7e8, 0.35, 2.3, 1.2, -0.4);
+      addSculpt(new THREE.TorusGeometry(0.7, 0.22, 24, 64), 0xe87a9a, 0.3, -0.5, 0.95, 2.4, 0.4);
+
+      const PANEL_H = 1.4;
+      const PANEL_POS = new THREE.Vector3(0, 3.6, -2.6);
+      const AIM = new THREE.Vector3(0, 0.4, 1.0);
+
+      const rect = new THREE.RectAreaLight(0xfff2e0, 6, 3.6, PANEL_H);
+      rect.position.copy(PANEL_POS);
+      rect.lookAt(AIM);
+      scene.add(rect);
+      const emitN = new THREE.Vector3(0, 0, -1).applyQuaternion(rect.quaternion); // emission direction
+
+      // Visible emitter quad + dark housing behind it
+      const panelMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+      const panelMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), panelMat);
+      panelMesh.position.copy(PANEL_POS);
+      panelMesh.quaternion.copy(rect.quaternion);
+      scene.add(panelMesh);
+      const housing = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({ color: 0x0c0c10, roughness: 0.7 })
+      );
+      housing.quaternion.copy(rect.quaternion);
+      housing.position.copy(PANEL_POS).addScaledVector(emitN, -0.07);
+      scene.add(housing);
+
+      // OFF: tiny harsh point light at the panel centre (with a hard shadow)
+      const pointLight = new THREE.PointLight(0xfff0dc, 0, 0, 2);
+      pointLight.position.copy(PANEL_POS).addScaledVector(emitN, 0.06);
+      pointLight.castShadow = true;
+      pointLight.shadow.mapSize.set(1024, 1024);
+      pointLight.shadow.bias = -0.002;
+      pointLight.shadow.camera.near = 0.3;
+      pointLight.shadow.camera.far = 30;
+      scene.add(pointLight);
+      const bulb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.07, 16, 12),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(6, 5.6, 4.8) })
+      );
+      bulb.position.copy(pointLight.position);
+      scene.add(bulb);
+
+      // X-Ray: quad bounds, normal arrow, illuminance rings on the floor
+      const xr = new THREE.Group();
+      xr.visible = false;
+      scene.add(xr);
+      const quadOutline = new THREE.LineLoop(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(-0.5, -0.5, 0),
+          new THREE.Vector3(0.5, -0.5, 0),
+          new THREE.Vector3(0.5, 0.5, 0),
+          new THREE.Vector3(-0.5, 0.5, 0),
+        ]),
+        new THREE.LineBasicMaterial({ color: 0x22d3ee, toneMapped: false })
+      );
+      quadOutline.position.copy(PANEL_POS);
+      quadOutline.quaternion.copy(rect.quaternion);
+      xr.add(quadOutline);
+      xr.add(new THREE.ArrowHelper(emitN, PANEL_POS, 2.0, 0xfacc15, 0.35, 0.2));
+
+      const hitT = PANEL_POS.y / -emitN.y;
+      const hit = PANEL_POS.clone().addScaledVector(emitN, hitT); // where the normal meets the floor
+      const ringPts: THREE.Vector3[] = [];
+      for (let i = 0; i < 96; i++) {
+        const a = (i / 96) * Math.PI * 2;
+        ringPts.push(new THREE.Vector3(Math.cos(a), Math.sin(a), 0));
+      }
+      const ringGeo = new THREE.BufferGeometry().setFromPoints(ringPts);
+      const RING_E = [0.5, 0.25, 0.12];
+      const RING_COL = [0xfacc15, 0xfb923c, 0xf43f5e];
+      const rings = RING_E.map((_, i) => {
+        const r = new THREE.LineLoop(ringGeo, new THREE.LineBasicMaterial({ color: RING_COL[i], toneMapped: false }));
+        r.rotation.x = -Math.PI / 2;
+        r.position.set(hit.x, 0.02, hit.z);
+        xr.add(r);
+        return r;
+      });
+      const centerDist = PANEL_POS.distanceTo(hit);
+
+      // Floor illuminance from the emitter (area: L·A·cosS·cosL/d², point: I·cosS/d²)
+      const floorE = (px: number, on: boolean, intensity: number, area: number) => {
+        const dx = px - PANEL_POS.x;
+        const dy = -PANEL_POS.y;
+        const dz = hit.z - PANEL_POS.z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        const d = Math.sqrt(d2);
+        const cosS = Math.max(0, -dy / d);
+        if (on) {
+          const cosL = Math.max(0, (dx * emitN.x + dy * emitN.y + dz * emitN.z) / d);
+          return (intensity * area * cosL * cosS) / d2;
+        }
+        return (intensity * 7 * cosS) / d2;
+      };
+
+      disposePost = () => {
+        pointLight.shadow.dispose();
+        ringGeo.dispose();
+        housing.geometry.dispose();
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const w = p.width ?? 3.6;
+        const inten = p.intensity ?? 6;
+        const area = w * PANEL_H;
+
+        rect.width = w;
+        rect.height = PANEL_H;
+        rect.intensity = on ? inten : 0;
+        pointLight.intensity = on ? 0 : inten * 7;
+        pointLight.shadow.autoUpdate = !on;
+        bulb.visible = !on;
+        panelMat.color.setRGB(on ? 3.2 : 0.05, on ? 3.0 : 0.05, on ? 2.6 : 0.05);
+        panelMesh.scale.set(w, PANEL_H, 1);
+        housing.scale.set(w + 0.12, PANEL_H + 0.12, 0.12);
+        sculpt.forEach((s, i) => {
+          if (s.spin) s.mesh.rotation.y = t * s.spin + i;
+        });
+
+        xr.visible = xOn;
+        if (xOn) {
+          quadOutline.scale.set(w, PANEL_H, 1);
+          quadOutline.visible = on;
+          rings.forEach((ring, i) => {
+            let r = -1;
+            for (let s = 0; s <= 240; s++) {
+              if (floorE(hit.x + s * 0.05, on, inten, area) < RING_E[i]) break;
+              r = s * 0.05;
+            }
+            ring.visible = r > 0.05;
+            ring.scale.setScalar(Math.max(r, 0.001));
+          });
+        }
+
+        if (on) {
+          const hAng = (2 * Math.atan(w / 2 / centerDist) * 180) / Math.PI;
+          const vAng = (2 * Math.atan(PANEL_H / 2 / centerDist) * 180) / Math.PI;
+          return `RectAreaLight · ${w.toFixed(1)}×${PANEL_H.toFixed(1)} m = ${area.toFixed(2)} m² · I ${inten.toFixed(1)} · SPREAD ${hAng.toFixed(0)}°×${vAng.toFixed(0)}°`;
+        }
+        return `PointLight · AREA ≈ 0 m² · I ${(inten * 7).toFixed(0)} cd · SPREAD ~0° (pinpoint)`;
       };
     }
 

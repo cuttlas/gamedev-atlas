@@ -292,7 +292,7 @@ export function renderPlatformer(
   const runBob = p.grounded && Math.abs(p.vx) > 25 ? Math.sin(world.time * 22) * 2.2 : 0;
 
   ctx.save();
-  ctx.translate(p.x + p.w / 2, p.y + p.h);
+  ctx.translate(p.x + p.w / 2, p.y + p.h + p.stepVisualY);
   ctx.scale(s.x, s.y);
 
   // Ground shadow
@@ -381,6 +381,19 @@ export function renderPlatformer(
 
   ctx.restore();
   ctx.restore();
+
+  // Always-on concept overlays (screen space, independent of X-Ray) — e.g. impact-frame flash
+  for (const rt of sim.runtimes.values()) {
+    if (!rt.enabled || !rt.module.renderOverlay) continue;
+    if (soloId && rt.module.id !== soloId) continue;
+    ctx.save();
+    rt.module.renderOverlay(
+      ctx,
+      { params: rt.params, state: rt.state, world, rng: () => 0.5 },
+      { width, height, scale: scaleY, camX, camY }
+    );
+    ctx.restore();
+  }
 
   // Arcade HUD corner label (A/B Twin mode)
   if (label) {
