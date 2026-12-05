@@ -1,6 +1,9 @@
 import {
   AIM,
   CORE_MAX_TIER,
+  LOOT_COLORS,
+  LOOT_TIER_NAMES,
+  STICK,
   CORE_SHARDS_PER_TIER,
   DEFAULT_LEG_REACH,
   solveFootRig,
@@ -23,6 +26,7 @@ interface CanvasPointer {
   cx: number;
   cy: number;
   inside: boolean;
+  down: boolean;
 }
 const pointerByCanvas = new WeakMap<HTMLCanvasElement, CanvasPointer>();
 
@@ -30,7 +34,7 @@ const pointerByCanvas = new WeakMap<HTMLCanvasElement, CanvasPointer>();
 function trackPointer(canvas: HTMLCanvasElement): CanvasPointer {
   const existing = pointerByCanvas.get(canvas);
   if (existing) return existing;
-  const ptr: CanvasPointer = { cx: 0, cy: 0, inside: false };
+  const ptr: CanvasPointer = { cx: 0, cy: 0, inside: false, down: false };
   pointerByCanvas.set(canvas, ptr);
   const host: HTMLElement = canvas.parentElement ?? canvas;
   const move = (e: PointerEvent) => {
@@ -44,6 +48,16 @@ function trackPointer(canvas: HTMLCanvasElement): CanvasPointer {
   host.addEventListener('pointerleave', () => {
     ptr.inside = false;
   });
+  host.addEventListener('pointerdown', (e) => {
+    move(e);
+    ptr.down = true;
+  });
+  const release = () => {
+    ptr.down = false;
+  };
+  window.addEventListener('pointerup', release);
+  window.addEventListener('pointercancel', release);
+  window.addEventListener('blur', release);
   return ptr;
 }
 
@@ -1054,6 +1068,248 @@ function drawLeggedHero(
   ctx.fillRect(cx - p.w / 2 + 1, topY + 18 + runBob, p.w - 2, 5);
 }
 
+
+// ───────────────────────── Wave 7 study scenes: base (ON + OFF) drawing ─────────────────────────
+
+const INK = '#070914';
+const CREAM = '#FAF6E8';
+
+/** The Verlet test dummy: articulated limbs when the skeleton is live, one rigid slab otherwise. */
+function drawRagdoll(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const rd = world.ragdoll;
+  if (!rd) return;
+  const P = rd.pts;
+  const flash = rd.hitFlash > 0;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Ground contact shadow under the lowest point
+  let low = P[0];
+  for (const pt of P) if (pt.y > low.y) low = pt;
+
+  if (!rd.articulated) {
+    // OFF: a single rigid body — orientation from pelvis → head, drawn in the standing frame
+    const pel = P[2];
+    const head = P[0];
+    const ang = Math.atan2(head.x - pel.x, -(head.y - pel.y));
+    ctx.translate(pel.x, pel.y);
+    ctx.rotate(ang);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.5;
+    ctx.fillStyle = flash ? '#FFFFFF' : CREAM;
+    ctx.fillRect(-13, -26, 26, 52);
+    ctx.strokeRect(-13, -26, 26, 52);
+    ctx.fillStyle = '#E85D3F';
+    ctx.fillRect(-13, 12, 26, 6);
+    ctx.fillStyle = '#FF3366';
+    ctx.beginPath();
+    ctx.arc(0, -8, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = CREAM;
+    ctx.beginPath();
+    ctx.arc(0, -8, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = flash ? '#FFFFFF' : '#FFD426';
+    ctx.beginPath();
+    ctx.arc(0, -36, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  const seg = (idx: number[], fill: string, w: number) => {
+    ctx.beginPath();
+    ctx.moveTo(P[idx[0]].x, P[idx[0]].y);
+    for (let k = 1; k < idx.length; k++) ctx.lineTo(P[idx[k]].x, P[idx[k]].y);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = w + 3;
+    ctx.stroke();
+    ctx.strokeStyle = flash ? '#FFFFFF' : fill;
+    ctx.lineWidth = w;
+    ctx.stroke();
+  };
+  seg([2, 7, 8], '#B8AA96', 5.5);
+  seg([1, 3, 4], '#B8AA96', 4.6);
+  seg([1, 2], CREAM, 13);
+  seg([2, 9, 10], CREAM, 5.5);
+  seg([1, 5, 6], CREAM, 4.6);
+  // Boots + target bullseye on the chest + head
+  for (const i of [8, 10]) {
+    ctx.fillStyle = flash ? '#FFFFFF' : '#E85D3F';
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(P[i].x, P[i].y, 4.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  const mx = (P[1].x + P[2].x) / 2;
+  const my = (P[1].y + P[2].y) / 2;
+  ctx.fillStyle = '#FF3366';
+  ctx.beginPath();
+  ctx.arc(mx, my, 4.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = CREAM;
+  ctx.beginPath();
+  ctx.arc(mx, my, 2.1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = flash ? '#FFFFFF' : '#FFD426';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(P[0].x, P[0].y, P[0].r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Flat OLED panel in world space pinned to the camera (HUD chips, graphs). */
+function hudPanel(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, border = 'rgba(255,255,255,0.22)') {
+  ctx.fillStyle = 'rgba(5, 5, 8, 0.82)';
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = border;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(x, y, w, h);
+}
+
+/** Virtual analog stick (always visible): ring, crosshair and the dot the "hardware" is reporting — drift included. */
+function drawStickBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot, on: boolean) {
+  const st = world.stick;
+  if (!st) return;
+  const cx = world.camera.x + STICK.cx;
+  const cy = world.camera.y + STICK.cy;
+  const R = STICK.r;
+  hudPanel(ctx, cx - R - 14, cy - R - 22, R * 2 + 28, R * 2 + 36, st.dragging ? '#E85D3F' : 'rgba(255,255,255,0.22)');
+  ctx.font = '700 9px "Silkscreen", monospace';
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillText(on ? 'STICK · FILTERED' : 'STICK · RAW', cx - R - 8, cy - R - 9);
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cx - R, cy);
+  ctx.lineTo(cx + R, cy);
+  ctx.moveTo(cx, cy - R);
+  ctx.lineTo(cx, cy + R);
+  ctx.stroke();
+  // The dot the game would read when OFF (hardware position = intent + drift)
+  const dx = cx + st.rawX * R;
+  const dy = cy + st.rawY * R;
+  ctx.fillStyle = '#050507';
+  ctx.fillRect(dx - 8, dy - 8, 16, 16);
+  ctx.fillStyle = st.dragging ? '#FFB3A1' : '#E85D3F';
+  ctx.fillRect(dx - 6, dy - 6, 12, 12);
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(dx - 6, dy - 6, 12, 12);
+}
+
+/** Loot reward popups + shard HUD. OFF = muted grey "+10"; ON = tiered colour, size and label. */
+function drawLootBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const L = world.loot;
+  if (!L) return;
+  ctx.textAlign = 'left';
+  for (const r of L.reveals) {
+    if (!r.revealed) continue;
+    const u = Math.min(1, r.shown / 2.4);
+    const alpha = u < 0.7 ? 1 : 1 - (u - 0.7) / 0.3;
+    const rise = Math.min(1, r.shown / 0.35);
+    const y = r.y - 14 - rise * 26 - r.shown * 10;
+    ctx.globalAlpha = Math.max(0, alpha);
+    if (!r.fancy) {
+      ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#6B7280';
+      ctx.fillText('+10', r.x - 11, y);
+      // flat grey shard
+      ctx.fillStyle = '#4B5563';
+      ctx.fillRect(r.x - 4, y + 5, 8, 8);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(r.x - 4, y + 5, 8, 8);
+    } else {
+      const size = 13 + r.tier * 4 + (r.shown < 0.25 ? (0.25 - r.shown) * 30 : 0);
+      ctx.font = `700 ${size}px "JetBrains Mono", monospace`;
+      const label = `+${r.value}`;
+      const w = ctx.measureText(label).width;
+      ctx.fillStyle = INK;
+      ctx.fillText(label, r.x - w / 2 + 1.5, y + 1.5);
+      ctx.fillStyle = LOOT_COLORS[r.tier];
+      ctx.fillText(label, r.x - w / 2, y);
+      if (r.tier >= 1) {
+        ctx.font = '700 10px "Silkscreen", monospace';
+        const name = LOOT_TIER_NAMES[r.tier] + (r.tier === 3 ? '!!' : r.tier === 2 ? '!' : '');
+        const nw = ctx.measureText(name).width;
+        ctx.fillText(name, r.x - nw / 2, y - size - 2);
+      }
+    }
+  }
+  ctx.globalAlpha = 1;
+  // Shard counter chip
+  const w = 128;
+  const x = world.camera.x + world.viewW - w - 14;
+  const y = world.camera.y + 14;
+  hudPanel(ctx, x, y, w, 26);
+  ctx.font = '700 11px "JetBrains Mono", monospace';
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillText('SHARDS', x + 10, y + 17);
+  ctx.fillStyle = L.last >= 0 && world.loot ? '#FDE68A' : 'rgba(255,255,255,0.8)';
+  ctx.fillText(String(L.shards), x + 70, y + 17);
+}
+
+/** Flow gauntlet: glowing energy orbs (low = ground lane, high = head-height lane) + streak chip. */
+function drawFlowBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const f = world.flow;
+  if (!f) return;
+  const t = world.time;
+  for (const o of f.orbs) {
+    const col = o.high ? '255, 51, 102' : '255, 140, 40';
+    const pulse = 0.5 + 0.5 * Math.sin(t * 9 + o.x * 0.05);
+    const glow = ctx.createRadialGradient(o.x, o.y, 2, o.x, o.y, o.r * 3);
+    glow.addColorStop(0, `rgba(${col}, ${0.55 + pulse * 0.2})`);
+    glow.addColorStop(1, `rgba(${col}, 0)`);
+    ctx.fillStyle = glow;
+    ctx.fillRect(o.x - o.r * 3, o.y - o.r * 3, o.r * 6, o.r * 6);
+    // Motion streak behind the orb
+    ctx.fillStyle = `rgba(${col}, 0.28)`;
+    ctx.fillRect(o.x, o.y - 3, Math.min(70, Math.abs(o.vx) * 0.22), 6);
+    ctx.fillStyle = INK;
+    ctx.fillRect(o.x - o.r - 2, o.y - o.r - 2, o.r * 2 + 4, o.r * 2 + 4);
+    ctx.fillStyle = o.high ? '#FF3366' : '#FF8C28';
+    ctx.fillRect(o.x - o.r, o.y - o.r, o.r * 2, o.r * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillRect(o.x - o.r * 0.45, o.y - o.r * 0.45, o.r * 0.9, o.r * 0.9);
+  }
+  // Lane tick marks on the right edge
+  ctx.font = '700 9px "Silkscreen", monospace';
+  ctx.fillStyle = 'rgba(255, 140, 40, 0.5)';
+  ctx.fillText('LOW ORB · JUMP', world.camera.x + world.viewW - 112, 396);
+  ctx.fillStyle = 'rgba(255, 51, 102, 0.5)';
+  ctx.fillText('HIGH ORB · DON\'T JUMP', world.camera.x + world.viewW - 140, 330);
+
+  // Hit flash vignette + streak chip
+  if (f.hitFlash > 0) {
+    ctx.fillStyle = `rgba(255, 51, 102, ${Math.min(0.28, f.hitFlash * 0.7)})`;
+    ctx.fillRect(world.camera.x, world.camera.y, world.viewW, WORLD_HEIGHT);
+  }
+  const w = 132;
+  const x = world.camera.x + world.viewW - w - 14;
+  const y = world.camera.y + 14;
+  hudPanel(ctx, x, y, w, 26);
+  ctx.font = '700 11px "JetBrains Mono", monospace';
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillText('STREAK', x + 10, y + 17);
+  ctx.fillStyle = f.streak >= 5 ? '#FDE68A' : 'rgba(255,255,255,0.85)';
+  ctx.fillText(String(f.streak), x + 74, y + 17);
+  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.fillText(`✕${f.hits}`, x + 100, y + 17);
+}
+
 export interface RenderOptions {
   width: number;
   height: number;
@@ -1093,9 +1349,10 @@ export function renderPlatformer(
   const camY = world.camera.y;
 
   // Cursor → world space (Aim Assist reads it on the next sim tick)
-  if (scene.aim && ctx.canvas) {
+  if ((scene.aim || scene.analogStick) && ctx.canvas) {
     const ptr = trackPointer(ctx.canvas);
     world.pointer.active = ptr.inside;
+    world.pointer.down = ptr.down;
     world.pointer.x = camX + ptr.cx / scaleY;
     world.pointer.y = camY + ptr.cy / scaleY;
   }
@@ -1363,7 +1620,9 @@ export function renderPlatformer(
     ctx.restore();
   }
 
+  if (world.ragdoll) drawRagdoll(ctx, world);
   if (world.coins.length > 0) drawCoins(ctx, world, sterile);
+  if (world.flow) drawFlowBase(ctx, world);
 
   // Crisp square arcade particles
   for (const pt of world.particles) {
@@ -1501,6 +1760,10 @@ export function renderPlatformer(
   }
 
   if (scene.aim) drawAimRange(ctx, scene, world);
+
+  // Wave 7 base overlays (ON + OFF): analog stick, loot popups & shard HUD
+  if (world.stick) drawStickBase(ctx, world, !!sim.runtimes.get(scene.id)?.enabled);
+  if (world.loot) drawLootBase(ctx, world);
 
   // Always-on world-space concept layers (popups, signifiers, beams) — independent of X-Ray
   for (const rt of sim.runtimes.values()) {

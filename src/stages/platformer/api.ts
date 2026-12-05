@@ -385,6 +385,8 @@ export interface PointerState {
   x: number;
   y: number;
   active: boolean;
+  /** Primary button currently held over the stage (Dead Zones stick drag). */
+  down: boolean;
 }
 
 // ───────────────────────── Core Loop scene ─────────────────────────
@@ -446,6 +448,187 @@ export interface SecretState {
   /** 0 = stone opaque … 1 = fully see-through (eased). */
   reveal: number;
   chestFlash: number;
+}
+
+
+// ───────────────────────── Wave 7 study scenes ─────────────────────────
+
+// ── Ragdoll / active ragdoll ──
+
+/** Particle indices of the 11-point test dummy. */
+export const RAG = { head: 0, neck: 1, pelvis: 2, lElbow: 3, lHand: 4, rElbow: 5, rHand: 6, lKnee: 7, lFoot: 8, rKnee: 9, rFoot: 10 } as const;
+/** Standing pose (px) relative to the feet-centre on the ground (y is negative = up). */
+export const RAG_POSE: Vec2[] = [
+  { x: 0, y: -66 }, // head
+  { x: 0, y: -54 }, // neck / shoulders
+  { x: 0, y: -30 }, // pelvis
+  { x: -10, y: -42 }, // L elbow
+  { x: -11, y: -27 }, // L hand
+  { x: 10, y: -42 }, // R elbow
+  { x: 11, y: -27 }, // R hand
+  { x: -5, y: -17 }, // L knee
+  { x: -6, y: -4 }, // L foot
+  { x: 5, y: -17 }, // R knee
+  { x: 6, y: -4 }, // R foot
+];
+export const RAG_RADIUS = [8, 4.5, 4.5, 3.5, 3.5, 3.5, 3.5, 3.8, 4, 3.8, 4];
+/** The 10 bones (distance constraints) of the articulated skeleton. */
+export const RAG_BONES: [number, number][] = [
+  [0, 1], [1, 2], [1, 3], [3, 4], [1, 5], [5, 6], [2, 7], [7, 8], [2, 9], [9, 10],
+];
+/** Extra spine brace (head ↔ pelvis) so the trunk stays a straight, rigid column. */
+export const RAG_BRACE: [number, number] = [0, 2];
+export const RAG_REST_LEN = (a: number, b: number) => Math.hypot(RAG_POSE[a].x - RAG_POSE[b].x, RAG_POSE[a].y - RAG_POSE[b].y);
+
+export interface RagdollPoint {
+  x: number;
+  y: number;
+  /** Previous position (Verlet — velocity is implicit in x − px). */
+  px: number;
+  py: number;
+  r: number;
+}
+
+export type RagdollMode = 'LIMP' | 'ACTIVE' | 'RIGID';
+
+export interface RagdollState {
+  pts: RagdollPoint[];
+  /** Muscle target pose (world px) this tick — the "ghost" the active ragdoll tries to hold. */
+  targets: Vec2[];
+  /** True while the articulated skeleton is live (concept ON); false = one rigid plank. */
+  articulated: boolean;
+  /** Effective muscle strength 0..1 after the post-hit stun. */
+  muscle: number;
+  stun: number;
+  hitFlash: number;
+  hits: number;
+  /** Particles touching ground this tick. */
+  contacts: number;
+  constraints: number;
+  /** Σ ½ m v² (px²/s²). */
+  energy: number;
+  restTimer: number;
+  mode: RagdollMode;
+  home: Vec2;
+  /** True once struck since the last reset — only a disturbed dummy is auto-reset after coming to rest. */
+  disturbed: boolean;
+}
+
+// ── Input dead zones & response curves ──
+
+/** Virtual analog stick overlay: offsets from the camera's top-left (world px) and radius. */
+export const STICK = { cx: 84, cy: 448, r: 48 } as const;
+
+export interface StickState {
+  /** Player intent: keys ramp it, mouse drag sets it (−1..1). */
+  tiltX: number;
+  tiltY: number;
+  /** Simulated hardware drift noise at the stick's rest position (±12%). */
+  driftX: number;
+  driftY: number;
+  /** Physical stick position the "hardware" reports = clamp(tilt + drift). */
+  rawX: number;
+  rawY: number;
+  /** Value the game consumes (== raw, clamped, when the concept is OFF). */
+  outX: number;
+  outY: number;
+  dragging: boolean;
+  prevDown: boolean;
+  trail: Vec2[];
+}
+
+// ── Variable reward ──
+
+export const LOOT_TIER_NAMES = ['COMMON', 'RARE', 'EPIC', 'JACKPOT'] as const;
+export const LOOT_VALUE = [10, 25, 60, 250] as const;
+export const LOOT_BASE_ODDS = [0.58, 0.26, 0.12, 0.04] as const;
+export const LOOT_COLORS = ['#9CA3AF', '#38BDF8', '#C084FC', '#FDE047'] as const;
+/** Slider value at which the loot table equals the published odds exactly. */
+export const LOOT_NOMINAL_VARIANCE = 85;
+
+export interface LootReveal {
+  x: number;
+  y: number;
+  tier: number;
+  value: number;
+  /** Seconds since the crate cracked. */
+  age: number;
+  /** Anticipation beat (s) before the reward is revealed (0 for Common / Rare, and always 0 when OFF). */
+  delay: number;
+  revealed: boolean;
+  /** Seconds since reveal (drives the popup). */
+  shown: number;
+  /** True when produced by the variable-ratio table (false = flat OFF reward). */
+  fancy: boolean;
+}
+
+export interface LootState {
+  counts: [number, number, number, number];
+  opened: number;
+  jackpots: number;
+  shards: number;
+  /** Tier of the most recent revealed reward, −1 before the first. */
+  last: number;
+  lastValue: number;
+  reveals: LootReveal[];
+  flash: number;
+}
+
+// ── Flow channel ──
+
+export type FlowZone = 'FLOW' | 'ANXIETY' | 'BOREDOM';
+/** Half-width of the diagonal flow band on the Skill/Challenge plane (0..1 units). */
+export const FLOW_BAND = 0.2;
+
+export function flowZone(skill: number, challenge: number): FlowZone {
+  const d = challenge - skill;
+  if (d > FLOW_BAND) return 'ANXIETY';
+  if (d < -FLOW_BAND) return 'BOREDOM';
+  return 'FLOW';
+}
+
+export interface FlowOrb {
+  x: number;
+  y: number;
+  vx: number;
+  r: number;
+  high: boolean;
+  /** Orb struck the hero. */
+  hit: boolean;
+  /** Orb already scored (dodged or consumed during i-frames). */
+  done: boolean;
+}
+
+export interface FlowState {
+  /** Estimated player skill 0..1 (EMA of recent pickups / dodges vs. hits). */
+  skill: number;
+  /** Current challenge rating 0..1 (hazard tempo & spacing). */
+  challenge: number;
+  streak: number;
+  bestStreak: number;
+  pickups: number;
+  dodges: number;
+  hits: number;
+  orbs: FlowOrb[];
+  spawnTimer: number;
+  spawnIndex: number;
+  invuln: number;
+  hitFlash: number;
+  lastCoins: number;
+  zone: FlowZone;
+  /** Recent (skill, challenge) samples for the X-Ray graph trail. */
+  trail: Vec2[];
+  trailTimer: number;
+}
+
+/** Hazard pacing derived from a challenge rating: orb speed (px/s) and seconds between spawns. */
+export function flowPace(challenge: number): { speed: number; interval: number } {
+  const c = Math.max(0, Math.min(1, challenge));
+  return { speed: 120 + 280 * c, interval: 3.4 - 2.9 * c };
+}
+/** Static (OFF) challenge for a Base Tempo %: 50 → painfully slow, 100 → overwhelming (~0.9), 150 → maxed. */
+export function flowStaticChallenge(tempoPct: number): number {
+  return Math.max(0.04, Math.min(1, 0.04 + (tempoPct / 100 - 0.5) * 1.7));
 }
 
 export interface Dummy {
@@ -557,6 +740,16 @@ export interface WorldSnapshot {
   core: CoreLoopState | null;
   /** Discoverability secret-room state, else null. */
   secret: SecretState | null;
+  /** Verlet ragdoll test dummy (Ragdoll scene), else null. */
+  ragdoll: RagdollState | null;
+  /** Virtual analog stick (Dead Zones scene), else null. */
+  stick: StickState | null;
+  /** Loot-crate arena state (Variable Reward scene), else null. */
+  loot: LootState | null;
+  /** Flow Director state (Flow scene), else null. */
+  flow: FlowState | null;
+  /** Visible world width (px) this frame — lets concepts pin HUD panels to the right edge. */
+  viewW: number;
 }
 
 /** Everything a concept needs to re-integrate horizontal velocity for one fixed tick. */

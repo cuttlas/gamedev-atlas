@@ -163,6 +163,30 @@ const SCENE_META: Record<string, { code: string; title: string; hint: string; ac
     hint: 'Watch light bleed through thin edges as the rim light orbits — OFF is opaque stone (X-Ray: isolated scattering buffer)',
     accent: '#EC4899',
   },
+  'physically-based-sky-atmospheric-scattering': {
+    code: 'SCENE · SKY SCATTERING',
+    title: 'OBSIDIAN HORIZON VISTA',
+    hint: 'Drag to look around — sweep Sun Elevation from azure noon to crimson twilight (X-Ray splits Rayleigh | Mie + air-mass gauge)',
+    accent: '#0EA5E9',
+  },
+  'motion-blur': {
+    code: 'SCENE · MOTION BLUR',
+    title: 'TURBINE & RACING DRONES',
+    hint: 'Toggle OFF for a 0° strobe shutter — ON smears blades & drones along their paths (X-Ray: velocity buffer, R = Δx, G = Δy)',
+    accent: '#6366F1',
+  },
+  anisotropy: {
+    code: 'SCENE · ANISOTROPY',
+    title: 'MACHINED METAL SHOWCASE',
+    hint: 'Orbit & turn Brush Rotation — highlights stretch perpendicular to the grooves (X-Ray: brush-direction flow field)',
+    accent: '#EC4899',
+  },
+  'normal-mapping': {
+    code: 'SCENE · NORMAL MAPPING',
+    title: 'LOW-POLY MASONRY (~180 TRIS)',
+    hint: 'Toggle OFF to expose the bare flat triangles — ON chisels bricks & rivets with light only (X-Ray: raw #8080FF normal map + wireframe)',
+    accent: '#EC4899',
+  },
 };
 
 const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
@@ -186,6 +210,10 @@ const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
   'exposure-eye-adaptation': { radius: 8, targetY: 1.7 },
   'colour-grading-lut': { radius: 13, targetY: 2.0 },
   'subsurface-scattering-sss': { radius: 11.5, targetY: 1.8 },
+  'physically-based-sky-atmospheric-scattering': { radius: 12, targetY: 3 },
+  'motion-blur': { radius: 12.5, targetY: 3.2 },
+  anisotropy: { radius: 10.5, targetY: 1.2 },
+  'normal-mapping': { radius: 11.5, targetY: 2.4 },
 };
 
 const FSQ_VERT = `
@@ -439,6 +467,177 @@ function createIblEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderT
   pmrem.dispose();
   disposables.forEach((d) => d.dispose());
   return rt;
+}
+
+/** Hermite smoothstep (CPU mirror of GLSL smoothstep). */
+function sstepJS(a: number, b: number, x: number): number {
+  const k = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return k * k * (3 - 2 * k);
+}
+
+/** Deterministic 2D integer hash -> [0,1]. */
+function hash21(x: number, y: number): number {
+  let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+
+/** Periodic (tileable) value noise. */
+function tileNoise(x: number, y: number, period: number): number {
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const fx = x - x0;
+  const fy = y - y0;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const w = (n: number) => ((n % period) + period) % period;
+  const a = hash21(w(x0), w(y0));
+  const b = hash21(w(x0 + 1), w(y0));
+  const c = hash21(w(x0), w(y0 + 1));
+  const d = hash21(w(x0 + 1), w(y0 + 1));
+  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+}
+
+/**
+ * Bake a tangent-space normal map from a heightfield: n = normalize(-dH/dx·k, -dH/dy·k, 1).
+ * Flat areas encode exactly (128,128,255) = #8080FF. Gradients are central differences (wrapping).
+ */
+function makeNormalTexture(
+  size: number,
+  heightAt: (u: number, v: number) => number,
+  bump: number,
+  wrap: THREE.Wrapping
+): THREE.DataTexture {
+  const H = new Float32Array(size * size);
+  for (let j = 0; j < size; j++) {
+    for (let i = 0; i < size; i++) H[j * size + i] = heightAt((i + 0.5) / size, (j + 0.5) / size);
+  }
+  const data = new Uint8Array(size * size * 4);
+  for (let j = 0; j < size; j++) {
+    for (let i = 0; i < size; i++) {
+      const xm = H[j * size + ((i - 1 + size) % size)];
+      const xp = H[j * size + ((i + 1) % size)];
+      const ym = H[((j - 1 + size) % size) * size + i];
+      const yp = H[((j + 1) % size) * size + i];
+      const nx = -(xp - xm) * 0.5 * bump;
+      const ny = -(yp - ym) * 0.5 * bump;
+      const il = 1 / Math.hypot(nx, ny, 1);
+      const o = (j * size + i) * 4;
+      data[o] = Math.round((nx * il * 0.5 + 0.5) * 255);
+      data[o + 1] = Math.round((ny * il * 0.5 + 0.5) * 255);
+      data[o + 2] = Math.round((il * 0.5 + 0.5) * 255);
+      data[o + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.wrapS = tex.wrapT = wrap;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Plain RGBA data texture (non-colour data: roughness grain, direction fields). */
+function makeDataTexture(
+  w: number,
+  h: number,
+  fill: (i: number, j: number, out: number[]) => void,
+  wrap: THREE.Wrapping
+): THREE.DataTexture {
+  const data = new Uint8Array(w * h * 4);
+  const px = [0, 0, 0, 255];
+  for (let j = 0; j < h; j++) {
+    for (let i = 0; i < w; i++) {
+      px[3] = 255;
+      fill(i, j, px);
+      const o = (j * w + i) * 4;
+      data[o] = Math.max(0, Math.min(255, Math.round(px[0])));
+      data[o + 1] = Math.max(0, Math.min(255, Math.round(px[1])));
+      data[o + 2] = Math.max(0, Math.min(255, Math.round(px[2])));
+      data[o + 3] = Math.max(0, Math.min(255, Math.round(px[3])));
+    }
+  }
+  const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.wrapS = tex.wrapT = wrap;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Convert to a flat-shaded (non-indexed) geometry and project world-scale UVs per face so a tiling
+ * texture keeps a constant texel size. Tangent/bitangent are right-handed (T x B = N) so the
+ * derivative-based tangent frame in the shader never mirrors the bump direction.
+ */
+function flatWorldUV(src: THREE.BufferGeometry, tile: number): THREE.BufferGeometry {
+  const geo = src.index ? src.toNonIndexed() : src;
+  if (geo !== src) src.dispose();
+  geo.computeVertexNormals();
+  const pos = geo.getAttribute('position');
+  const uv = new Float32Array(pos.count * 2);
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const t = new THREE.Vector3();
+  const up = new THREE.Vector3(0, 1, 0);
+  for (let i = 0; i < pos.count; i += 3) {
+    a.fromBufferAttribute(pos, i);
+    b.fromBufferAttribute(pos, i + 1);
+    c.fromBufferAttribute(pos, i + 2);
+    n.subVectors(c, b).cross(new THREE.Vector3().subVectors(a, b)).normalize();
+    const horizontal = Math.abs(n.y) < 0.7;
+    if (horizontal) t.crossVectors(up, n).normalize();
+    for (let k = 0; k < 3; k++) {
+      const p = k === 0 ? a : k === 1 ? b : c;
+      let u: number;
+      let v: number;
+      if (horizontal) {
+        u = p.dot(t) / tile;
+        v = p.y / tile;
+      } else if (n.y > 0) {
+        u = p.x / tile;
+        v = -p.z / tile;
+      } else {
+        u = p.x / tile;
+        v = p.z / tile;
+      }
+      uv[(i + k) * 2] = u;
+      uv[(i + k) * 2 + 1] = v;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return geo;
+}
+
+/** Beveled slab built from a CCW polygon in the XY plane (back at z=0, inset front face at z=depth). */
+function makeBeveledSlab(poly: Array<[number, number]>, insetX: number, insetY: number, depth: number): THREE.BufferGeometry {
+  const n = poly.length;
+  const pos: number[] = [];
+  const push = (p: THREE.Vector3) => pos.push(p.x, p.y, p.z);
+  const outer = poly.map(([x, y]) => new THREE.Vector3(x, y, 0));
+  const inner = poly.map(([x, y]) => new THREE.Vector3(x * insetX, y * insetY, depth));
+  const cFront = new THREE.Vector3(0, 0, depth);
+  const cBack = new THREE.Vector3(0, 0, 0);
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    push(cFront); push(inner[i]); push(inner[j]); // front fan (+z)
+    push(cBack); push(outer[j]); push(outer[i]); // back fan (-z)
+    push(outer[i]); push(outer[j]); push(inner[j]); // bevel quad (2 tris)
+    push(outer[i]); push(inner[j]); push(inner[i]);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  return geo;
+}
+
+function triangleCount(geo: THREE.BufferGeometry): number {
+  return (geo.index ? geo.index.count : geo.getAttribute('position').count) / 3;
 }
 
 export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
@@ -5147,6 +5346,1180 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         return on
           ? `Scatter Depth ${depth.toFixed(2)} · Backlight Factor ${factor.toFixed(2)}× · Material SSS Jade/Wax`
           : `Scatter Depth — · Backlight Factor 0.00× · Material Opaque`;
+      };
+    } else if (conceptId === 'physically-based-sky-atmospheric-scattering') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x000000);
+      floorGrid.visible = false;
+      keyLight.castShadow = false;
+      camera.near = 0.5;
+      camera.far = 420;
+      camera.updateProjectionMatrix();
+      autoOrbit = false;
+
+      const SUN_AZ = 0.9;
+      const EYE_Y = 2.4;
+      const RIDGE_R = 70;
+      const SLABS: Array<[number, number, number]> = [
+        [2.3, 0.05, 12],
+        [3.9, 0.04, 9],
+        [5.4, 0.05, 14],
+      ];
+      orbit.theta = SUN_AZ;
+      orbit.phi = 1.15;
+
+      // Ridge silhouette height as a function of azimuth (mirrored 1:1 in GLSL for the water reflection)
+      const wrapAng = (a: number) => {
+        const t = (a + Math.PI) % (Math.PI * 2);
+        return (t < 0 ? t + Math.PI * 2 : t) - Math.PI;
+      };
+      const ridgeHeight = (az: number) => {
+        let h = 15 + 5 * Math.sin(2 * az + 0.7) + 3.2 * Math.sin(5 * az + 2.1) + 1.8 * Math.sin(11 * az + 0.3) + 1.0 * Math.sin(23 * az + 1.7);
+        for (const [c, hw, ht] of SLABS) h += ht * (1 - sstepJS(hw * 0.7, hw, Math.abs(wrapAng(az - c))));
+        h *= 0.12 + 0.88 * sstepJS(0.15, 0.9, Math.abs(wrapAng(az - SUN_AZ)));
+        return h;
+      };
+      const f4 = (n: number) => n.toFixed(4);
+      const ridgeGlsl = `
+        float wrapAng(float a) { return mod(a + 3.14159265, 6.2831853) - 3.14159265; }
+        float ridgeH(float az) {
+          float h = 15.0 + 5.0 * sin(2.0 * az + 0.7) + 3.2 * sin(5.0 * az + 2.1) + 1.8 * sin(11.0 * az + 0.3) + 1.0 * sin(23.0 * az + 1.7);
+          ${SLABS.map(([c, hw, ht]) => `h += ${f4(ht)} * (1.0 - smoothstep(${f4(hw * 0.7)}, ${f4(hw)}, abs(wrapAng(az - ${f4(c)}))));`).join('\n          ')}
+          h *= 0.12 + 0.88 * smoothstep(0.15, 0.9, abs(wrapAng(az - ${f4(SUN_AZ)})));
+          return h;
+        }
+      `;
+
+      // Single-scattering Rayleigh + Mie sky (Nishita-style numerical integration, units: km)
+      const skyGlsl = `
+        uniform vec3 uSunDir;
+        uniform float uMie, uMode, uXray, uExposure;
+        uniform vec2 uRes;
+        const float PI = 3.14159265;
+        const float Re = 6360.0;
+        const float Ha = 60.0;
+        const float Ra = 6420.0;
+        const float Hr = 7.994;
+        const float Hm = 1.2;
+        const vec3 betaR = vec3(5.5e-3, 13.0e-3, 22.4e-3);
+        const float betaM0 = 21.0e-3;
+        const float MIE_G = 0.76;
+        const float SUN_I = 40.0;
+        const int NS = 16;
+        const int NL = 6;
+
+        void scatterSky(vec3 rd, out vec3 sumR, out vec3 sumM, out vec3 trans) {
+          vec3 ro = vec3(0.0, Re + 0.002, 0.0);
+          float b0 = dot(ro, rd);
+          float c0 = (0.002 - Ha) * (length(ro) + Ra);
+          float tMax = -b0 + sqrt(max(b0 * b0 - c0, 0.0));
+          float ds = tMax / float(NS);
+          float betaM = betaM0 * uMie;
+          float odR = 0.0;
+          float odM = 0.0;
+          sumR = vec3(0.0);
+          sumM = vec3(0.0);
+          for (int i = 0; i < NS; i++) {
+            vec3 p = ro + rd * (ds * (float(i) + 0.5));
+            float r = length(p);
+            float h = max(r - Re, 0.0);
+            float hr = exp(-h / Hr) * ds;
+            float hm = exp(-h / Hm) * ds;
+            odR += hr;
+            odM += hm;
+            float bL = dot(p, uSunDir);
+            float cE = h * (r + Re);
+            bool shadowed = (bL < 0.0) && (bL * bL - cE > 0.0);
+            if (!shadowed) {
+              float cA = (h - Ha) * (r + Ra);
+              float lMax = -bL + sqrt(max(bL * bL - cA, 0.0));
+              float dl = lMax / float(NL);
+              float lR = 0.0;
+              float lM = 0.0;
+              for (int j = 0; j < NL; j++) {
+                vec3 q = p + uSunDir * (dl * (float(j) + 0.5));
+                float hq = max(length(q) - Re, 0.0);
+                lR += exp(-hq / Hr) * dl;
+                lM += exp(-hq / Hm) * dl;
+              }
+              vec3 att = exp(-(betaR * (odR + lR) + betaM * 1.1 * (odM + lM)));
+              sumR += att * hr;
+              sumM += att * hm;
+            }
+          }
+          trans = exp(-(betaR * odR + betaM * 1.1 * odM));
+        }
+
+        // Display-linear sky colour for a view direction (flat gradient when scattering is OFF)
+        vec3 skyRadiance(vec3 rdIn) {
+          vec3 rd = normalize(vec3(rdIn.x, max(rdIn.y, 0.0015), rdIn.z));
+          if (uMode < 0.5) {
+            float t = pow(clamp(rd.y, 0.0, 1.0), 0.55);
+            return mix(vec3(0.42, 0.60, 0.78), vec3(0.05, 0.17, 0.42), t);
+          }
+          vec3 sumR; vec3 sumM; vec3 T;
+          scatterSky(rd, sumR, sumM, T);
+          float mu = dot(rd, uSunDir);
+          float phaseR = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
+          float g2 = MIE_G * MIE_G;
+          float phaseM = (1.0 - g2) / (4.0 * PI * pow(1.0 + g2 - 2.0 * MIE_G * mu, 1.5));
+          vec3 rayl = sumR * betaR * phaseR * SUN_I;
+          vec3 mie = sumM * (betaM0 * uMie) * phaseM * SUN_I;
+          if (uXray > 0.5) {
+            if (gl_FragCoord.x < uRes.x * 0.5) {
+              return 1.0 - exp(-rayl * uExposure * 1.2);
+            }
+            float l = dot(mie, vec3(0.3333)) * uExposure;
+            vec3 c = mix(vec3(0.03, 0.0, 0.06), vec3(1.0, 0.45, 0.1), 1.0 - exp(-l * 5.0));
+            return mix(c, vec3(1.0, 0.95, 0.8), smoothstep(0.6, 3.0, l));
+          }
+          float disc = smoothstep(0.99982, 0.99993, mu);
+          vec3 col = (rayl + mie + disc * T * 30.0) * uExposure;
+          return 1.0 - exp(-col);
+        }
+      `;
+
+      const skyU = {
+        uSunDir: { value: new THREE.Vector3(0, 0.17, 1) },
+        uMie: { value: 0.7 },
+        uMode: { value: 1 },
+        uXray: { value: 0 },
+        uExposure: { value: 1.5 },
+        uRes: { value: new THREE.Vector2(1, 1) },
+        uTime: { value: 0 },
+      };
+
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(200, 48, 32),
+        new THREE.ShaderMaterial({
+          uniforms: skyU,
+          side: THREE.BackSide,
+          depthWrite: false,
+          toneMapped: false,
+          vertexShader: `
+            varying vec3 vDir;
+            void main() {
+              vDir = position;
+              gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: `
+            varying vec3 vDir;
+            ${skyGlsl}
+            void main() {
+              gl_FragColor = vec4(skyRadiance(normalize(vDir)), 1.0);
+              #include <colorspace_fragment>
+            }
+          `,
+        })
+      );
+      dome.frustumCulled = false;
+      dome.renderOrder = 5;
+      scene.add(dome);
+
+      // Obsidian mirror: analytic reflection of the same sky function (+ the ridge silhouette)
+      const waterMat = new THREE.ShaderMaterial({
+        uniforms: skyU,
+        toneMapped: false,
+        vertexShader: `
+          varying vec3 vWorld;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorld = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          varying vec3 vWorld;
+          ${skyGlsl}
+          ${ridgeGlsl}
+          void main() {
+            vec3 V = normalize(cameraPosition - vWorld);
+            vec2 p = vWorld.xz;
+            float a1 = p.x * 0.9 + uTime * 0.7;
+            float a2 = p.y * 1.3 - uTime * 0.55;
+            float a3 = (p.x + p.y) * 0.55 + uTime * 0.4;
+            float fall = 1.0 / (1.0 + length(p) * 0.03);
+            vec2 slope = vec2(0.9 * cos(a1) + 0.55 * cos(a3), 1.3 * cos(a2) + 0.55 * cos(a3)) * 0.0035 * fall;
+            vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
+            vec3 R = reflect(-V, N);
+            R.y = abs(R.y);
+            float rock = 0.0;
+            float RW = ${f4(RIDGE_R)};
+            if (dot(p, p) < RW * RW) {
+              vec2 d = R.xz;
+              float a = dot(d, d);
+              if (a > 1e-8) {
+                float b = dot(p, d);
+                float c = dot(p, p) - RW * RW;
+                float t = (-b + sqrt(max(b * b - a * c, 0.0))) / a;
+                float yh = t * R.y;
+                vec2 hp = p + d * t;
+                rock = smoothstep(-0.35, 0.35, ridgeH(atan(hp.y, hp.x)) - yh);
+              }
+            }
+            vec3 sky = skyRadiance(R);
+            float F = 0.45 + 0.55 * pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0);
+            vec3 refl = mix(sky, vec3(0.006, 0.007, 0.011), rock);
+            gl_FragColor = vec4(refl * F + vec3(0.002, 0.003, 0.005), 1.0);
+            #include <colorspace_fragment>
+          }
+        `,
+      });
+      const water = new THREE.Mesh(new THREE.CircleGeometry(195, 64), waterMat);
+      water.rotation.x = -Math.PI / 2;
+      scene.add(water);
+
+      // Silhouette ridge wall (same height function as the reflection)
+      const RIDGE_N = 720;
+      const ridgePos = new Float32Array((RIDGE_N + 1) * 2 * 3);
+      for (let i = 0; i <= RIDGE_N; i++) {
+        const az = -Math.PI + (i / RIDGE_N) * Math.PI * 2;
+        const x = Math.cos(az) * RIDGE_R;
+        const z = Math.sin(az) * RIDGE_R;
+        ridgePos.set([x, ridgeHeight(az), z, x, -1, z], i * 6);
+      }
+      const ridgeIdx: number[] = [];
+      for (let i = 0; i < RIDGE_N; i++) {
+        const a = i * 2;
+        ridgeIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+      const ridgeGeo = new THREE.BufferGeometry();
+      ridgeGeo.setAttribute('position', new THREE.BufferAttribute(ridgePos, 3));
+      ridgeGeo.setIndex(ridgeIdx);
+      ridgeGeo.computeVertexNormals();
+      const ridge = new THREE.Mesh(
+        ridgeGeo,
+        new THREE.MeshStandardMaterial({ color: 0x0f1118, roughness: 0.95, metalness: 0, side: THREE.DoubleSide })
+      );
+      scene.add(ridge);
+
+      // X-Ray HUD: Rayleigh | Mie split labels + zenith air-mass gauge
+      overlayScene = new THREE.Scene();
+      const rayLabel = createLabelSprite(0.78, 0.2);
+      const mieLabel = createLabelSprite(0.78, 0.2);
+      const amLabel = createLabelSprite(0.7, 0.2);
+      rayLabel.setText(['RAYLEIGH ONLY', 'λ⁻⁴ · blue ↔ red'], '#7dd3fc');
+      mieLabel.setText(['MIE ONLY', 'g = 0.76 forward lobe'], '#fdba74');
+      const hudMat = (color: number, opacity: number) =>
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: false, toneMapped: false });
+      const divider = new THREE.Mesh(new THREE.PlaneGeometry(0.008, 2), hudMat(0xffffff, 0.75));
+      const gaugeBg = new THREE.Mesh(new THREE.PlaneGeometry(0.08, 1.0), hudMat(0x0b0b12, 0.88));
+      const fillGeo = new THREE.PlaneGeometry(0.056, 1.0);
+      fillGeo.translate(0, 0.5, 0);
+      const fillMat = hudMat(0x38bdf8, 1);
+      const gaugeFill = new THREE.Mesh(fillGeo, fillMat);
+      const zenithTick = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.006), hudMat(0xffffff, 1));
+      divider.renderOrder = 1;
+      gaugeBg.renderOrder = 1;
+      gaugeFill.renderOrder = 2;
+      zenithTick.renderOrder = 3;
+      rayLabel.mesh.renderOrder = 4;
+      mieLabel.mesh.renderOrder = 4;
+      amLabel.mesh.renderOrder = 4;
+      overlayScene.add(divider, gaugeBg, gaugeFill, zenithTick, rayLabel.mesh, mieLabel.mesh, amLabel.mesh);
+      const AM_MAX = 40;
+      layoutOverlay = (aspect) => {
+        const gx = aspect - 0.16;
+        rayLabel.mesh.position.set(-aspect * 0.5, 0.88, 0);
+        mieLabel.mesh.position.set(aspect * 0.5 - 0.1, 0.88, 0);
+        gaugeBg.position.set(gx, -0.25, 0);
+        gaugeFill.position.set(gx, -0.75, 0);
+        zenithTick.position.set(gx, -0.75 + 1 / AM_MAX, 0);
+        amLabel.mesh.position.set(gx - 0.3, 0.42, 0);
+      };
+
+      const sunDir = new THREE.Vector3();
+      const BETA_R = [5.5e-3, 13.0e-3, 22.4e-3];
+      const res = new THREE.Vector2();
+      const skyColor = new THREE.Color();
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const elDeg = p.sunElevation ?? 10;
+        const mie = p.mieHaze ?? 0.7;
+        const el = THREE.MathUtils.degToRad(elDeg);
+        const s = Math.sin(el);
+        sunDir.set(Math.cos(el) * Math.cos(SUN_AZ), s, Math.cos(el) * Math.sin(SUN_AZ));
+        // Kasten–Young relative optical air mass along the sun path
+        const am = 1 / (s + 0.50572 * Math.pow(elDeg + 6.07995, -1.6364));
+
+        skyU.uSunDir.value.copy(sunDir);
+        skyU.uMie.value = mie;
+        skyU.uMode.value = on ? 1 : 0;
+        skyU.uXray.value = xOn ? 1 : 0;
+        skyU.uTime.value = t;
+        // "Eye adaptation": brighter exposure as the sun sinks so twilight stays readable
+        skyU.uExposure.value = THREE.MathUtils.lerp(7.0, 1.15, sstepJS(Math.sin(-0.0873), Math.sin(0.2443), s));
+        renderer.getDrawingBufferSize(res);
+        skyU.uRes.value.copy(res);
+
+        // Sun light follows the same Beer–Lambert transmittance as the sky integral
+        keyLight.position.copy(sunDir).multiplyScalar(40);
+        if (on) {
+          const betaM = 21e-3 * mie;
+          const tr = BETA_R.map((b) => Math.exp(-(b * 7.994 + betaM * 1.1 * 1.2) * am));
+          skyColor.setRGB(tr[0], tr[1], tr[2]);
+          keyLight.color.copy(skyColor);
+          keyLight.intensity = 3.4 * sstepJS(-0.07, 0.12, s);
+          hemi.color.setRGB(0.45, 0.62, 1.0);
+          hemi.intensity = 0.06 + 0.5 * Math.min(1, Math.max(0, s * 2.5));
+        } else {
+          keyLight.color.setRGB(1.0, 0.97, 0.92);
+          keyLight.intensity = elDeg > 0 ? 2.4 : 0.3;
+          hemi.color.setRGB(0.6, 0.7, 0.9);
+          hemi.intensity = 0.45;
+        }
+
+        divider.visible = xOn;
+        gaugeBg.visible = xOn;
+        gaugeFill.visible = xOn;
+        zenithTick.visible = xOn;
+        rayLabel.mesh.visible = xOn;
+        mieLabel.mesh.visible = xOn;
+        amLabel.mesh.visible = xOn;
+        if (xOn) {
+          gaugeFill.scale.y = Math.min(1, am / AM_MAX);
+          fillMat.color.setRGB(0.22 + 0.78 * Math.min(1, am / 20), 0.74 - 0.5 * Math.min(1, am / 20), 0.97 - 0.85 * Math.min(1, am / 20));
+          amLabel.setText([`SUN AIR MASS ${am.toFixed(1)}×`, 'zenith (tick) = 1.0×'], '#e5e7eb');
+        }
+
+        return on
+          ? `Sun Elevation ${elDeg.toFixed(1)}° · Air Mass ${am.toFixed(2)} · Scattering Rayleigh + Mie`
+          : `Sun Elevation ${elDeg.toFixed(1)}° · Air Mass — · Scattering Flat`;
+      };
+
+      placeCamera = () => {
+        const pitch = THREE.MathUtils.clamp(1.3 - orbit.phi, -0.2, 1.0);
+        const yaw = orbit.theta;
+        camera.position.set(0, EYE_Y, 0);
+        camera.lookAt(
+          Math.cos(yaw) * Math.cos(pitch) * 10,
+          EYE_Y + Math.sin(pitch) * 10,
+          Math.sin(yaw) * Math.cos(pitch) * 10
+        );
+        dome.position.copy(camera.position);
+      };
+
+    } else if (conceptId === 'motion-blur') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.background = new THREE.Color(0x040407);
+      scene.environmentIntensity = 0.45;
+      floorGrid.visible = false;
+      hemi.intensity = 0.18;
+      keyLight.position.set(3.5, 11, 7);
+      keyLight.intensity = 1.5;
+      autoOrbit = false;
+      orbit.theta = Math.PI / 2;
+      orbit.phi = 1.3;
+
+      const ROT_Y = 3.8;
+      const SAMPLES = 12;
+      const ROTOR_W = 20; // rad/s at 1.0×
+      const DRONE_W = [5.2, -4.4, 6.4];
+
+      const metal = new THREE.MeshStandardMaterial({ color: 0x9aa3b2, metalness: 0.9, roughness: 0.3 });
+      const darkMetal = new THREE.MeshStandardMaterial({ color: 0x1a1c24, metalness: 0.7, roughness: 0.45 });
+      const emissive = (hex: number, k: number) =>
+        new THREE.MeshStandardMaterial({ color: 0x000000, emissive: hex, emissiveIntensity: k, toneMapped: true });
+
+      // Studio ring: dark glossy floor, light rings & pillars (static references)
+      const floor = new THREE.Mesh(
+        new THREE.CircleGeometry(14, 64),
+        new THREE.MeshStandardMaterial({ color: 0x0b0b12, metalness: 0.5, roughness: 0.4 })
+      );
+      floor.rotation.x = -Math.PI / 2;
+      floor.receiveShadow = true;
+      scene.add(floor);
+      const ringA = new THREE.Mesh(new THREE.TorusGeometry(5.5, 0.04, 8, 96), emissive(0x22d3ee, 3));
+      ringA.rotation.x = Math.PI / 2;
+      ringA.position.y = 0.03;
+      const ringB = new THREE.Mesh(new THREE.TorusGeometry(9, 0.03, 8, 96), emissive(0xa855f7, 2));
+      ringB.rotation.x = Math.PI / 2;
+      ringB.position.y = 0.03;
+      scene.add(ringA, ringB);
+      const pillarGeo = new THREE.BoxGeometry(0.14, 4.5, 0.14);
+      const pillarMat = emissive(0x6d28d9, 1.4);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+        const pil = new THREE.Mesh(pillarGeo, pillarMat);
+        pil.position.set(Math.cos(a) * 9.5, 2.25, Math.sin(a) * 9.5);
+        scene.add(pil);
+      }
+
+      // Turbine: static housing + pylon, spinning 4-blade rotor
+      const housing = new THREE.Mesh(new THREE.TorusGeometry(2.95, 0.14, 12, 64), darkMetal);
+      housing.position.set(0, ROT_Y, 0);
+      housing.castShadow = true;
+      const housingGlow = new THREE.Mesh(new THREE.TorusGeometry(2.95, 0.025, 8, 96), emissive(0x22d3ee, 3.5));
+      housingGlow.position.set(0, ROT_Y, 0.15);
+      const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.5, ROT_Y, 0.5), darkMetal);
+      pylon.position.set(0, ROT_Y / 2, -0.8);
+      pylon.castShadow = true;
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.7, 0.2, 32), darkMetal);
+      base.position.set(0, 0.1, -0.8);
+      scene.add(housing, housingGlow, pylon, base);
+
+      const rotor = new THREE.Group();
+      rotor.position.set(0, ROT_Y, 0);
+      scene.add(rotor);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.5, 24), metal);
+      hub.rotation.x = Math.PI / 2;
+      hub.castShadow = true;
+      const hubRing = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.04, 8, 32), emissive(0xfb923c, 4));
+      rotor.add(hub, hubRing);
+      const bladeGeo = new THREE.BoxGeometry(0.62, 1.9, 0.07);
+      const tipGeo = new THREE.BoxGeometry(0.62, 0.22, 0.09);
+      const stripeGeo = new THREE.BoxGeometry(0.05, 1.7, 0.1);
+      const tipMat = emissive(0xfb923c, 5);
+      const stripeMat = emissive(0x22d3ee, 4);
+      for (let k = 0; k < 4; k++) {
+        const pivot = new THREE.Group();
+        pivot.rotation.z = (k * Math.PI) / 2;
+        const blade = new THREE.Mesh(bladeGeo, metal);
+        blade.position.set(0, 1.55, 0);
+        blade.rotation.y = 0.35;
+        blade.castShadow = true;
+        const tip = new THREE.Mesh(tipGeo, tipMat);
+        tip.position.set(0, 2.45, 0);
+        tip.rotation.y = 0.35;
+        const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+        stripe.position.set(0.26, 1.55, 0.02);
+        stripe.rotation.y = 0.35;
+        pivot.add(blade, tip, stripe);
+        rotor.add(pivot);
+      }
+
+      // Racing drones on tilted orbits around the rotor
+      type Drone = { group: THREE.Group; radius: number; phase: number; w: number; ux: THREE.Vector3; uz: THREE.Vector3 };
+      const drones: Drone[] = [];
+      const droneDefs: Array<{ color: number; radius: number; tilt: THREE.Euler; phase: number }> = [
+        { color: 0x22d3ee, radius: 4.3, tilt: new THREE.Euler(0, 0, 0), phase: 0 },
+        { color: 0xf472b6, radius: 4.0, tilt: new THREE.Euler(0, 0, 0.7), phase: 2.1 },
+        { color: 0xfbbf24, radius: 3.4, tilt: new THREE.Euler(-0.95, 0, 0), phase: 4.2 },
+      ];
+      const octGeo = new THREE.OctahedronGeometry(0.3, 0);
+      const coreGeo = new THREE.SphereGeometry(0.16, 16, 12);
+      const ringGeo = new THREE.TorusGeometry(0.42, 0.03, 8, 24);
+      droneDefs.forEach((def, i) => {
+        const group = new THREE.Group();
+        const body = new THREE.Mesh(octGeo, darkMetal);
+        body.castShadow = true;
+        const core = new THREE.Mesh(coreGeo, emissive(def.color, 7));
+        const ring = new THREE.Mesh(ringGeo, emissive(def.color, 4));
+        ring.rotation.x = Math.PI / 2;
+        group.add(body, core, ring);
+        scene.add(group);
+        const q = new THREE.Quaternion().setFromEuler(def.tilt);
+        drones.push({
+          group,
+          radius: def.radius,
+          phase: def.phase,
+          w: DRONE_W[i],
+          ux: new THREE.Vector3(1, 0, 0).applyQuaternion(q),
+          uz: new THREE.Vector3(0, 0, 1).applyQuaternion(q),
+        });
+      });
+
+      // Animation state (angles at the current frame instant; sub-frames offset by a time delta tau)
+      let rotorAngle = 0;
+      const droneAngle = drones.map((d) => d.phase);
+      let frameDt = 1 / 60;
+      let spd = 1.6;
+      let blurFrame = 0;
+      const applyPose = (tau: number) => {
+        rotor.rotation.z = rotorAngle + ROTOR_W * spd * tau;
+        drones.forEach((d, i) => {
+          const a = droneAngle[i] + d.w * spd * tau;
+          d.group.position
+            .set(0, ROT_Y, 0)
+            .addScaledVector(d.ux, Math.cos(a) * d.radius)
+            .addScaledVector(d.uz, Math.sin(a) * d.radius);
+          d.group.rotation.set(0, -a, 0);
+        });
+      };
+      applyPose(0);
+      scene.updateMatrixWorld(true);
+
+      // Per-object velocity materials: screen-space velocity = NDC(now) - NDC(previous frame)
+      const velPrevVP = new THREE.Matrix4();
+      const velEntries: Array<{ mesh: THREE.Mesh; prev: THREE.Matrix4; mat: THREE.ShaderMaterial; orig: THREE.Material | THREE.Material[] }> = [];
+      scene.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        const prev = new THREE.Matrix4().copy(m.matrixWorld);
+        const mat = new THREE.ShaderMaterial({
+          uniforms: { uPrevModel: { value: prev }, uPrevVP: { value: velPrevVP } },
+          vertexShader: `
+            uniform mat4 uPrevModel;
+            uniform mat4 uPrevVP;
+            varying vec4 vCurr;
+            varying vec4 vPrev;
+            void main() {
+              vec4 wp = modelMatrix * vec4(position, 1.0);
+              vCurr = projectionMatrix * viewMatrix * wp;
+              vPrev = uPrevVP * uPrevModel * vec4(position, 1.0);
+              gl_Position = vCurr;
+            }
+          `,
+          fragmentShader: `
+            varying vec4 vCurr;
+            varying vec4 vPrev;
+            void main() {
+              vec2 v = (vCurr.xy / vCurr.w - vPrev.xy / vPrev.w) * 0.5;
+              gl_FragColor = vec4(v, 0.0, 1.0);
+            }
+          `,
+        });
+        velEntries.push({ mesh: m, prev, mat, orig: m.material });
+      });
+
+      // Render targets: MSAA HDR scene, HDR accumulation, velocity buffer
+      const fsq = createFullscreenPass(renderer);
+      const sceneRT = makePostRT(2, 2, { samples: 4, depth: true });
+      const accumRT = makePostRT(2, 2);
+      const velRT = new THREE.WebGLRenderTarget(2, 2, {
+        type: THREE.HalfFloatType,
+        format: THREE.RGBAFormat,
+        minFilter: THREE.NearestFilter,
+        magFilter: THREE.NearestFilter,
+        depthBuffer: true,
+      });
+
+      const accU = { tSrc: { value: sceneRT.texture }, uW: { value: 1 / SAMPLES } };
+      const accMat = makePostMaterial(
+        accU,
+        `
+          uniform sampler2D tSrc;
+          uniform float uW;
+          varying vec2 vUv;
+          void main() {
+            gl_FragColor = vec4(texture2D(tSrc, vUv).rgb, uW);
+          }
+        `
+      );
+      accMat.transparent = true;
+      accMat.blending = THREE.AdditiveBlending;
+      const accScene = new THREE.Scene();
+      const accCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      const accQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), accMat);
+      accQuad.frustumCulled = false;
+      accScene.add(accQuad);
+
+      const dispU = {
+        tAccum: { value: accumRT.texture },
+        tVel: { value: velRT.texture },
+        uXray: { value: 0 },
+        uVelScale: { value: 10 },
+      };
+      const dispMat = makePostMaterial(
+        dispU,
+        `
+          uniform sampler2D tAccum, tVel;
+          uniform float uXray, uVelScale;
+          varying vec2 vUv;
+          void main() {
+            if (uXray > 0.5) {
+              vec2 v = texture2D(tVel, vUv).xy;
+              vec2 e = clamp(v * uVelScale, -1.0, 1.0);
+              gl_FragColor = vec4(0.5 + 0.5 * e.x, 0.5 + 0.5 * e.y, 0.5 - 0.3 * length(e), 1.0);
+              return;
+            }
+            gl_FragColor = vec4(texture2D(tAccum, vUv).rgb, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `,
+        true
+      );
+
+      overlayScene = new THREE.Scene();
+      const velLabel = createLabelSprite(1.15, 0.2);
+      velLabel.setText(['VELOCITY BUFFER', 'R = Δx   G = Δy   grey = still'], '#a5b4fc');
+      overlayScene.add(velLabel.mesh);
+      layoutOverlay = (aspect) => {
+        velLabel.mesh.position.set(-aspect + 0.65, 0.86, 0);
+      };
+
+      resizePost = (pw, ph) => {
+        sceneRT.setSize(pw, ph);
+        accumRT.setSize(pw, ph);
+        velRT.setSize(pw, ph);
+      };
+      disposePost = () => {
+        sceneRT.dispose();
+        accumRT.dispose();
+        velRT.dispose();
+        accMat.dispose();
+        dispMat.dispose();
+        accQuad.geometry.dispose();
+        for (const e of velEntries) e.mat.dispose();
+        fsq.dispose();
+      };
+
+      const currentShutter = () => {
+        const { enabled: on, params: p } = propsRef.current;
+        return on ? (p.shutter ?? 180) : 0;
+      };
+
+      renderFrame = () => {
+        const { xray: xOn } = propsRef.current;
+        camera.updateMatrixWorld();
+        dispU.uXray.value = xOn ? 1 : 0;
+
+        if (xOn) {
+          // Previous-frame pose -> capture each object's previous model matrix
+          applyPose(-frameDt);
+          scene.updateMatrixWorld(true);
+          for (const e of velEntries) e.prev.copy(e.mesh.matrixWorld);
+          applyPose(0);
+          scene.updateMatrixWorld(true);
+          velPrevVP.copy(camera.projectionMatrix).multiply(camera.matrixWorldInverse); // camera is static within a frame
+          for (const e of velEntries) e.mesh.material = e.mat;
+          const bg = scene.background;
+          scene.background = null;
+          renderer.shadowMap.autoUpdate = false;
+          renderer.setClearColor(0x000000, 0);
+          renderer.setRenderTarget(velRT);
+          renderer.clear();
+          renderer.render(scene, camera);
+          renderer.setRenderTarget(null);
+          renderer.shadowMap.autoUpdate = true;
+          renderer.setClearColor(0x000000, 1);
+          scene.background = bg;
+          for (const e of velEntries) e.mesh.material = e.orig;
+        } else {
+          const S = currentShutter() / 360;
+          const N = S > 0.002 ? SAMPLES : 1;
+          blurFrame += 1;
+          const jitter = N > 1 ? (blurFrame * 0.6180339887) % 1 : 0;
+          renderer.setRenderTarget(accumRT);
+          renderer.clear();
+          renderer.setRenderTarget(null);
+          accU.uW.value = 1 / N;
+          for (let i = 0; i < N; i++) {
+            // Sub-frame instants spread across the open shutter interval [t - S·dt, t]
+            const tau = N > 1 ? -S * frameDt * (1 - (i + jitter) / N) : 0;
+            applyPose(tau);
+            renderer.setRenderTarget(sceneRT);
+            renderer.clear();
+            renderer.render(scene, camera);
+            renderer.setRenderTarget(accumRT);
+            renderer.render(accScene, accCam);
+            renderer.setRenderTarget(null);
+          }
+          applyPose(0);
+        }
+        fsq.run(dispMat, null);
+      };
+
+      updateScene = (_t, dt) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        spd = p.rotorSpeed ?? 1.6;
+        rotorAngle += ROTOR_W * spd * dt;
+        for (let i = 0; i < drones.length; i++) droneAngle[i] += drones[i].w * spd * dt;
+        frameDt += (Math.min(1 / 24, Math.max(1 / 144, dt)) - frameDt) * 0.1;
+        applyPose(0);
+        velLabel.mesh.visible = xOn;
+        const deg = on ? (p.shutter ?? 180) : 0;
+        const active = deg / 360 > 0.002;
+        return `Shutter Angle ${Math.round(deg)}° · Samples ${active ? `${SAMPLES} taps` : '1 tap'} · Blur Mode ${active ? 'Velocity' : '0° Strobe'}`;
+      };
+
+    } else if (conceptId === 'anisotropy') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.background = new THREE.Color(0x07070b);
+      floorGrid.visible = false;
+      hemi.intensity = 0.1;
+      keyLight.visible = false;
+      keyLight.castShadow = false;
+      scene.environmentIntensity = 1.0;
+      orbit.phi = 1.0;
+
+      // ---- Procedural brushed-metal data textures (runtime, no images) ----
+      const DISC_N = 512;
+      // Direction field: circumferential brush lines (concentric turning marks) with per-ring jitter.
+      // RG = tangent direction in UV space (encoded 0..1), B = strength.
+      const discAnisoMap = makeDataTexture(
+        DISC_N,
+        DISC_N,
+        (i, j, px) => {
+          const dx = (i + 0.5) / DISC_N - 0.5;
+          const dy = (j + 0.5) / DISC_N - 0.5;
+          const r = Math.hypot(dx, dy);
+          let tx = r > 1e-4 ? -dy / r : 1;
+          let ty = r > 1e-4 ? dx / r : 0;
+          const jit = (hash21(Math.floor(r * 420), 17) - 0.5) * 0.3;
+          const c = Math.cos(jit);
+          const s = Math.sin(jit);
+          const rx = tx * c - ty * s;
+          const ry = tx * s + ty * c;
+          tx = rx;
+          ty = ry;
+          px[0] = (tx * 0.5 + 0.5) * 255;
+          px[1] = (ty * 0.5 + 0.5) * 255;
+          px[2] = (0.9 + 0.1 * hash21(Math.floor(r * 900), 29)) * 255;
+        },
+        THREE.ClampToEdgeWrapping
+      );
+      // Roughness grain: concentric micro-scratches for the disc, horizontal streaks for lathe/sphere.
+      const discGrain = makeDataTexture(
+        DISC_N,
+        DISC_N,
+        (i, j, px) => {
+          const dx = (i + 0.5) / DISC_N - 0.5;
+          const dy = (j + 0.5) / DISC_N - 0.5;
+          const r = Math.hypot(dx, dy);
+          const ang = Math.atan2(dy, dx);
+          const g =
+            0.72 +
+            0.28 * (0.6 * hash21(Math.floor(r * 900), 3) + 0.4 * hash21(Math.floor(r * 300), 5)) *
+              (0.94 + 0.06 * hash21(Math.floor(ang * 400), Math.floor(r * 50)));
+          px[0] = px[1] = px[2] = g * 255;
+        },
+        THREE.ClampToEdgeWrapping
+      );
+      const streakGrain = makeDataTexture(
+        512,
+        256,
+        (i, j, px) => {
+          const g =
+            (0.7 + 0.3 * (0.65 * hash21(j, 11) + 0.35 * hash21(j >> 2, 13))) * (0.94 + 0.06 * hash21(i >> 3, j));
+          px[0] = px[1] = px[2] = g * 255;
+        },
+        THREE.RepeatWrapping
+      );
+
+      const aniMats: THREE.MeshPhysicalMaterial[] = [];
+      const mkSteel = (
+        color: number,
+        roughness: number,
+        opts: { anisoMap?: THREE.Texture; grain?: THREE.Texture } = {}
+      ) => {
+        const m = new THREE.MeshPhysicalMaterial({
+          color,
+          metalness: 1,
+          roughness,
+          anisotropy: 0.92,
+          anisotropyRotation: 0,
+          roughnessMap: opts.grain ?? null,
+          anisotropyMap: opts.anisoMap ?? null,
+        });
+        aniMats.push(m);
+        return m;
+      };
+      const discTopMat = mkSteel(0xc9ced8, 0.34, { anisoMap: discAnisoMap, grain: discGrain });
+      const discSideMat = mkSteel(0xb9bec8, 0.4);
+      const latheMat = mkSteel(0xdde1e8, 0.3, { grain: streakGrain });
+      const sphereMat = mkSteel(0xe6e9ef, 0.28, { grain: streakGrain });
+
+      // ---- Geometry ----
+      const floor = new THREE.Mesh(
+        new THREE.CircleGeometry(14, 64),
+        new THREE.MeshStandardMaterial({ color: 0x0c0c12, roughness: 0.7, metalness: 0.1 })
+      );
+      floor.rotation.x = -Math.PI / 2;
+      floor.receiveShadow = true;
+      scene.add(floor);
+
+      const turntable = new THREE.Group();
+      scene.add(turntable);
+      const DISC_H = 0.3;
+      const disc = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 3.6, DISC_H, 128, 1), [discSideMat, discTopMat, discSideMat]);
+      disc.position.y = DISC_H / 2;
+      disc.castShadow = true;
+      disc.receiveShadow = true;
+      turntable.add(disc);
+
+      // Rim index marks so the (rotationally symmetric) disc visibly spins
+      const markGeo = new THREE.BoxGeometry(0.09, 0.02, 0.32);
+      const markMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xfb923c, emissiveIntensity: 2.2 });
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        const mk = new THREE.Mesh(markGeo, markMat);
+        mk.position.set(Math.cos(a) * 3.3, DISC_H + 0.011, Math.sin(a) * 3.3);
+        mk.rotation.y = -a + Math.PI / 2;
+        turntable.add(mk);
+      }
+
+      // Lathe-turned aluminium part: circumferential grooves (UV u runs around the axis)
+      const profile: Array<[number, number]> = [
+        [0.0, 0.0], [0.72, 0.0], [0.72, 0.06], [0.66, 0.1], [0.66, 0.5], [0.75, 0.55], [0.75, 1.3],
+        [0.62, 1.36], [0.62, 1.5], [0.7, 1.56], [0.7, 2.0], [0.5, 2.1], [0.0, 2.1],
+      ];
+      const lathe = new THREE.Mesh(
+        new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 96),
+        latheMat
+      );
+      lathe.position.set(-1.7, DISC_H, 0.5);
+      lathe.castShadow = true;
+      lathe.receiveShadow = true;
+      turntable.add(lathe);
+
+      // Brushed hero sphere (UV u = longitude -> brush lines along latitude)
+      const hero = new THREE.Mesh(new THREE.SphereGeometry(1.05, 96, 64), sphereMat);
+      hero.position.set(1.75, DISC_H + 1.05, 0.2);
+      hero.castShadow = true;
+      hero.receiveShadow = true;
+      turntable.add(hero);
+
+      // ---- Studio spotlights ----
+      const overhead = new THREE.SpotLight(0xffffff, 260, 0, 0.55, 0.5, 2);
+      overhead.position.set(0.5, 9, 1.5);
+      overhead.target.position.set(0, 0.5, 0);
+      overhead.castShadow = true;
+      overhead.shadow.mapSize.set(1024, 1024);
+      overhead.shadow.camera.near = 4;
+      overhead.shadow.camera.far = 16;
+      overhead.shadow.bias = -0.0004;
+      const rimWarm = new THREE.SpotLight(0xffa860, 190, 0, 0.7, 0.6, 2);
+      rimWarm.position.set(-6.5, 3.2, -4.5);
+      rimWarm.target.position.set(0, 1.0, 0);
+      const rimCool = new THREE.SpotLight(0x78b4ff, 190, 0, 0.7, 0.6, 2);
+      rimCool.position.set(6.5, 2.8, -4);
+      rimCool.target.position.set(0, 1.0, 0);
+      scene.add(overhead, overhead.target, rimWarm, rimWarm.target, rimCool, rimCool.target);
+
+      // ---- X-Ray: surface tangent (brush direction) field in RGB flow colours ----
+      const xrayU = {
+        uRot: { value: 0 },
+        uAniso: { value: 0.92 },
+      };
+      const xrayVert = `
+        varying vec3 vN;
+        varying vec3 vView;
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vView = mv.xyz;
+          vN = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * mv;
+        }
+      `;
+      const xrayFrag = `
+        uniform sampler2D tAniso;
+        uniform float uUseMap, uRot, uAniso;
+        varying vec3 vN;
+        varying vec3 vView;
+        varying vec2 vUv;
+        mat3 tangentFrame(vec3 eye_pos, vec3 surf_norm, vec2 uv) {
+          vec3 q0 = dFdx(eye_pos);
+          vec3 q1 = dFdy(eye_pos);
+          vec2 st0 = dFdx(uv);
+          vec2 st1 = dFdy(uv);
+          vec3 N = surf_norm;
+          vec3 q1perp = cross(q1, N);
+          vec3 q0perp = cross(N, q0);
+          vec3 T = q1perp * st0.x + q0perp * st1.x;
+          vec3 B = q1perp * st0.y + q0perp * st1.y;
+          float det = max(dot(T, T), dot(B, B));
+          float scale = (det == 0.0) ? 0.0 : inversesqrt(det);
+          return mat3(T * scale, B * scale, N);
+        }
+        void main() {
+          vec3 N = normalize(vN);
+          if (!gl_FrontFacing) N = -N;
+          mat3 tbn = tangentFrame(vView, N, vUv);
+          vec2 dir = vec2(cos(uRot), sin(uRot));
+          if (uUseMap > 0.5) {
+            vec2 d = normalize(2.0 * texture2D(tAniso, vUv).rg - 1.0);
+            dir = vec2(dir.x * d.x - dir.y * d.y, dir.y * d.x + dir.x * d.y);
+          }
+          vec3 Tv = tbn[0] * dir.x + tbn[1] * dir.y;
+          vec3 Tw = normalize(Tv * mat3(viewMatrix));
+          vec3 flow = 0.5 + 0.5 * Tw;
+          float lum = dot(flow, vec3(0.3333));
+          flow = clamp(mix(vec3(lum), flow, 2.4), 0.0, 1.0);
+          vec3 col = mix(vec3(0.1), flow, clamp(uAniso * 1.3, 0.0, 1.0));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `;
+      const mkXray = (map: THREE.Texture | null) =>
+        new THREE.ShaderMaterial({
+          uniforms: { ...xrayU, uUseMap: { value: map ? 1 : 0 }, tAniso: { value: map } },
+          vertexShader: xrayVert,
+          fragmentShader: xrayFrag,
+        });
+      const xrayPlain = mkXray(null);
+      const xrayDisc = mkXray(discAnisoMap);
+      const xrayMats = [xrayPlain, xrayDisc];
+      const swaps: Array<{ mesh: THREE.Mesh; normal: THREE.Material | THREE.Material[]; xray: THREE.Material | THREE.Material[] }> = [
+        { mesh: disc, normal: disc.material, xray: [xrayPlain, xrayDisc, xrayPlain] },
+        { mesh: lathe, normal: latheMat, xray: xrayPlain },
+        { mesh: hero, normal: sphereMat, xray: xrayPlain },
+      ];
+      let lastXray = false;
+
+      overlayScene = new THREE.Scene();
+      const legend = createLabelSprite(1.45, 0.2);
+      legend.setText(['BRUSH TANGENT FIELD', 'R·G·B = world X·Y·Z of the groove direction'], '#f9a8d4');
+      overlayScene.add(legend.mesh);
+      layoutOverlay = (aspect) => {
+        legend.mesh.position.set(-aspect + 0.82, 0.86, 0);
+      };
+
+      disposeExtra = () => {
+        for (const m of xrayMats) m.dispose();
+        for (const m of aniMats) m.dispose();
+        discAnisoMap.dispose();
+        discGrain.dispose();
+        streakGrain.dispose();
+      };
+
+      updateScene = (t, dt) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const strength = on ? (p.strength ?? 0.92) : 0;
+        const rotDeg = p.rotation ?? 0;
+        const rot = THREE.MathUtils.degToRad(rotDeg);
+        for (const m of aniMats) {
+          m.anisotropy = strength;
+          m.anisotropyRotation = rot;
+        }
+        xrayU.uRot.value = rot;
+        xrayU.uAniso.value = strength;
+        if (xOn !== lastXray) {
+          lastXray = xOn;
+          for (const s of swaps) s.mesh.material = xOn ? s.xray : s.normal;
+        }
+        legend.mesh.visible = xOn;
+        turntable.rotation.y += dt * 0.3;
+        overhead.position.x = 0.5 + Math.sin(t * 0.4) * 0.6;
+        return `Anisotropy ${strength.toFixed(2)} · Brush Angle ${on ? `${Math.round(rotDeg)}°` : '—'} · Specular Shape ${strength > 0.05 ? 'Stretched' : 'Isotropic'}`;
+      };
+
+    } else if (conceptId === 'normal-mapping') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x07070a);
+      floorGrid.visible = false;
+      hemi.intensity = 0.3;
+      keyLight.visible = false;
+      keyLight.castShadow = false;
+      autoOrbit = false;
+      orbit.theta = 1.35;
+      orbit.phi = 1.12;
+
+      // ---- Heightfield -> tangent-space normal maps (generated at runtime) ----
+      const BRICK_N = 1024;
+      const ROWS = 6;
+      const COLS = 3;
+      const brickHeight = (u: number, v: number): number => {
+        const row = Math.floor(v * ROWS);
+        const fu = u * COLS + (row & 1) * 0.5;
+        const bxI = Math.floor(fu);
+        const bx = fu - bxI;
+        const by = v * ROWS - row;
+        const dEdge = Math.min(Math.min(bx, 1 - bx) / COLS, Math.min(by, 1 - by) / ROWS);
+        let h = sstepJS(0.0055, 0.0215, dEdge); // recessed mortar seam -> beveled brick face
+        const brickId = (((bxI % COLS) + COLS) % COLS) + row * COLS;
+        h *= 0.88 + 0.12 * hash21(brickId, 7);
+        // stone grain (two tileable octaves)
+        h += (tileNoise(u * 48, v * 48, 48) - 0.5) * 0.1 * h + (tileNoise(u * 160, v * 160, 160) - 0.5) * 0.05 * h;
+        // metal rivets near each brick corner (small domes)
+        for (const cx of [0.12, 0.88]) {
+          for (const cy of [0.2, 0.8]) {
+            const d = Math.hypot((bx - cx) / COLS, (by - cy) / ROWS);
+            const R = 0.0085;
+            if (d < R) h += 0.55 * (1 - (d / R) * (d / R));
+          }
+        }
+        return h;
+      };
+      const brickNormal = makeNormalTexture(BRICK_N, brickHeight, 9, THREE.RepeatWrapping);
+
+      const shieldHeight = (u: number, v: number): number => {
+        const x = u - 0.5;
+        const y = v - 0.5;
+        const ax = Math.abs(x);
+        const ay = Math.abs(y);
+        let h = 0.3;
+        // raised heraldic cross
+        const barV = 1 - sstepJS(0.045, 0.065, ax);
+        const barH = 1 - sstepJS(0.045, 0.065, ay);
+        h += 0.7 * Math.max(barV, barH);
+        // diamond inlays in each quadrant
+        const dd = Math.abs(ax - 0.24) + Math.abs(ay - 0.24);
+        h += 0.5 * (1 - sstepJS(0.1, 0.125, dd)) * (ax > 0.07 && ay > 0.07 ? 1 : 0);
+        // outer frame ridge
+        h += 0.8 * (1 - sstepJS(0.006, 0.022, Math.abs(Math.max(ax, ay) - 0.42)));
+        // central boss
+        const r = Math.hypot(x, y);
+        if (r < 0.1) h += 1.1 * (1 - (r / 0.1) * (r / 0.1));
+        // 8 rivets on a ring between the cross arms
+        for (let k = 0; k < 8; k++) {
+          const a = Math.PI / 8 + (k * Math.PI) / 4;
+          const d = Math.hypot(x - Math.cos(a) * 0.31, y - Math.sin(a) * 0.31);
+          if (d < 0.022) h += 0.9 * (1 - (d / 0.022) * (d / 0.022));
+        }
+        h += (tileNoise(u * 64, v * 64, 64) - 0.5) * 0.04;
+        return h;
+      };
+      const shieldNormal = makeNormalTexture(512, shieldHeight, 8, THREE.ClampToEdgeWrapping);
+
+      const stoneMat = new THREE.MeshStandardMaterial({
+        color: 0x9d9788,
+        roughness: 0.46,
+        metalness: 0.05,
+        normalMap: brickNormal,
+        normalScale: new THREE.Vector2(1.5, 1.5),
+      });
+      const shieldMat = new THREE.MeshStandardMaterial({
+        color: 0x9aa3b4,
+        roughness: 0.34,
+        metalness: 0.65,
+        normalMap: shieldNormal,
+        normalScale: new THREE.Vector2(1.5, 1.5),
+      });
+
+      // ---- Deliberately low-poly flat-shaded geometry (~180 triangles in total) ----
+      type Part = { mesh: THREE.Mesh; shield: boolean };
+      const parts: Part[] = [];
+      const addPart = (geo: THREE.BufferGeometry, shield: boolean, x: number, y: number, z: number) => {
+        const mesh = new THREE.Mesh(geo, shield ? shieldMat : stoneMat);
+        mesh.position.set(x, y, z);
+        scene.add(mesh);
+        parts.push({ mesh, shield });
+        return mesh;
+      };
+      const TILE = 2.0;
+
+      // floor (2 tris)
+      const floorGeo = new THREE.PlaneGeometry(16, 16);
+      floorGeo.rotateX(-Math.PI / 2);
+      addPart(flatWorldUV(floorGeo, 3), false, 0, 0, 0.5);
+
+      // beveled masonry wall panel (16 tris)
+      const wallPoly: Array<[number, number]> = [[-3.5, -2.2], [3.5, -2.2], [3.5, 2.2], [-3.5, 2.2]];
+      addPart(flatWorldUV(makeBeveledSlab(wallPoly, 0.93, 0.9, 0.35), TILE), false, 0, 2.2, -2.7);
+
+      // stepped pedestal: base, collar, shaft (12 tris each) + beveled cap slab (16 tris)
+      addPart(flatWorldUV(new THREE.BoxGeometry(2.8, 0.4, 2.8), TILE), false, 0, 0.2, 0.2);
+      addPart(flatWorldUV(new THREE.BoxGeometry(2.3, 0.14, 2.3), TILE), false, 0, 0.47, 0.2);
+      addPart(flatWorldUV(new THREE.BoxGeometry(2.0, 1.0, 2.0), TILE), false, 0, 1.04, 0.2);
+      const capPoly: Array<[number, number]> = [[-1.2, -1.2], [1.2, -1.2], [1.2, 1.2], [-1.2, 1.2]];
+      const capGeo = makeBeveledSlab(capPoly, 0.9, 0.9, 0.22);
+      capGeo.rotateX(-Math.PI / 2);
+      addPart(flatWorldUV(capGeo, TILE), false, 0, 1.54, 0.2);
+
+      // two entry steps (12 tris each)
+      addPart(flatWorldUV(new THREE.BoxGeometry(3.2, 0.2, 0.6), TILE), false, 0, 0.1, 1.7);
+      addPart(flatWorldUV(new THREE.BoxGeometry(3.6, 0.1, 0.6), TILE), false, 0, 0.05, 2.3);
+
+      // flanking hexagonal pillars (24 tris each) with octahedral finials (8 tris each)
+      for (const sx of [-1, 1]) {
+        addPart(flatWorldUV(new THREE.CylinderGeometry(0.5, 0.55, 3.8, 6), TILE), false, sx * 3.1, 1.9, -1.2);
+        addPart(flatWorldUV(new THREE.OctahedronGeometry(0.4, 0), TILE), false, sx * 3.1, 4.2, -1.2);
+      }
+
+      // geometric heater shield (28 tris): standing on the pedestal cap
+      const shieldPoly: Array<[number, number]> = [
+        [-0.8, 0.95], [-0.8, 0.15], [-0.55, -0.5], [0, -0.95], [0.55, -0.5], [0.8, 0.15], [0.8, 0.95],
+      ];
+      const shieldGeo = makeBeveledSlab(shieldPoly, 0.86, 0.86, 0.14);
+      {
+        // Shield UVs span the full emblem texture (planar xy projection)
+        const pos = shieldGeo.getAttribute('position');
+        const uv = new Float32Array(pos.count * 2);
+        for (let i = 0; i < pos.count; i++) {
+          uv[i * 2] = (pos.getX(i) / 1.6) * 0.92 + 0.5;
+          uv[i * 2 + 1] = (pos.getY(i) / 1.9) * 0.92 + 0.5;
+        }
+        shieldGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+        shieldGeo.computeVertexNormals();
+      }
+      const shieldMesh = addPart(shieldGeo, true, 0, 2.72, 0.35);
+      shieldMesh.rotation.x = -0.1;
+
+      const TRI_COUNT = Math.round(parts.reduce((n, p) => n + triangleCount(p.mesh.geometry), 0));
+
+      // ---- X-Ray: raw tangent-space normal map + wireframe overlay ----
+      const mkRaw = (map: THREE.Texture) =>
+        new THREE.ShaderMaterial({
+          uniforms: { tNormal: { value: map } },
+          vertexShader: `
+            varying vec2 vUv;
+            void main() {
+              vUv = uv;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: `
+            uniform sampler2D tNormal;
+            varying vec2 vUv;
+            void main() {
+              gl_FragColor = vec4(texture2D(tNormal, vUv).rgb, 1.0);
+            }
+          `,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+        });
+      const rawStone = mkRaw(brickNormal);
+      const rawShield = mkRaw(shieldNormal);
+      const wireMat = new THREE.LineBasicMaterial({ color: 0xe0f2fe, toneMapped: false });
+      const wires: THREE.LineSegments[] = [];
+      for (const part of parts) {
+        const wire = new THREE.LineSegments(new THREE.WireframeGeometry(part.mesh.geometry), wireMat);
+        wire.visible = false;
+        part.mesh.add(wire);
+        wires.push(wire);
+      }
+      let lastXray = false;
+
+      overlayScene = new THREE.Scene();
+      const rawLabel = createLabelSprite(1.4, 0.2);
+      rawLabel.setText(['RAW NORMAL MAP  #8080FF', 'wireframe = the actual (flat) triangles'], '#c4b5fd');
+      overlayScene.add(rawLabel.mesh);
+      layoutOverlay = (aspect) => {
+        rawLabel.mesh.position.set(-aspect + 0.8, 0.86, 0);
+      };
+
+      // ---- Orbiting warm key light (grazing specular sweeps across the relief) ----
+      const keyOrbit = new THREE.PointLight(0xffb36b, 95, 0, 2);
+      scene.add(keyOrbit);
+      const bulb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.14, 12, 8),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(4, 3, 1.6) })
+      );
+      scene.add(bulb);
+      const fill = new THREE.PointLight(0x6a8cff, 10, 0, 2);
+      fill.position.set(-4, 3, 4);
+      scene.add(fill);
+      let lightAngle = 0.6;
+
+      disposeExtra = () => {
+        rawStone.dispose();
+        rawShield.dispose();
+        wireMat.dispose();
+        stoneMat.dispose();
+        shieldMat.dispose();
+        brickNormal.dispose();
+        shieldNormal.dispose();
+      };
+
+      updateScene = (_t, dt) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const ns = on ? (p.strength ?? 1.5) : 0;
+        stoneMat.normalScale.set(ns, ns);
+        shieldMat.normalScale.set(ns, ns);
+        lightAngle += (p.lightSpeed ?? 1) * dt * 0.8;
+        keyOrbit.position.set(
+          Math.cos(lightAngle) * 4.2,
+          2.4 + Math.sin(lightAngle * 0.7) * 0.9,
+          0.4 + Math.sin(lightAngle) * 4.2
+        );
+        bulb.position.copy(keyOrbit.position);
+        if (xOn !== lastXray) {
+          lastXray = xOn;
+          parts.forEach((part, i) => {
+            part.mesh.material = xOn ? (part.shield ? rawShield : rawStone) : part.shield ? shieldMat : stoneMat;
+            wires[i].visible = xOn;
+          });
+        }
+        rawLabel.mesh.visible = xOn;
+        return `Triangle Count ${TRI_COUNT} · Normal Scale ${ns.toFixed(2)} · Perturbed Normals ${on ? 'ON' : 'OFF'}`;
       };
     }
 

@@ -1355,6 +1355,183 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <circle cx="110" cy="36" r="5" fill={accent} stroke="#ffffff" strokeWidth="1.6" />
         </svg>
       )}
+
+      {/* Wave 7 · World 01 */}
+      {conceptId === 'ragdoll-active-ragdoll' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polyline points="24,58 96,58 96,46 136,46 136,34 196,34" fill="none" stroke="#3a3a4a" strokeWidth="1.6" />
+          <circle cx="116" cy="22" r="5" fill="#f4f2ee" />
+          <line x1="114" y1="27" x2="100" y2="40" stroke={accent} strokeWidth="2.4" />
+          <line x1="108" y1="32" x2="128" y2="28" stroke={accent} strokeWidth="2" />
+          <line x1="100" y1="40" x2="82" y2="52" stroke={accent} strokeWidth="2" />
+          <line x1="100" y1="40" x2="116" y2="54" stroke={accent} strokeWidth="2" />
+          <circle cx="100" cy="40" r="2.5" fill="#ffffff" />
+        </svg>
+      )}
+
+      {conceptId === 'input-dead-zones-response-curves' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="64" cy="36" r="22" fill="#131318" stroke="#3a3a4a" strokeWidth="1.4" />
+          <circle cx="64" cy="36" r="8" fill={accent} opacity="0.25" stroke={accent} strokeWidth="1.2" strokeDasharray="2 2" />
+          <circle cx="76" cy="28" r="3.5" fill={accent} />
+          <line x1="116" y1="56" x2="188" y2="16" stroke="#3a3a4a" strokeWidth="1.2" strokeDasharray="3 3" />
+          <path d="M 116 56 L 130 56 Q 162 56 188 16" fill="none" stroke={accent} strokeWidth="2.4" />
+        </svg>
+      )}
+
+      {conceptId === 'variable-reward' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="44" y="42" width="18" height="14" fill="#9896a0" opacity="0.7" />
+          <rect x="98" y="32" width="24" height="24" fill={accent} opacity="0.85" stroke="#ffffff" strokeWidth="1.4" />
+          <polygon points="110,10 114,22 106,22" fill="#facc15" />
+          <circle cx="92" cy="18" r="3" fill="#facc15" />
+          <circle cx="128" cy="18" r="3" fill="#facc15" />
+          <rect x="158" y="42" width="18" height="14" fill="#38bdf8" opacity="0.8" />
+        </svg>
+      )}
+
+      {conceptId === 'flow' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="36,58 148,12 186,12 74,58" fill={accent} opacity="0.22" />
+          <line x1="36" y1="58" x2="148" y2="12" stroke={accent} strokeWidth="1.4" strokeDasharray="3 2" />
+          <line x1="74" y1="58" x2="186" y2="12" stroke={accent} strokeWidth="1.4" strokeDasharray="3 2" />
+          <path d="M 52 54 Q 90 42 110 35 T 166 16" fill="none" stroke="#ffffff" strokeWidth="2.2" />
+          <circle cx="110" cy="35" r="4" fill={accent} />
+        </svg>
+      )}
+
+      {/* Wave 7 · World 02 */}
+      {conceptId === 'authoritative-server' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="104" y="12" width="12" height="48" fill="#3a3a4a" />
+          <rect x="52" y="28" width="16" height="16" fill={accent} />
+          <rect x="152" y="28" width="16" height="16" fill="none" stroke="#ef4444" strokeWidth="1.6" strokeDasharray="3 2" />
+          <path d="M 150 36 L 74 36 M 80 31 L 74 36 L 80 41" stroke="#ef4444" strokeWidth="2" fill="none" />
+        </svg>
+      )}
+
+      {conceptId === 'clock-synchronization' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="34" y1="20" x2="186" y2="20" stroke="#9896a0" strokeWidth="1.8" />
+          <line x1="34" y1="52" x2="186" y2="52" stroke={accent} strokeWidth="1.8" />
+          <line x1="60" y1="52" x2="96" y2="20" stroke={accent} strokeWidth="1.8" />
+          <line x1="112" y1="20" x2="148" y2="52" stroke="#22c55e" strokeWidth="1.8" />
+          <circle cx="60" cy="52" r="3" fill="#ffffff" />
+          <circle cx="96" cy="20" r="3" fill="#ffffff" />
+          <circle cx="112" cy="20" r="3" fill="#ffffff" />
+          <circle cx="148" cy="52" r="3" fill="#22c55e" />
+        </svg>
+      )}
+
+      {conceptId === 'input-to-photon-latency' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="18" width="24" height="12" fill="#9896a0" />
+          <rect x="52" y="18" width="84" height="12" fill="#ef4444" opacity="0.85" />
+          <rect x="138" y="18" width="46" height="12" fill="#f59e0b" />
+          <rect x="26" y="42" width="10" height="12" fill={accent} />
+          <rect x="38" y="42" width="26" height="12" fill="#22c55e" />
+          <rect x="66" y="42" width="14" height="12" fill="#ffffff" />
+        </svg>
+      )}
+
+      {conceptId === 'contextual-prompts' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="110" cy="40" r="24" fill={accent} opacity="0.14" stroke={accent} strokeWidth="1.4" strokeDasharray="3 2" />
+          <rect x="94" y="12" width="32" height="16" fill="#131318" stroke={accent} strokeWidth="1.8" />
+          <rect x="104" y="17" width="12" height="6" fill={accent} />
+          <circle cx="110" cy="42" r="6" fill="#f4f2ee" />
+        </svg>
+      )}
+
+      {/* Wave 7 · World 03 */}
+      {conceptId === 'physically-based-sky-atmospheric-scattering' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <defs>
+            <linearGradient id="skyAtmos" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stopColor="#0284c7" />
+              <stop offset="55%" stopColor="#f59e0b" />
+              <stop offset="100%" stopColor="#ef4444" />
+            </linearGradient>
+          </defs>
+          <rect x="26" y="10" width="168" height="40" fill="url(#skyAtmos)" />
+          <circle cx="110" cy="44" r="9" fill="#ffffff" />
+          <polygon points="26,50 68,36 106,50 152,32 194,50 194,62 26,62" fill="#131318" />
+        </svg>
+      )}
+
+      {conceptId === 'motion-blur' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="62" cy="36" r="14" fill={accent} opacity="0.15" />
+          <circle cx="82" cy="36" r="14" fill={accent} opacity="0.3" />
+          <circle cx="104" cy="36" r="14" fill={accent} opacity="0.55" />
+          <circle cx="130" cy="36" r="14" fill={accent} opacity="0.85" />
+          <circle cx="152" cy="36" r="14" fill="#ffffff" />
+        </svg>
+      )}
+
+      {conceptId === 'anisotropy' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="110" cy="36" r="22" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.6" />
+          <polygon points="110,36 86,16 134,16" fill={accent} opacity="0.7" />
+          <polygon points="110,36 86,56 134,56" fill={accent} opacity="0.7" />
+          <circle cx="110" cy="36" r="5" fill="#131318" stroke="#ffffff" strokeWidth="1.4" />
+        </svg>
+      )}
+
+      {conceptId === 'normal-mapping' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="52" y="14" width="116" height="44" fill="#8080ff" opacity="0.8" stroke="#ffffff" strokeWidth="1.4" />
+          <rect x="64" y="22" width="40" height="12" fill="#9c7aff" stroke="#5ce1e6" strokeWidth="1.2" />
+          <rect x="114" y="22" width="42" height="12" fill="#9c7aff" stroke="#5ce1e6" strokeWidth="1.2" />
+          <rect x="64" y="40" width="92" height="10" fill="#6a75ff" stroke="#ff79c6" strokeWidth="1.2" />
+        </svg>
+      )}
+
+      {/* Wave 7 · World 05 */}
+      {conceptId === 'job-system-multithreading' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3].map((row) => (
+            <g key={row}>
+              <rect x="28" y={14 + row * 12} width={38 + (row % 2) * 14} height="8" fill={accent} />
+              <rect x={72 + (row % 2) * 14} y={14 + row * 12} width="36" height="8" fill="#22c55e" />
+              <rect x={114 + (row % 2) * 14} y={14 + row * 12} width="40" height="8" fill="#f59e0b" />
+            </g>
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'dynamic-resolution-upscaling' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="30" y="18" width="60" height="36" fill={accent} opacity="0.3" stroke={accent} strokeWidth="1.6" strokeDasharray="3 2" />
+          <path d="M 96 36 L 116 36 M 110 31 L 116 36 L 110 41" stroke="#ffffff" strokeWidth="2" fill="none" />
+          <rect x="122" y="12" width="68" height="48" fill={accent} opacity="0.85" stroke="#ffffff" strokeWidth="1.6" />
+        </svg>
+      )}
+
+      {conceptId === 'variable-rate-shading-vrs' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="30" y="12" width="160" height="48" fill="#06b6d4" opacity="0.22" stroke="#06b6d4" strokeWidth="1.4" />
+          <rect x="58" y="20" width="104" height="32" fill="#f59e0b" opacity="0.32" stroke="#f59e0b" strokeWidth="1.4" />
+          <rect x="86" y="27" width="48" height="18" fill="#ef4444" opacity="0.7" stroke="#ffffff" strokeWidth="1.4" />
+        </svg>
+      )}
+
+      {conceptId === 'visual-regression-testing' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <rect
+              key={i}
+              x={34 + (i % 3) * 54}
+              y={14 + Math.floor(i / 3) * 24}
+              width="44"
+              height="18"
+              fill={i === 4 ? accent : '#1c1c24'}
+              stroke={i === 4 ? '#ffffff' : '#22c55e'}
+              strokeWidth="1.6"
+            />
+          ))}
+        </svg>
+      )}
     </div>
   );
 };

@@ -831,6 +831,140 @@ export const BUILT_UINET_CONCEPTS: UiNetConceptModule[] = [
         'Build a compass bar and minimap: compute each objective\'s bearing with atan2(dx, -dy), show (bearing − playerHeading) wrapped to ±180° on a scrolling strip with distance labels, render a fog-of-war minimap with a facing cone and edge-clamped objective pings, and offer a north-up / rotate-with-player toggle.',
     },
   },
+  {
+    id: 'authoritative-server',
+    shortName: 'Auth Server',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'strictness',
+        label: 'Server Strictness',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 100,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With a client-authoritative server, a single button press lets you sprint through solid walls and plant the flag in seconds. Flip the server to authoritative and the same cheats snap you straight back to your last legal position, with red VIOLATION REJECTED alerts piling up.',
+      whyItWorks:
+        'The client is only ever a suggestion. Each tick it sends the position it claims; the authoritative server compares that claim with its own last valid state and checks the implied speed (distance ÷ elapsed time ≤ max speed), sweeps the path against wall geometry, and rate-limits packets. A claim that fails any rule is discarded and the server sends back its own position, so the client is rubber-banded to the truth. Honest play never trips the checks; cheating costs you every cheated metre.',
+      tryThis:
+        'With Authoritative Server OFF, hit SPEEDHACK (3×) or TELEPORT THROUGH WALL and walk to the flag — the server just believes you. Turn it ON and repeat. Enable X-Ray to see the red dashed Client Claimed ghost versus the cyan Server Validated ring, and lower Server Strictness to find where each rule stops catching you.',
+      examples: ['Valorant / Riot Vanguard', 'Counter-Strike server-side movement checks', 'Overwatch', 'Fortnite dedicated servers'],
+      promptTip:
+        'Make the server authoritative over movement: clients send inputs or claimed positions with timestamps; the server validates distance against maxSpeed × dt, raycasts the path against world collision, rate-limits packets, rejects invalid moves and sends back its own position so the client reconciles (rubber-bands) to it.',
+    },
+  },
+  {
+    id: 'clock-synchronization',
+    shortName: 'Clock Sync',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'offset',
+        label: 'Initial Clock Offset',
+        min: -400,
+        max: 400,
+        step: 20,
+        defaultValue: 260,
+        unit: 'ms',
+      },
+      {
+        id: 'rtt',
+        label: 'Network RTT',
+        min: 20,
+        max: 240,
+        step: 10,
+        defaultValue: 90,
+        unit: 'ms',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Server and client argue about when the laser gate opens — by hundreds of milliseconds — until you turn sync on. Then the client clock slides into agreement and both gates open and close on exactly the same beat.',
+      whyItWorks:
+        'A client cannot read the server clock directly because every packet takes time to travel. NTP-style sync records four timestamps: t0 (client send), t1 (server receive), t2 (server send), t3 (client receive). Assuming the path is symmetric, offset = ((t1 − t0) + (t2 − t3)) / 2 and RTT = (t3 − t0) − (t2 − t1). The client keeps the lowest-RTT recent sample (least queueing noise) and slews its clock toward the server instead of jumping, so time never runs backwards.',
+      tryThis:
+        'Leave Clock Sync OFF and watch the Disagree strip light up red with the default +260 ms offset. Turn it ON and press Trigger Sync Pulse, then drag Initial Clock Offset and Network RTT. Enable X-Ray to see the t0 → t1 → t2 → t3 ladder and the offset sparkline collapse into the ±2 ms lock band.',
+      examples: ['Overwatch / Valorant server time sync', 'Rocket League', 'Source engine clock sync', 'NTP / PTP'],
+      promptTip:
+        'Add NTP-style clock sync: ping the server every second with the client send time, have the server reply with its receive and send timestamps, compute offset = ((t1−t0)+(t2−t3))/2 and RTT = (t3−t0)−(t2−t1), keep the lowest-RTT sample of the last 8, and slew the local clock toward the server instead of jumping.',
+    },
+  },
+  {
+    id: 'input-to-photon-latency',
+    shortName: 'Input-to-Photon',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'queueDepth',
+        label: 'Render Queue Depth',
+        min: 1,
+        max: 3,
+        step: 1,
+        defaultValue: 3,
+        unit: 'frames',
+      },
+      {
+        id: 'refresh',
+        label: 'Display Refresh',
+        min: 60,
+        max: 240,
+        step: 12,
+        defaultValue: 60,
+        unit: 'Hz',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With a buffered pipeline, the muzzle flash lands almost a tenth of a second after your click — shooting feels sluggish and detached. Switch to the low-latency pipeline and the flash appears so quickly it feels attached to your finger.',
+      whyItWorks:
+        'Latency is the sum of every stage between input and light: input polling (125 Hz = up to 8 ms), the sim tick, a CPU/GPU render queue that holds up to 3 frames, GPU time, then the VSync wait and scanout. Low-latency pipelines poll at 1000 Hz, submit just in time with a 1-frame queue, and scan out immediately (VRR / tearing allowed), cutting the whole chain to a handful of frames-worth of milliseconds. A higher refresh rate shrinks every frame-sized stage.',
+      tryThis:
+        'Click the range with Low-Latency OFF and read the Total Latency (~86–105 ms), then turn it ON (~14–22 ms) and click again. In buffered mode drop Render Queue Depth to 1 and raise Display Refresh to 240 Hz. Enable X-Ray to see the Gantt bar and which stage is the bottleneck.',
+      examples: ['NVIDIA Reflex', 'AMD Anti-Lag', 'Counter-Strike 2', 'Valorant', 'Fighting games (frame-perfect inputs)'],
+      promptTip:
+        'Cut input-to-photon latency: poll input at 1000 Hz on its own thread, sample input as late as possible in the frame, limit the render queue to one frame (just-in-time submission), avoid VSync buffering with VRR or tearing, and measure click-to-photon with a high-speed camera or LDAT.',
+    },
+  },
+  {
+    id: 'contextual-prompts',
+    shortName: 'Context Prompts',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'radius',
+        label: 'Trigger Radius',
+        min: 40,
+        max: 130,
+        step: 5,
+        defaultValue: 75,
+        unit: 'px',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: a wall of a dozen keybinds sits on screen the whole time, whether anything is nearby or not, and you have to hunt for the right one. ON: the HUD is clean, and one crisp prompt blooms exactly where you need it, right above the thing you can use.',
+      whyItWorks:
+        'Showing only relevant actions keeps the player\'s working memory free. Each frame the game finds the nearest interactable inside a proximity radius and anchors one prompt to it in world space; leave the radius and it fades out. A single interact key (E) replaces a dozen memorised binds, and the prompt text doubles as the label so no tutorial is needed.',
+      tryThis:
+        'Walk around the base camp with Contextual Prompts OFF and try to use the terminal, airlock, crate and campfire. Switch it ON and walk up to each — press E or click the prompt. Drag Trigger Radius from 40 to 130 px, and enable X-Ray to see each trigger circle, the distance readouts, and the HUD element count drop from 13 to 1.',
+      examples: ['The Last of Us', 'Destiny 2', 'Zelda: Breath of the Wild', 'Fallout 4', 'Hades'],
+      promptTip:
+        'Add context-sensitive interaction prompts: every frame find the nearest interactable within a trigger radius, show exactly one world-anchored prompt with its key and verb (e.g. "[E] HACK TERMINAL"), fade it in/out, bind every interaction to one shared interact key, and hide the prompt the moment the player leaves range.',
+    },
+  },
 ];
 
 export const BUILT_UINET_MAP = new Map<string, UiNetConceptModule>(

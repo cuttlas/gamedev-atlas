@@ -9364,6 +9364,1848 @@ const MinimapCompassLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 };
 
 /* ============================================================================
+   WAVE 7 LABS: Authoritative Server, Clock Synchronization, Input-to-Photon Latency, Contextual Prompts
+   ============================================================================ */
+const W7_RED = '#f45b7a';
+const W7_GREEN = '#34d399';
+const W7_AMBER = '#f5b82e';
+const W7_TEAL = '#14B8A6';
+const W7_MONO = '"JetBrains Mono", monospace';
+const W7_PIX = '"Silkscreen", monospace';
+const W7_HEAD = '"Chakra Petch", sans-serif';
+
+const w7Text = (
+  ctx: CanvasRenderingContext2D,
+  s: string,
+  x: number,
+  y: number,
+  font: string,
+  color: string,
+  align: CanvasTextAlign = 'left'
+) => {
+  ctx.font = font;
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.fillText(s, x, y);
+  ctx.textAlign = 'left';
+};
+
+const w7Clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+
+/* ----------------------------------------------------------------------------
+   LAB 26: AUTHORITATIVE SERVER (client-claimed positions vs server-validated state)
+   ---------------------------------------------------------------------------- */
+interface AsRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+type AsRuleState = 'idle' | 'pass' | 'fail' | 'off' | 'skipped';
+
+const AS_W = 640;
+const AS_H = 340;
+const AS_R = 9;
+const AS_SPEED = 150; // px/s legal max
+const AS_DT = 1 / 60;
+const AS_RATE_MAX = 45; // packets / second
+const AS_WALLS: AsRect[] = [
+  { x: 190, y: 0, w: 18, h: 230 },
+  { x: 380, y: 110, w: 18, h: 230 },
+];
+const AS_SPAWN = { x: 50, y: 170 };
+const AS_FLAG = { x: 590, y: 170 };
+
+const asHitsRect = (cx: number, cy: number, r: number, b: AsRect) => {
+  const nx = Math.max(b.x, Math.min(cx, b.x + b.w));
+  const ny = Math.max(b.y, Math.min(cy, b.y + b.h));
+  return (cx - nx) * (cx - nx) + (cy - ny) * (cy - ny) < r * r;
+};
+const asBlocked = (x: number, y: number, r: number) =>
+  x < r || y < r || x > AS_W - r || y > AS_H - r || AS_WALLS.some((b) => asHitsRect(x, y, r, b));
+
+const AuthoritativeServerLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const strictness = params.strictness ?? 100;
+  const propsRef = useRef({ enabled, strictness, xray, onReadout });
+  propsRef.current = { enabled, strictness, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const keys = attachNetKeys();
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = 'default';
+
+    const client = { x: AS_SPAWN.x, y: AS_SPAWN.y, fx: 1, fy: 0 };
+    const server = { x: AS_SPAWN.x, y: AS_SPAWN.y, lastValidT: 0 };
+    let speedhack = false;
+    let teleportPending = false;
+    let simT = 0;
+    let acc = 0;
+    let stepN = 0;
+    let lastOn = propsRef.current.enabled;
+    let tainted = false;
+    let violations = 0;
+    let lastIncidentT = -9;
+    let lastCorrectionT = -9;
+    let lastBadAcceptT = -9;
+    let lastViolationAt = -9999;
+    let rbFlash = { t: -9, x: 0, y: 0 };
+    let flag = { t: -1, legit: true };
+    let btns: NetBtn[] = [];
+    const pktTimes: number[] = [];
+    const corrections: { at: number; x: number; y: number }[] = [];
+    const log: { text: string; detail: string; kind: 'bad' | 'warn' | 'ok' }[] = [];
+    const rules: Record<'speed' | 'wall' | 'rate', { state: AsRuleState; val: string }> = {
+      speed: { state: 'idle', val: '—' },
+      wall: { state: 'idle', val: '—' },
+      rate: { state: 'idle', val: '—' },
+    };
+    const trail: { x: number; y: number; t: number }[] = [];
+
+    const pushLog = (text: string, detail: string, kind: 'bad' | 'warn' | 'ok') => {
+      log.unshift({ text, detail, kind });
+      if (log.length > 6) log.pop();
+    };
+
+    const evaluate = (px: number, py: number, t: number, strict: number) => {
+      const tol = 1.15 + (1 - strict) * 3.5;
+      const dt = w7Clamp(t - server.lastValidT, 1 / 120, 0.1);
+      const dist = Math.hypot(px - server.x, py - server.y);
+      const maxSpd = AS_SPEED * tol;
+      const speedFail = dist > maxSpd * dt + 0.01;
+      let wallFail = false;
+      const n = Math.ceil(dist / 2);
+      for (let i = 1; i <= n && !wallFail; i++) {
+        const k = i / n;
+        if (asBlocked(server.x + (px - server.x) * k, server.y + (py - server.y) * k, AS_R - 1.5)) wallFail = true;
+      }
+      return { speed: dist / dt, maxSpd, speedFail, wallFail };
+    };
+
+    const receive = (px: number, py: number, t: number, on: boolean, strict: number) => {
+      pktTimes.push(t);
+      while (pktTimes.length && t - pktTimes[0] > 1) pktTimes.shift();
+      const base = evaluate(px, py, t, 1);
+      if (!on) {
+        if (base.speedFail || base.wallFail) {
+          tainted = true;
+          if (t - lastBadAcceptT > 0.5) {
+            lastBadAcceptT = t;
+            pushLog(
+              'ILLEGAL MOVE ACCEPTED',
+              base.wallFail ? 'trusted client · passed through wall' : `trusted client · ${Math.round(base.speed)} px/s`,
+              'warn'
+            );
+          }
+        }
+        server.x = px;
+        server.y = py;
+        server.lastValidT = t;
+        rules.speed = { state: 'skipped', val: 'NOT CHECKED' };
+        rules.wall = { state: 'skipped', val: 'NOT CHECKED' };
+        rules.rate = { state: 'skipped', val: 'NOT CHECKED' };
+        return;
+      }
+      const cur = strict === 1 ? base : evaluate(px, py, t, strict);
+      const speedOn = strict > 0.05;
+      const wallOn = strict > 0.25;
+      const rateOn = strict > 0.5;
+      const speedBad = speedOn && cur.speedFail;
+      const wallBad = wallOn && cur.wallFail;
+      const rateBad = rateOn && pktTimes.length > AS_RATE_MAX;
+      rules.speed = {
+        state: !speedOn ? 'off' : speedBad ? 'fail' : 'pass',
+        val: speedOn ? `${Math.round(cur.speed)} / ${Math.round(cur.maxSpd)} px/s` : 'DISABLED',
+      };
+      rules.wall = {
+        state: !wallOn ? 'off' : wallBad ? 'fail' : 'pass',
+        val: wallOn ? (wallBad ? 'WALL HIT' : 'PATH CLEAR') : 'DISABLED',
+      };
+      rules.rate = {
+        state: !rateOn ? 'off' : rateBad ? 'fail' : 'pass',
+        val: rateOn ? `${pktTimes.length} / ${AS_RATE_MAX} pps` : 'DISABLED',
+      };
+      if (speedBad || wallBad || rateBad) {
+        if (t - lastIncidentT > 0.35) {
+          lastIncidentT = t;
+          violations += 1;
+          lastViolationAt = performance.now();
+          const why: string[] = [];
+          if (speedBad) why.push(`MAX_SPEED ${Math.round(cur.speed)}>${Math.round(cur.maxSpd)}`);
+          if (wallBad) why.push('WALL_RAYCAST');
+          if (rateBad) why.push(`RATE ${pktTimes.length}>${AS_RATE_MAX}`);
+          pushLog('VIOLATION REJECTED', `${why.join(' + ')} → rubber-band`, 'bad');
+        }
+        if (t - lastCorrectionT > 0.12) {
+          lastCorrectionT = t;
+          corrections.push({ at: t + 0.1, x: server.x, y: server.y });
+        }
+        return;
+      }
+      server.x = px;
+      server.y = py;
+      server.lastValidT = t;
+      if (base.speedFail || base.wallFail) tainted = true; // tolerance let a real cheat through
+    };
+
+    const unstick = () => {
+      if (!asBlocked(client.x, client.y, AS_R)) return;
+      for (let rad = 2; rad < 240; rad += 2) {
+        for (let k = 0; k < 16; k++) {
+          const a = (k / 16) * Math.PI * 2;
+          const nx = client.x + Math.cos(a) * rad;
+          const ny = client.y + Math.sin(a) * rad;
+          if (!asBlocked(nx, ny, AS_R)) {
+            client.x = nx;
+            client.y = ny;
+            return;
+          }
+        }
+      }
+    };
+
+    const doTeleport = () => {
+      let tx = client.x + client.fx * 180;
+      let ty = client.y + client.fy * 180;
+      tx = w7Clamp(tx, AS_R, AS_W - AS_R);
+      ty = w7Clamp(ty, AS_R, AS_H - AS_R);
+      for (let i = 0; i < 40 && asBlocked(tx, ty, AS_R); i++) {
+        tx = w7Clamp(tx + client.fx * 2, AS_R, AS_W - AS_R);
+        ty = w7Clamp(ty + client.fy * 2, AS_R, AS_H - AS_R);
+      }
+      client.x = tx;
+      client.y = ty;
+      teleportPending = true;
+    };
+
+    const resetRun = () => {
+      client.x = server.x = AS_SPAWN.x;
+      client.y = server.y = AS_SPAWN.y;
+      server.lastValidT = simT;
+      tainted = false;
+      flag = { t: -1, legit: true };
+      corrections.length = 0;
+      pktTimes.length = 0;
+    };
+
+    const step = (on: boolean, strict: number) => {
+      simT += AS_DT;
+      stepN += 1;
+      if (on !== lastOn) {
+        lastOn = on;
+        pktTimes.length = 0;
+        server.lastValidT = simT;
+        corrections.length = 0;
+        if (on && asBlocked(server.x, server.y, AS_R)) {
+          resetRun();
+          pushLog('SERVER RESYNC', 'invalid state · respawned', 'ok');
+        }
+      }
+      while (corrections.length && corrections[0].at <= simT) {
+        const c = corrections.shift()!;
+        client.x = c.x;
+        client.y = c.y;
+        rbFlash = { t: simT, x: c.x, y: c.y };
+      }
+      if (flag.t >= 0) {
+        if (simT - flag.t > 2.6) resetRun();
+        return;
+      }
+      const ax = keys.axis();
+      let mx = ax.dx;
+      let my = ax.dy;
+      const m = Math.hypot(mx, my);
+      if (!speedhack) unstick();
+      if (m > 0) {
+        mx /= m;
+        my /= m;
+        client.fx = mx;
+        client.fy = my;
+        const sp = AS_SPEED * (speedhack ? 3 : 1) * AS_DT;
+        const nx = client.x + mx * sp;
+        if (speedhack) client.x = w7Clamp(nx, AS_R, AS_W - AS_R);
+        else if (!asBlocked(nx, client.y, AS_R)) client.x = nx;
+        const ny = client.y + my * sp;
+        if (speedhack) client.y = w7Clamp(ny, AS_R, AS_H - AS_R);
+        else if (!asBlocked(client.x, ny, AS_R)) client.y = ny;
+        trail.push({ x: client.x, y: client.y, t: simT });
+      }
+      while (trail.length && simT - trail[0].t > 0.35) trail.shift();
+      if (speedhack || teleportPending || stepN % 2 === 0) {
+        teleportPending = false;
+        receive(client.x, client.y, simT, on, strict);
+      }
+      if (Math.hypot(server.x - AS_FLAG.x, server.y - AS_FLAG.y) < 22) {
+        flag = { t: simT, legit: !tainted };
+        pushLog(
+          tainted ? 'FLAG CLAIMED ILLEGALLY' : 'FLAG CAPTURED FAIRLY',
+          tainted ? 'server trusted the cheater' : 'every move validated',
+          tainted ? 'bad' : 'ok'
+        );
+      }
+    };
+
+    const onDown = (e: PointerEvent) => {
+      const pt = netPointerLocal(canvas, e);
+      const b = netBtnAt(btns, pt.x, pt.y);
+      if (!b) return;
+      if (b.id === 'speed') {
+        speedhack = !speedhack;
+        soundEngine.playKnobTick(speedhack ? 1 : 0.5);
+      } else if (b.id === 'tele') {
+        doTeleport();
+        soundEngine.playKnobTick(1);
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+
+    const loop = (now: number) => {
+      const { enabled: on, strictness: sPct, xray: xOn, onReadout: report } = propsRef.current;
+      const strict = w7Clamp(sPct / 100, 0, 1);
+      const { w, h } = netPrep(canvas, ctx);
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      acc += dt;
+      let guard = 0;
+      while (acc >= AS_DT && guard++ < 6) {
+        acc -= AS_DT;
+        step(on, strict);
+      }
+      if (acc > AS_DT * 6) acc = 0;
+
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · AUTHORITATIVE SERVER',
+        'ANTI-CHEAT ARENA',
+        'WASD / Arrows — reach the flag. Then try the cheats: who decides where you really are?'
+      );
+
+      // layout
+      const panelW = Math.min(260, Math.max(200, w * 0.3));
+      const areaX = 14;
+      const areaY = 122;
+      const areaW = Math.max(160, w - panelW - 40);
+      const areaH = Math.max(120, h - areaY - 36);
+      const sc = Math.min(areaW / AS_W, areaH / AS_H);
+      const ox = areaX + (areaW - AS_W * sc) / 2;
+      const oy = areaY + (areaH - AS_H * sc) / 2;
+      const X = (x: number) => ox + x * sc;
+      const Y = (y: number) => oy + y * sc;
+
+      // cheat buttons
+      const bw1 = 150;
+      const bw2 = 214;
+      btns = [
+        { id: 'speed', x: 14, y: 84, w: bw1, h: 26 },
+        { id: 'tele', x: 14 + bw1 + 8, y: 84, w: bw2, h: 26 },
+      ];
+      netDrawBtn(ctx, btns[0], speedhack ? 'SPEEDHACK (3×) · ON' : 'SPEEDHACK (3×)', speedhack, W7_RED);
+      netDrawBtn(ctx, btns[1], 'TELEPORT THROUGH WALL', false, W7_RED);
+      w7Text(
+        ctx,
+        on ? 'SERVER VALIDATES EVERY PACKET' : 'SERVER TRUSTS THE CLIENT',
+        14 + bw1 + bw2 + 22,
+        101,
+        `700 10px ${W7_PIX}`,
+        on ? NET_CYAN : W7_RED
+      );
+
+      // arena
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(ox, oy, AS_W * sc, AS_H * sc);
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ox + 0.5, oy + 0.5, AS_W * sc - 1, AS_H * sc - 1);
+      ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+      for (let gx = 0; gx <= AS_W; gx += 40) {
+        ctx.beginPath();
+        ctx.moveTo(X(gx), Y(0));
+        ctx.lineTo(X(gx), Y(AS_H));
+        ctx.stroke();
+      }
+      for (let gy = 0; gy <= AS_H; gy += 40) {
+        ctx.beginPath();
+        ctx.moveTo(X(0), Y(gy));
+        ctx.lineTo(X(AS_W), Y(gy));
+        ctx.stroke();
+      }
+      AS_WALLS.forEach((b) => {
+        ctx.fillStyle = NET_PANEL_2;
+        ctx.fillRect(X(b.x), Y(b.y), b.w * sc, b.h * sc);
+        ctx.strokeStyle = '#8b8b9c';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(X(b.x) + 0.5, Y(b.y) + 0.5, b.w * sc - 1, b.h * sc - 1);
+        ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+        for (let yy = b.y; yy < b.y + b.h; yy += 14) {
+          ctx.beginPath();
+          ctx.moveTo(X(b.x), Y(yy));
+          ctx.lineTo(X(b.x + b.w), Y(yy + 10));
+          ctx.stroke();
+        }
+      });
+      // spawn + flag
+      ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.arc(X(AS_SPAWN.x), Y(AS_SPAWN.y), 16 * sc, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      w7Text(ctx, 'SPAWN', X(AS_SPAWN.x), Y(AS_SPAWN.y) + 30 * sc, `700 9px ${W7_PIX}`, 'rgba(220,218,226,0.5)', 'center');
+      const fx = X(AS_FLAG.x);
+      const fy = Y(AS_FLAG.y);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(fx, fy + 14 * sc);
+      ctx.lineTo(fx, fy - 18 * sc);
+      ctx.stroke();
+      ctx.fillStyle = W7_AMBER;
+      ctx.beginPath();
+      ctx.moveTo(fx, fy - 18 * sc);
+      ctx.lineTo(fx + 20 * sc, fy - 11 * sc);
+      ctx.lineTo(fx, fy - 4 * sc);
+      ctx.closePath();
+      ctx.fill();
+      w7Text(ctx, 'GOAL', fx, fy + 28 * sc, `700 9px ${W7_PIX}`, W7_AMBER, 'center');
+
+      // speed trail
+      if (speedhack) {
+        trail.forEach((p) => {
+          ctx.fillStyle = `rgba(244,91,122,${Math.max(0, 0.5 - (simT - p.t) * 1.4)})`;
+          ctx.beginPath();
+          ctx.arc(X(p.x), Y(p.y), AS_R * sc, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+      // rubber-band flash
+      const rbAge = simT - rbFlash.t;
+      if (rbAge >= 0 && rbAge < 0.5) {
+        ctx.strokeStyle = `rgba(6,182,212,${1 - rbAge / 0.5})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(X(rbFlash.x), Y(rbFlash.y), (AS_R + rbAge * 70) * sc, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      if (xOn) {
+        // server validated position: solid cyan; client claim: red dashed ghost
+        ctx.strokeStyle = 'rgba(244,91,122,0.6)';
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(X(server.x), Y(server.y));
+        ctx.lineTo(X(client.x), Y(client.y));
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = W7_RED;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(X(client.x), Y(client.y), (AS_R + 3) * sc, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        w7Text(ctx, 'CLIENT CLAIMED', X(client.x), Y(client.y) - 16 * sc, `700 9px ${W7_PIX}`, W7_RED, 'center');
+        ctx.fillStyle = 'rgba(6,182,212,0.25)';
+        ctx.beginPath();
+        ctx.arc(X(server.x), Y(server.y), AS_R * sc, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = NET_CYAN;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(X(server.x), Y(server.y), AS_R * sc, 0, Math.PI * 2);
+        ctx.stroke();
+        w7Text(ctx, 'SERVER VALIDATED', X(server.x), Y(server.y) + 22 * sc, `700 9px ${W7_PIX}`, NET_CYAN, 'center');
+      }
+      // the player as the screen shows it (client position)
+      ctx.fillStyle = speedhack ? W7_RED : '#ffffff';
+      ctx.strokeStyle = '#050507';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(X(client.x), Y(client.y), AS_R * sc, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // flag result banner
+      if (flag.t >= 0) {
+        const bx = ox + (AS_W * sc) / 2;
+        const by = oy + (AS_H * sc) / 2;
+        ctx.fillStyle = 'rgba(9,9,12,0.88)';
+        ctx.fillRect(bx - 200, by - 30, 400, 60);
+        ctx.strokeStyle = flag.legit ? W7_GREEN : W7_RED;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(bx - 199.5, by - 29.5, 399, 59);
+        w7Text(
+          ctx,
+          flag.legit ? 'FLAG CAPTURED — LEGITIMATELY' : 'FLAG CLAIMED — ILLEGALLY!',
+          bx,
+          by - 4,
+          `700 18px ${W7_HEAD}`,
+          flag.legit ? W7_GREEN : W7_RED,
+          'center'
+        );
+        w7Text(
+          ctx,
+          flag.legit ? 'every packet passed server validation' : 'the server blindly trusted the client position',
+          bx,
+          by + 16,
+          `600 11px ${W7_MONO}`,
+          'rgba(220,218,226,0.85)',
+          'center'
+        );
+      }
+
+      // ---- right panel: log + rules
+      const px = w - panelW - 14;
+      const py = areaY;
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(px, py, panelW, areaH);
+      ctx.strokeStyle = NET_LINE;
+      ctx.strokeRect(px + 0.5, py + 0.5, panelW - 1, areaH - 1);
+      w7Text(ctx, 'SERVER LOG', px + 10, py + 18, `700 10px ${W7_PIX}`, NET_CYAN);
+      let ly = py + 36;
+      if (!on && log.length === 0) {
+        w7Text(ctx, 'NO VALIDATION RUNNING', px + 10, ly, `700 11px ${W7_MONO}`, W7_AMBER);
+        w7Text(ctx, 'packets accepted as-is', px + 10, ly + 14, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.6)');
+        ly += 34;
+      } else if (log.length === 0) {
+        w7Text(ctx, 'ALL CLEAR — no violations', px + 10, ly, `700 11px ${W7_MONO}`, W7_GREEN);
+        ly += 22;
+      }
+      const maxLog = xOn ? 3 : 6;
+      log.slice(0, maxLog).forEach((e, i) => {
+        const col = e.kind === 'bad' ? W7_RED : e.kind === 'warn' ? W7_AMBER : W7_GREEN;
+        ctx.fillStyle = col;
+        ctx.globalAlpha = i === 0 ? 0.18 : 0.08;
+        ctx.fillRect(px + 6, ly - 12, panelW - 12, 32);
+        ctx.globalAlpha = 1;
+        ctx.fillRect(px + 6, ly - 12, 2, 32);
+        w7Text(ctx, e.text, px + 14, ly, `700 11px ${W7_MONO}`, col);
+        const detail = e.detail.length > 30 ? e.detail.slice(0, 29) + '…' : e.detail;
+        w7Text(ctx, detail, px + 14, ly + 14, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.7)');
+        ly += 38;
+      });
+      if (xOn) {
+        const ry = py + areaH - 112;
+        ctx.strokeStyle = NET_LINE;
+        ctx.beginPath();
+        ctx.moveTo(px + 8, ry - 12);
+        ctx.lineTo(px + panelW - 8, ry - 12);
+        ctx.stroke();
+        w7Text(ctx, 'ANTI-CHEAT RULES', px + 10, ry + 2, `700 10px ${W7_PIX}`, NET_CYAN);
+        const rows: { name: string; key: 'speed' | 'wall' | 'rate' }[] = [
+          { name: 'MAX_SPEED', key: 'speed' },
+          { name: 'WALL_RAYCAST', key: 'wall' },
+          { name: 'RATE_LIMIT', key: 'rate' },
+        ];
+        rows.forEach((r, i) => {
+          const st = rules[r.key];
+          const yy = ry + 24 + i * 28;
+          const col =
+            st.state === 'fail' ? W7_RED : st.state === 'pass' ? W7_GREEN : st.state === 'skipped' ? W7_AMBER : '#6b6b7a';
+          ctx.fillStyle = col;
+          ctx.fillRect(px + 10, yy - 9, 10, 10);
+          const mark = st.state === 'fail' ? '✗' : st.state === 'pass' ? '✓' : '–';
+          w7Text(ctx, `${mark} ${r.name}`, px + 26, yy, `700 11px ${W7_MONO}`, col);
+          w7Text(ctx, st.val, px + 26, yy + 12, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.65)');
+        });
+      }
+
+      // telemetry
+      const recent = performance.now() - lastViolationAt < 700;
+      const status = !on ? 'TRUSTING CLIENT' : recent ? 'REJECTING' : 'VALIDATING';
+      const authority = on ? 'SERVER' : 'CLIENT';
+      ctx.font = `600 12px ${W7_MONO}`;
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(
+        `AUTHORITY ${authority}   VIOLATIONS BLOCKED ${violations}   SERVER ${status}${speedhack ? '   ⚠ SPEEDHACK' : ''}`,
+        18,
+        h - 14
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`AUTHORITY ${authority} · BLOCKED ${violations} · ${status}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+      keys.detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 27: CLOCK SYNCHRONIZATION (NTP-style 4-timestamp exchange + clock slewing)
+   ---------------------------------------------------------------------------- */
+const CS_PERIOD = 2400; // ms, gate cycle
+const CS_OPEN = 1000; // ms the gate is open per cycle
+const CS_DRIFT = 0.0012; // client clock runs 1.2 ms/s fast
+const CS_TAU = 250; // ms, slew time constant (accelerated for the demo)
+
+interface CsPing {
+  T0: number;
+  T1: number;
+  T2: number;
+  T3: number;
+  t0: number;
+  t1: number;
+  t2: number;
+  t3: number;
+  off0: number;
+  d2: number;
+  raw: number;
+  rtt: number;
+  phase: 0 | 1 | 2 | 3;
+}
+interface CsSample {
+  theta: number;
+  off3: number;
+  rtt: number;
+}
+
+const csGateOpen = (tRel: number) => ((tRel % CS_PERIOD) + CS_PERIOD) % CS_PERIOD < CS_OPEN;
+const csSgn = (v: number, d = 1) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(d)}`;
+
+const ClockSyncLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const offset = params.offset ?? 260;
+  const rtt = params.rtt ?? 90;
+  const propsRef = useRef({ enabled, offset, rtt, xray, onReadout });
+  propsRef.current = { enabled, offset, rtt, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = 'default';
+
+    const S0 = performance.now();
+    let simT = S0;
+    let clientOff = propsRef.current.offset; // C − S (ms)
+    let lastOffsetSlider = propsRef.current.offset;
+    let lastOn = propsRef.current.enabled;
+    let pending = 0;
+    let nextAuto = S0 + 400;
+    let lastHist = S0;
+    let cur: CsPing | null = null;
+    let pulseAt = -9999;
+    let denyAt = -9999;
+    let estRtt = NaN;
+    const inflight: { at: number; kind: 'srv' | 'cli'; ping: CsPing }[] = [];
+    const samples: CsSample[] = [];
+    const hist: { S: number; off: number }[] = [];
+    let btns: NetBtn[] = [];
+
+    const sendPing = (T: number, rttMs: number) => {
+      const e1 = Math.random() * 0.05 * rttMs;
+      const e2 = Math.random() * 0.05 * rttMs;
+      const d1 = rttMs / 2 + e1;
+      const d2 = rttMs / 2 + e2;
+      const ping: CsPing = {
+        T0: T,
+        T1: T + d1,
+        T2: T + d1 + 1,
+        T3: T + d1 + 1 + d2,
+        t0: T + clientOff,
+        t1: 0,
+        t2: 0,
+        t3: 0,
+        off0: clientOff,
+        d2,
+        raw: NaN,
+        rtt: NaN,
+        phase: 0,
+      };
+      cur = ping;
+      inflight.push({ at: ping.T1, kind: 'srv', ping });
+    };
+
+    const micro = (T: number, on: boolean, rttMs: number) => {
+      clientOff += CS_DRIFT;
+      if (Math.abs(pending) > 0.0005) {
+        const a = pending * (1 - Math.exp(-1 / CS_TAU));
+        clientOff += a;
+        pending -= a;
+      }
+      if (on && T >= nextAuto) {
+        nextAuto = T + 1000;
+        sendPing(T, rttMs);
+      }
+      for (let i = inflight.length - 1; i >= 0; i--) {
+        const ev = inflight[i];
+        if (ev.at > T) continue;
+        inflight.splice(i, 1);
+        const p = ev.ping;
+        if (ev.kind === 'srv') {
+          p.t1 = p.T1 - S0; // server true clock
+          p.t2 = p.T2 - S0;
+          p.phase = 1;
+          inflight.push({ at: p.T3, kind: 'cli', ping: p });
+        } else {
+          p.t3 = T + clientOff - S0;
+          const off3 = clientOff;
+          const t0r = p.t0 - S0;
+          const raw = (p.t1 - t0r + (p.t2 - p.t3)) / 2;
+          const flight = off3 - p.off0;
+          const theta = raw - flight / 2;
+          const rttM = p.t3 - t0r - flight - (p.t2 - p.t1);
+          p.raw = raw;
+          p.rtt = rttM;
+          p.phase = 3;
+          if (propsRef.current.enabled) {
+            samples.push({ theta, off3, rtt: rttM });
+            if (samples.length > 8) samples.shift();
+            let best = samples[0];
+            samples.forEach((s) => {
+              if (s.rtt < best.rtt) best = s;
+            });
+            pending = best.theta - (clientOff - best.off3);
+            estRtt = best.rtt;
+          }
+        }
+      }
+      if (T - lastHist >= 50) {
+        lastHist = T;
+        hist.push({ S: T, off: clientOff });
+        if (hist.length > 240) hist.shift();
+      }
+    };
+
+    const onDown = (e: PointerEvent) => {
+      const pt = netPointerLocal(canvas, e);
+      const b = netBtnAt(btns, pt.x, pt.y);
+      if (!b || b.id !== 'pulse') return;
+      if (propsRef.current.enabled) {
+        sendPing(performance.now(), propsRef.current.rtt);
+        pulseAt = performance.now();
+        soundEngine.playKnobTick(1);
+      } else {
+        denyAt = performance.now();
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    let rafId = 0;
+    let frame = 0;
+
+    const loop = (now: number) => {
+      const { enabled: on, offset: offSlider, rtt: rttMs, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+      if (offSlider !== lastOffsetSlider) {
+        lastOffsetSlider = offSlider;
+        clientOff = offSlider;
+        pending = 0;
+        samples.length = 0;
+        estRtt = NaN;
+      }
+      if (on !== lastOn) {
+        lastOn = on;
+        if (on) nextAuto = Math.max(simT, now) + 300;
+      }
+      if (now - simT > 300) simT = now - 300;
+      while (simT + 1 <= now) {
+        simT += 1;
+        micro(simT, on, rttMs);
+      }
+
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · CLOCK SYNCHRONIZATION',
+        'LASER GATE TIMING',
+        'Two clocks, one gate schedule. The gate must open at the same instant for server and client.'
+      );
+
+      const err = clientOff;
+      const locked = Math.abs(err) < 2;
+      btns = [{ id: 'pulse', x: 14, y: 84, w: 190, h: 26 }];
+      netDrawBtn(ctx, btns[0], 'TRIGGER SYNC PULSE', on && now - pulseAt < 500, NET_CYAN);
+      const denied = now - denyAt < 1600;
+      w7Text(
+        ctx,
+        denied
+          ? 'SYNC DISABLED — client trusts its own clock'
+          : on
+            ? 'NTP-STYLE SYNC · auto-ping every 1.0 s'
+            : 'SYNC OFF · client runs on its drifted local clock',
+        218,
+        101,
+        `700 10px ${W7_PIX}`,
+        denied ? W7_RED : on ? NET_CYAN : W7_AMBER
+      );
+
+      const top = 122;
+      const gap = 28;
+      const colW = Math.max(140, (w - 28 - gap) / 2);
+      const colH = xOn ? Math.min(178, Math.max(136, h * 0.3)) : Math.min(210, Math.max(150, h * 0.36));
+      const sRel = now - S0;
+      const cRel = sRel + clientOff;
+
+      const drawCol = (x: number, title: string, tRel: number, color: string) => {
+        ctx.fillStyle = NET_PANEL;
+        ctx.fillRect(x, top, colW, colH);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 0.5, top + 0.5, colW - 1, colH - 1);
+        w7Text(ctx, title, x + 12, top + 18, `700 10px ${W7_PIX}`, color);
+        const secs = tRel / 1000;
+        w7Text(ctx, `${secs.toFixed(3)} s`, x + 12, top + 50, `700 28px ${W7_HEAD}`, '#ffffff');
+        // loop bar
+        const bx = x + 12;
+        const bwid = colW - 24;
+        const by = top + 64;
+        ctx.fillStyle = NET_PANEL_2;
+        ctx.fillRect(bx, by, bwid, 14);
+        ctx.fillStyle = 'rgba(52,211,153,0.4)';
+        ctx.fillRect(bx, by, (CS_OPEN / CS_PERIOD) * bwid, 14);
+        ctx.fillStyle = 'rgba(244,91,122,0.28)';
+        ctx.fillRect(bx + (CS_OPEN / CS_PERIOD) * bwid, by, bwid - (CS_OPEN / CS_PERIOD) * bwid, 14);
+        const ph = ((tRel % CS_PERIOD) + CS_PERIOD) % CS_PERIOD;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(bx + (ph / CS_PERIOD) * bwid - 1, by - 3, 3, 20);
+        const open = ph < CS_OPEN;
+        const toNext = open ? CS_OPEN - ph : CS_PERIOD - ph;
+        w7Text(
+          ctx,
+          `${open ? 'CLOSES' : 'OPENS'} IN ${(toNext / 1000).toFixed(2)} s`,
+          bx,
+          by + 32,
+          `600 11px ${W7_MONO}`,
+          'rgba(220,218,226,0.8)'
+        );
+        // laser gate
+        const gy = top + 112;
+        const gh = Math.max(24, colH - 112 - 14);
+        const gx0 = x + 24;
+        const gx1 = x + colW - 24;
+        ctx.fillStyle = '#8b8b9c';
+        ctx.fillRect(gx0 - 6, gy, 8, gh);
+        ctx.fillRect(gx1 - 2, gy, 8, gh);
+        if (open) {
+          ctx.strokeStyle = 'rgba(52,211,153,0.5)';
+          ctx.setLineDash([5, 5]);
+          ctx.lineWidth = 1;
+        } else {
+          ctx.strokeStyle = W7_RED;
+          ctx.lineWidth = 3;
+          ctx.shadowColor = W7_RED;
+          ctx.shadowBlur = 10;
+        }
+        for (let k = 0; k < 3; k++) {
+          const yy = gy + 6 + (k * (gh - 12)) / 2;
+          ctx.beginPath();
+          ctx.moveTo(gx0 + 2, yy);
+          ctx.lineTo(gx1 - 2, yy);
+          ctx.stroke();
+        }
+        ctx.shadowBlur = 0;
+        ctx.setLineDash([]);
+        w7Text(
+          ctx,
+          open ? 'GATE OPEN' : 'GATE CLOSED',
+          x + colW / 2,
+          gy + gh / 2 + 4,
+          `700 12px ${W7_PIX}`,
+          open ? W7_GREEN : W7_RED,
+          'center'
+        );
+        return open;
+      };
+      const sOpen = drawCol(14, 'SERVER · TRUE TIME', sRel, NET_CYAN);
+      const cOpen = drawCol(14 + colW + gap, 'CLIENT · LOCAL CLOCK', cRel, locked ? W7_GREEN : W7_AMBER);
+      const cxm = 14 + colW + gap / 2;
+      const dis = sOpen !== cOpen;
+      ctx.fillStyle = dis ? W7_RED : W7_GREEN;
+      ctx.beginPath();
+      ctx.arc(cxm, top + colH / 2, 6, 0, Math.PI * 2);
+      ctx.fill();
+      w7Text(ctx, dis ? 'DISAGREE' : 'AGREE', cxm, top + colH / 2 + 22, `700 8px ${W7_PIX}`, dis ? W7_RED : W7_GREEN, 'center');
+
+      // disagreement strip (last 5 s of real time)
+      const sy = top + colH + 14;
+      const sh = 54;
+      const sx = 14;
+      const sw = w - 28;
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(sx, sy, sw, sh);
+      ctx.strokeStyle = NET_LINE;
+      ctx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sh - 1);
+      const WIN = 5000;
+      const rowH = 12;
+      let badPx = 0;
+      let totPx = 0;
+      for (let px = 0; px < sw - 2; px += 2) {
+        const tt = now - WIN + (px / (sw - 2)) * WIN;
+        let off = clientOff;
+        if (hist.length > 1) {
+          const idx = w7Clamp(Math.round((tt - hist[0].S) / 50), 0, hist.length - 1);
+          off = hist[idx].off;
+        }
+        const so = csGateOpen(tt - S0);
+        const co = csGateOpen(tt - S0 + off);
+        ctx.fillStyle = so ? 'rgba(52,211,153,0.55)' : 'rgba(244,91,122,0.4)';
+        ctx.fillRect(sx + 1 + px, sy + 6, 2, rowH);
+        ctx.fillStyle = co ? 'rgba(52,211,153,0.55)' : 'rgba(244,91,122,0.4)';
+        ctx.fillRect(sx + 1 + px, sy + 6 + rowH + 2, 2, rowH);
+        ctx.fillStyle = so !== co ? W7_RED : 'rgba(255,255,255,0.05)';
+        ctx.fillRect(sx + 1 + px, sy + 6 + (rowH + 2) * 2, 2, 6);
+        totPx += 1;
+        if (so !== co) badPx += 1;
+      }
+      w7Text(ctx, 'SERVER GATE', sx + 6, sy + 15, `700 8px ${W7_PIX}`, '#ffffff');
+      w7Text(ctx, 'CLIENT GATE', sx + 6, sy + 29, `700 8px ${W7_PIX}`, '#ffffff');
+      w7Text(
+        ctx,
+        `LAST 5 s · CLOCKS DISAGREE ${Math.round((badPx / Math.max(1, totPx)) * 100)}% OF THE TIME`,
+        sx + sw - 8,
+        sy + sh - 4,
+        `600 9px ${W7_MONO}`,
+        'rgba(220,218,226,0.7)',
+        'right'
+      );
+
+      // X-Ray: timestamp ladder + convergence sparkline
+      const xy = sy + sh + 14;
+      const xh = h - 34 - xy;
+      if (xOn && xh >= 96) {
+        const lw = Math.floor((w - 28) * 0.56);
+        ctx.fillStyle = NET_PANEL;
+        ctx.fillRect(14, xy, lw, xh);
+        ctx.strokeStyle = NET_LINE;
+        ctx.strokeRect(14.5, xy + 0.5, lw - 1, xh - 1);
+        w7Text(ctx, 'NTP 4-TIMESTAMP LADDER', 24, xy + 16, `700 10px ${W7_PIX}`, NET_CYAN);
+        const cliX = 24 + 70;
+        const srvX = 14 + lw - 150;
+        const yTop = xy + 38;
+        const yBot = xy + xh - 36;
+        w7Text(ctx, 'CLIENT', cliX, xy + 32, `700 9px ${W7_PIX}`, W7_AMBER, 'center');
+        w7Text(ctx, 'SERVER', srvX, xy + 32, `700 9px ${W7_PIX}`, NET_CYAN, 'center');
+        ctx.strokeStyle = NET_LINE;
+        ctx.beginPath();
+        ctx.moveTo(cliX, yTop);
+        ctx.lineTo(cliX, yBot);
+        ctx.moveTo(srvX, yTop);
+        ctx.lineTo(srvX, yBot);
+        ctx.stroke();
+        const p = cur;
+        if (!p) {
+          w7Text(
+            ctx,
+            on ? 'waiting for first ping…' : 'sync OFF — no pings are sent',
+            (cliX + srvX) / 2,
+            (yTop + yBot) / 2,
+            `500 11px ${W7_MONO}`,
+            'rgba(220,218,226,0.6)',
+            'center'
+          );
+        } else {
+          const span = Math.max(30, p.T3 - p.T0);
+          const ky = (yBot - yTop - 6) / span;
+          const yOf = (T: number) => yTop + 3 + (T - p.T0) * ky;
+          const prog = (a: number, b: number) => w7Clamp((now - a) / Math.max(1, b - a), 0, 1);
+          const arrow = (x0: number, y0: number, x1: number, y1: number, pr: number, col: string) => {
+            ctx.strokeStyle = col;
+            ctx.fillStyle = col;
+            ctx.lineWidth = 2;
+            const ex = x0 + (x1 - x0) * pr;
+            const ey = y0 + (y1 - y0) * pr;
+            ctx.beginPath();
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(ex, ey);
+            ctx.stroke();
+            if (pr >= 1) {
+              const ang = Math.atan2(y1 - y0, x1 - x0);
+              ctx.beginPath();
+              ctx.moveTo(x1, y1);
+              ctx.lineTo(x1 - Math.cos(ang - 0.4) * 8, y1 - Math.sin(ang - 0.4) * 8);
+              ctx.lineTo(x1 - Math.cos(ang + 0.4) * 8, y1 - Math.sin(ang + 0.4) * 8);
+              ctx.closePath();
+              ctx.fill();
+            } else {
+              ctx.beginPath();
+              ctx.arc(ex, ey, 3, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          };
+          const f3 = (v: number) => `${(v / 1000).toFixed(3)}`;
+          const p1 = prog(p.T0, p.T1);
+          arrow(cliX, yOf(p.T0), srvX, yOf(p.T1), p1, W7_AMBER);
+          w7Text(ctx, `t0 ${f3(p.t0 - S0)} send`, cliX - 8, yOf(p.T0) + 3, `600 10px ${W7_MONO}`, W7_AMBER, 'right');
+          if (now >= p.T1) {
+            ctx.strokeStyle = NET_CYAN;
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(srvX, yOf(p.T1));
+            ctx.lineTo(srvX, yOf(p.T2));
+            ctx.stroke();
+            w7Text(ctx, `recv t1 ${f3(p.t1)}`, srvX + 8, yOf(p.T1) + 3, `600 10px ${W7_MONO}`, NET_CYAN);
+            w7Text(ctx, `send t2 ${f3(p.t2)}`, srvX + 8, yOf(p.T2) + 13, `600 10px ${W7_MONO}`, NET_CYAN);
+          }
+          if (now >= p.T2) {
+            const p2 = prog(p.T2, p.T3);
+            arrow(srvX, yOf(p.T2), cliX, yOf(p.T3), p2, W7_GREEN);
+            if (p.phase === 3) {
+              w7Text(ctx, `t3 ${f3(p.t3)} recv`, cliX - 8, yOf(p.T3) + 3, `600 10px ${W7_MONO}`, W7_GREEN, 'right');
+            }
+          }
+          const fl = xy + xh - 18;
+          if (p.phase === 3) {
+            w7Text(
+              ctx,
+              `offset = ((t1−t0)+(t2−t3))/2 = ${csSgn(p.raw)} ms     RTT = (t3−t0)−(t2−t1) = ${p.rtt.toFixed(0)} ms`,
+              24,
+              fl,
+              `600 10px ${W7_MONO}`,
+              '#ffffff'
+            );
+          } else {
+            w7Text(ctx, 'offset = ((t1−t0)+(t2−t3))/2   …in flight', 24, fl, `600 10px ${W7_MONO}`, 'rgba(220,218,226,0.7)');
+          }
+        }
+        // sparkline
+        const spx = 14 + lw + 10;
+        const spw = w - 14 - spx;
+        ctx.fillStyle = NET_PANEL;
+        ctx.fillRect(spx, xy, spw, xh);
+        ctx.strokeStyle = NET_LINE;
+        ctx.strokeRect(spx + 0.5, xy + 0.5, spw - 1, xh - 1);
+        w7Text(ctx, 'OFFSET CONVERGENCE', spx + 10, xy + 16, `700 10px ${W7_PIX}`, NET_CYAN);
+        const gx = spx + 10;
+        const gw = spw - 20;
+        const gTop = xy + 28;
+        const gH = xh - 46;
+        const scaleY = (v: number) => {
+          const m = Math.asinh(450 / 2);
+          return gTop + gH / 2 - (Math.asinh(v / 2) / m) * (gH / 2);
+        };
+        ctx.fillStyle = 'rgba(52,211,153,0.14)';
+        ctx.fillRect(gx, scaleY(2), gw, scaleY(-2) - scaleY(2));
+        ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(gx, scaleY(0));
+        ctx.lineTo(gx + gw, scaleY(0));
+        ctx.stroke();
+        ctx.strokeStyle = locked ? W7_GREEN : W7_AMBER;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        const N = 200;
+        const arr = hist.slice(-N);
+        arr.forEach((pt, i) => {
+          const xx = gx + (i / (N - 1)) * gw;
+          const yy = scaleY(w7Clamp(pt.off, -450, 450));
+          if (i === 0) ctx.moveTo(xx, yy);
+          else ctx.lineTo(xx, yy);
+        });
+        ctx.stroke();
+        w7Text(ctx, '+400', gx + gw - 2, scaleY(400) + 3, `500 8px ${W7_MONO}`, 'rgba(220,218,226,0.5)', 'right');
+        w7Text(ctx, '−400', gx + gw - 2, scaleY(-400) - 1, `500 8px ${W7_MONO}`, 'rgba(220,218,226,0.5)', 'right');
+        w7Text(ctx, '±2 ms lock band', gx + 2, scaleY(2) - 3, `500 8px ${W7_MONO}`, W7_GREEN);
+        w7Text(
+          ctx,
+          `now ${csSgn(err)} ms`,
+          spx + spw - 10,
+          xy + 16,
+          `700 10px ${W7_MONO}`,
+          locked ? W7_GREEN : W7_AMBER,
+          'right'
+        );
+      }
+
+      const rttTxt = on && Number.isFinite(estRtt) ? `${estRtt.toFixed(0)} ms` : '—';
+      const syncTxt = locked ? 'LOCKED' : 'DRIFTING';
+      ctx.font = `600 12px ${W7_MONO}`;
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(`CLOCK ERROR ${csSgn(err)} ms   ESTIMATED RTT ${rttTxt}   SYNC ${syncTxt}`, 18, h - 14);
+      frame += 1;
+      if (frame % 6 === 0) report(`CLOCK ERROR ${csSgn(err)} ms · RTT ${rttTxt} · ${syncTxt}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 28: INPUT-TO-PHOTON LATENCY (poll → sim → render queue → GPU → scanout pipeline)
+   ---------------------------------------------------------------------------- */
+const I2P_NAMES = ['INPUT POLL', 'SIM', 'RENDER QUEUE', 'GPU', 'SCANOUT'];
+const I2P_COLORS = ['#06B6D4', '#a78bfa', '#f5b82e', '#f472b6', '#34d399'];
+const I2P_SCALE_MS = 120;
+
+interface I2pPress {
+  t: number;
+  x: number;
+  y: number;
+  st: number[];
+  total: number;
+  photon: number;
+}
+
+/** Stage durations (ms) for one input event through the pipeline. */
+const i2pModel = (on: boolean, depth: number, hz: number): number[] => {
+  const f = 1000 / hz;
+  const r = Math.random();
+  if (!on) {
+    // buffered: 125 Hz poll, N-frame CPU/GPU queue, VSync wait + raster scanout
+    return [8 * (0.6 + 0.4 * r), 0.3 * f, depth * f * (0.85 + 0.2 * Math.random()), 0.6 * f, f * (0.5 + 0.5 * Math.random()) + 0.72 * f];
+  }
+  // Reflex-style: 1000 Hz poll, late-latched 1-frame submit, VRR immediate scanout
+  return [1 * (0.5 + 0.5 * r), 0.3 * f, 0.15 * f, f * (0.4 + 0.1 * Math.random()), 0.25 * f];
+};
+
+const InputToPhotonLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const depth = params.queueDepth ?? 3;
+  const refresh = params.refresh ?? 60;
+  const propsRef = useRef({ enabled, depth, refresh, xray, onReadout });
+  propsRef.current = { enabled, depth, refresh, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = 'crosshair';
+
+    const presses: I2pPress[] = [];
+    let last: I2pPress | null = null;
+    let count = 0;
+    let sum = 0;
+    let pointer: { x: number; y: number } | null = null;
+    let arena = { x: 14, y: 98, w: 400, h: 200 };
+    const played = new WeakSet<I2pPress>();
+
+    const fire = (x: number, y: number) => {
+      const { enabled: on, depth: d, refresh: hz } = propsRef.current;
+      const eff = on ? 1 : d;
+      const st = i2pModel(on, eff, hz);
+      const total = st.reduce((a, b) => a + b, 0);
+      const t = performance.now();
+      const p: I2pPress = { t, x, y, st, total, photon: t + total };
+      presses.push(p);
+      if (presses.length > 24) presses.shift();
+      last = p;
+      count += 1;
+      sum += total;
+    };
+
+    const inArena = (x: number, y: number) =>
+      x >= arena.x && x <= arena.x + arena.w && y >= arena.y && y <= arena.y + arena.h;
+
+    const onDown = (e: PointerEvent) => {
+      const pt = netPointerLocal(canvas, e);
+      if (inArena(pt.x, pt.y)) {
+        pointer = pt;
+        fire(pt.x, pt.y);
+      }
+    };
+    const onMove = (e: PointerEvent) => {
+      pointer = netPointerLocal(canvas, e);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.repeat) return;
+      const tg = e.target as HTMLElement | null;
+      if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA')) return;
+      e.preventDefault();
+      if (pointer && inArena(pointer.x, pointer.y)) fire(pointer.x, pointer.y);
+      else fire(arena.x + arena.w / 2, arena.y + arena.h / 2);
+    };
+    canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('pointermove', onMove);
+    window.addEventListener('keydown', onKey);
+
+    let rafId = 0;
+    let frame = 0;
+
+    const loop = (now: number) => {
+      const { enabled: on, depth: d, refresh: hz, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+      const effDepth = on ? 1 : d;
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · INPUT-TO-PHOTON LATENCY',
+        'TRIGGER DISCIPLINE',
+        'Click the range (or press SPACE) — the flash should appear the instant you fire.'
+      );
+
+      const bottomH = xOn ? 150 : 62;
+      arena = { x: 14, y: 98, w: w - 28, h: Math.max(110, h - 98 - bottomH - 40) };
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(arena.x, arena.y, arena.w, arena.h);
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(arena.x + 0.5, arena.y + 0.5, arena.w - 1, arena.h - 1);
+      const cx = arena.x + arena.w / 2;
+      const cy = arena.y + arena.h / 2;
+      // target
+      const tr = Math.min(34, arena.h * 0.22);
+      [1, 0.66, 0.33].forEach((k, i) => {
+        ctx.strokeStyle = i === 2 ? W7_RED : 'rgba(255,255,255,0.35)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, tr * k, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+      w7Text(
+        ctx,
+        on ? 'LOW-LATENCY · REFLEX PIPELINE' : 'BUFFERED PIPELINE',
+        arena.x + 12,
+        arena.y + 20,
+        `700 10px ${W7_PIX}`,
+        on ? W7_GREEN : W7_AMBER
+      );
+      w7Text(
+        ctx,
+        on
+          ? '1000 Hz poll → 1-frame JIT submit → VRR immediate scanout'
+          : `125 Hz poll → ${effDepth}-frame render queue → VSync → scanout @ ${hz} Hz`,
+        arena.x + 12,
+        arena.y + 36,
+        `500 11px ${W7_MONO}`,
+        'rgba(220,218,226,0.7)'
+      );
+
+      // presses
+      for (let i = presses.length - 1; i >= 0; i--) {
+        const p = presses[i];
+        const age = now - p.photon;
+        if (age > 400) {
+          presses.splice(i, 1);
+          continue;
+        }
+        if (now < p.photon) {
+          // input registered, photon not yet on screen
+          const el = now - p.t;
+          ctx.strokeStyle = 'rgba(220,218,226,0.55)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([2, 3]);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 8 + Math.min(10, el / 8), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          w7Text(ctx, `${Math.round(el)} / ${Math.round(p.total)} ms…`, p.x + 16, p.y - 12, `600 10px ${W7_MONO}`, 'rgba(220,218,226,0.75)');
+        } else {
+          if (!played.has(p)) {
+            played.add(p);
+            soundEngine.playKnobTick(1);
+          }
+          if (age < 110) {
+            const k = 1 - age / 110;
+            ctx.save();
+            ctx.translate(p.x, p.y);
+            ctx.fillStyle = `rgba(255,236,170,${0.9 * k})`;
+            ctx.beginPath();
+            ctx.arc(0, 0, 16 * (0.6 + 0.4 * k), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = `rgba(255,255,255,${k})`;
+            ctx.lineWidth = 2;
+            for (let a = 0; a < 8; a++) {
+              const ang = (a / 8) * Math.PI * 2;
+              ctx.beginPath();
+              ctx.moveTo(Math.cos(ang) * 14, Math.sin(ang) * 14);
+              ctx.lineTo(Math.cos(ang) * (26 + 12 * k), Math.sin(ang) * (26 + 12 * k));
+              ctx.stroke();
+            }
+            ctx.restore();
+            if (Math.hypot(p.x - cx, p.y - cy) < tr) {
+              w7Text(ctx, 'HIT', cx, cy - tr - 8, `700 12px ${W7_PIX}`, `rgba(52,211,153,${k})`, 'center');
+            }
+          }
+        }
+      }
+      if (pointer && inArena(pointer.x, pointer.y)) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(pointer.x - 10, pointer.y);
+        ctx.lineTo(pointer.x + 10, pointer.y);
+        ctx.moveTo(pointer.x, pointer.y - 10);
+        ctx.lineTo(pointer.x, pointer.y + 10);
+        ctx.stroke();
+      }
+
+      // pipeline bar (always) + legend (X-Ray)
+      const gy = arena.y + arena.h + 14;
+      const gx = 14;
+      const gw = w - 28;
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(gx, gy, gw, bottomH);
+      ctx.strokeStyle = NET_LINE;
+      ctx.strokeRect(gx + 0.5, gy + 0.5, gw - 1, bottomH - 1);
+      w7Text(ctx, xOn ? 'PIPELINE GANTT · LAST PRESS' : 'LAST PRESS', gx + 10, gy + 16, `700 10px ${W7_PIX}`, NET_CYAN);
+      const barX = gx + 10;
+      const barW = gw - 20;
+      const barY = gy + 24;
+      const barH = xOn ? 30 : 18;
+      ctx.fillStyle = NET_PANEL_2;
+      ctx.fillRect(barX, barY, barW, barH);
+      if (last) {
+        let cxp = barX;
+        last.st.forEach((ms, i) => {
+          const sw = (ms / I2P_SCALE_MS) * barW;
+          ctx.fillStyle = I2P_COLORS[i];
+          ctx.globalAlpha = 0.85;
+          ctx.fillRect(cxp, barY, Math.max(1, sw - 1), barH);
+          ctx.globalAlpha = 1;
+          if (xOn && sw > 46) {
+            w7Text(ctx, `${ms.toFixed(1)}`, cxp + sw / 2, barY + barH / 2 + 4, `700 11px ${W7_MONO}`, '#050507', 'center');
+          }
+          cxp += sw;
+        });
+        w7Text(ctx, `${last.total.toFixed(1)} ms`, Math.min(barX + barW - 4, cxp + 8 + 60), barY + barH + 14, `700 12px ${W7_MONO}`, '#ffffff', 'right');
+      } else {
+        w7Text(ctx, 'no press yet — click the range or hit SPACE', barX + 8, barY + barH / 2 + 4, `500 11px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+      }
+      if (xOn) {
+        for (let ms = 0; ms <= I2P_SCALE_MS; ms += 20) {
+          const xx = barX + (ms / I2P_SCALE_MS) * barW;
+          ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+          ctx.beginPath();
+          ctx.moveTo(xx + 0.5, barY + barH);
+          ctx.lineTo(xx + 0.5, barY + barH + 5);
+          ctx.stroke();
+          w7Text(ctx, `${ms}`, xx, barY + barH + 16, `500 8px ${W7_MONO}`, 'rgba(220,218,226,0.5)', ms === I2P_SCALE_MS ? 'right' : ms === 0 ? 'left' : 'center');
+        }
+        const colW = (barW - 8) / 5;
+        I2P_NAMES.forEach((nm, i) => {
+          const lx = barX + i * colW;
+          const ly = gy + bottomH - 22;
+          ctx.fillStyle = I2P_COLORS[i];
+          ctx.fillRect(lx, ly - 9, 9, 9);
+          w7Text(ctx, nm, lx + 14, ly, `700 9px ${W7_PIX}`, '#ffffff');
+          w7Text(ctx, last ? `${last.st[i].toFixed(1)} ms` : '—', lx + 14, ly + 13, `600 10px ${W7_MONO}`, 'rgba(220,218,226,0.75)');
+        });
+      }
+
+      let bn = '—';
+      if (last) {
+        let bi = 0;
+        last.st.forEach((v, i) => {
+          if (v > last!.st[bi]) bi = i;
+        });
+        bn = I2P_NAMES[bi];
+      }
+      const totTxt = last ? `${last.total.toFixed(0)} ms` : '—';
+      const avgTxt = count ? `${(sum / count).toFixed(0)} ms` : '—';
+      ctx.font = `600 12px ${W7_MONO}`;
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(`TOTAL LATENCY ${totTxt}   AVG ${avgTxt}   BOTTLENECK ${bn}   PRESSES MEASURED ${count}`, 18, h - 14);
+      frame += 1;
+      if (frame % 6 === 0) report(`TOTAL ${totTxt} · BOTTLENECK ${bn} · PRESSES ${count}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointermove', onMove);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 29: CONTEXTUAL PROMPTS (proximity-triggered, world-anchored interaction prompts)
+   ---------------------------------------------------------------------------- */
+const CP_W = 640;
+const CP_H = 360;
+const CP_SPEED = 140;
+const CP_PR = 9;
+const CP_CHIPS = [
+  '[E] Hack',
+  '[F] Open',
+  '[R] Loot',
+  '[C] Rest',
+  '[T] Trade',
+  '[G] Grenade',
+  '[Q] Quick-Heal',
+  '[X] Inspect',
+  '[V] Vault',
+  '[B] Build',
+  '[Z] Emote',
+  '[H] Holster',
+  '[TAB] Objectives',
+];
+interface CpStation {
+  id: 'terminal' | 'airlock' | 'crate' | 'camp';
+  name: string;
+  verb: string;
+  key: string;
+  code: string;
+  x: number;
+  y: number;
+}
+const CP_STATIONS: CpStation[] = [
+  { id: 'terminal', name: 'TERMINAL', verb: 'HACK TERMINAL', key: 'E', code: 'KeyE', x: 110, y: 95 },
+  { id: 'airlock', name: 'AIRLOCK DOOR', verb: 'OPEN AIRLOCK', key: 'F', code: 'KeyF', x: 530, y: 95 },
+  { id: 'crate', name: 'LOOT CRATE', verb: 'LOOT CRATE', key: 'R', code: 'KeyR', x: 530, y: 275 },
+  { id: 'camp', name: 'CAMPFIRE', verb: 'REST AT CAMPFIRE', key: 'C', code: 'KeyC', x: 110, y: 275 },
+];
+
+const ContextualPromptsLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const radius = params.radius ?? 75;
+  const propsRef = useRef({ enabled, radius, xray, onReadout });
+  propsRef.current = { enabled, radius, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const keys = attachNetKeys();
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = 'crosshair';
+
+    const player = { x: CP_W / 2, y: CP_H / 2 + 10 };
+    let target: { x: number; y: number } | null = null;
+    let btns: NetBtn[] = [];
+    let view = { ox: 0, oy: 0, sc: 1, x: 14, y: 98, w: 400, h: 220 };
+    let toast = { text: '', t: -9999, color: '#ffffff' };
+    const alpha = [0, 0, 0, 0];
+    let hackT = -9999;
+    let airlockOpen = false;
+    let airlockAmt = 0;
+    let crateOpenT = -9999;
+    let campT = -9999;
+    let lootN = 0;
+    let nearestIdx = 0;
+    let inRangeIdx = -1;
+    let promptRect: { x: number; y: number; w: number; h: number } | null = null;
+
+    const dist = (i: number) => Math.hypot(CP_STATIONS[i].x - player.x, CP_STATIONS[i].y - player.y);
+
+    const interact = (i: number, now: number) => {
+      const s = CP_STATIONS[i];
+      if (s.id === 'terminal') {
+        hackT = now;
+        toast = { text: 'ACCESS GRANTED — door codes downloaded', t: now, color: W7_GREEN };
+      } else if (s.id === 'airlock') {
+        airlockOpen = !airlockOpen;
+        toast = { text: airlockOpen ? 'AIRLOCK CYCLING — DOOR OPEN' : 'AIRLOCK SEALED', t: now, color: NET_CYAN };
+      } else if (s.id === 'crate') {
+        crateOpenT = now;
+        lootN += 3;
+        toast = { text: '+3 SCRAP', t: now, color: W7_AMBER };
+      } else {
+        campT = now;
+        toast = { text: 'RESTED  +25 HP', t: now, color: '#ff9a4a' };
+      }
+      soundEngine.playKnobTick(1);
+    };
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const tg = e.target as HTMLElement | null;
+      if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA')) return;
+      const { enabled: on, radius: R } = propsRef.current;
+      const now = performance.now();
+      if (on) {
+        if (e.code === 'KeyE' && inRangeIdx >= 0) interact(inRangeIdx, now);
+        return;
+      }
+      const i = CP_STATIONS.findIndex((s) => s.code === e.code);
+      if (i < 0) return;
+      if (dist(i) <= R) interact(i, now);
+      else toast = { text: `[${CP_STATIONS[i].key}] — nothing in range`, t: now, color: W7_RED };
+    };
+    window.addEventListener('keydown', onKey);
+
+    const onDown = (e: PointerEvent) => {
+      const pt = netPointerLocal(canvas, e);
+      const now = performance.now();
+      const { enabled: on, radius: R } = propsRef.current;
+      if (on && promptRect && inRangeIdx >= 0) {
+        const r = promptRect;
+        if (pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h) {
+          interact(inRangeIdx, now);
+          return;
+        }
+      }
+      const b = netBtnAt(btns, pt.x, pt.y);
+      if (b) {
+        const i = Number(b.id.slice(4));
+        if (dist(i) <= R) interact(i, now);
+        else toast = { text: `${CP_STATIONS[i].name} OUT OF RANGE`, t: now, color: W7_RED };
+        return;
+      }
+      if (pt.x < view.x || pt.x > view.x + view.w || pt.y < view.y || pt.y > view.y + view.h) return;
+      target = {
+        x: w7Clamp((pt.x - view.ox) / view.sc, CP_PR, CP_W - CP_PR),
+        y: w7Clamp((pt.y - view.oy) / view.sc, CP_PR, CP_H - CP_PR),
+      };
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+
+    const loop = (now: number) => {
+      const { enabled: on, radius: R, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+
+      // movement
+      const ax = keys.axis();
+      let mx = ax.dx;
+      let my = ax.dy;
+      if (mx !== 0 || my !== 0) target = null;
+      else if (target) {
+        const dx = target.x - player.x;
+        const dy = target.y - player.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 3) target = null;
+        else {
+          mx = dx / d;
+          my = dy / d;
+        }
+      }
+      const mm = Math.hypot(mx, my);
+      if (mm > 0) {
+        player.x = w7Clamp(player.x + (mx / mm) * CP_SPEED * dt, CP_PR, CP_W - CP_PR);
+        player.y = w7Clamp(player.y + (my / mm) * CP_SPEED * dt, CP_PR, CP_H - CP_PR);
+      }
+      CP_STATIONS.forEach((s) => {
+        const dx = player.x - s.x;
+        const dy = player.y - s.y;
+        const d = Math.hypot(dx, dy);
+        const minD = 18 + CP_PR;
+        if (d < minD && d > 0.001) {
+          player.x = s.x + (dx / d) * minD;
+          player.y = s.y + (dy / d) * minD;
+        }
+      });
+
+      // nearest + in-range
+      nearestIdx = 0;
+      let nd = Infinity;
+      CP_STATIONS.forEach((_, i) => {
+        const d = dist(i);
+        if (d < nd) {
+          nd = d;
+          nearestIdx = i;
+        }
+      });
+      inRangeIdx = nd <= R ? nearestIdx : -1;
+
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · CONTEXTUAL PROMPTS',
+        'BASE CAMP',
+        'WASD / Arrows or click-to-move — press E (or click the prompt) to interact.'
+      );
+      // world viewport
+      const vx = 14;
+      const vy = 98;
+      const vw = w - 28;
+      const vh = Math.max(120, h - vy - 36);
+      const sc = Math.min(vw / CP_W, vh / CP_H);
+      const ox = vx + (vw - CP_W * sc) / 2;
+      const oy = vy + (vh - CP_H * sc) / 2;
+      view = { ox, oy, sc, x: vx, y: vy, w: vw, h: vh };
+      const X = (x: number) => ox + x * sc;
+      const Y = (y: number) => oy + y * sc;
+
+      ctx.fillStyle = NET_PANEL;
+      ctx.fillRect(X(0), Y(0), CP_W * sc, CP_H * sc);
+      ctx.strokeStyle = NET_LINE;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(X(0) + 0.5, Y(0) + 0.5, CP_W * sc - 1, CP_H * sc - 1);
+      ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+      for (let gx = 0; gx <= CP_W; gx += 40) {
+        ctx.beginPath();
+        ctx.moveTo(X(gx), Y(0));
+        ctx.lineTo(X(gx), Y(CP_H));
+        ctx.stroke();
+      }
+      for (let gy = 0; gy <= CP_H; gy += 40) {
+        ctx.beginPath();
+        ctx.moveTo(X(0), Y(gy));
+        ctx.lineTo(X(CP_W), Y(gy));
+        ctx.stroke();
+      }
+      // central landing pad
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.arc(X(CP_W / 2), Y(CP_H / 2 + 10), 46 * sc, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // stations
+      airlockAmt += ((airlockOpen ? 1 : 0) - airlockAmt) * Math.min(1, dt * 6);
+      const hackK = Math.max(0, 1 - (now - hackT) / 1500);
+      const crateOpen = now - crateOpenT < 3500;
+      const campBoost = Math.max(0, 1 - (now - campT) / 2200);
+      CP_STATIONS.forEach((s) => {
+        const sx = X(s.x);
+        const sy = Y(s.y);
+        const u = sc;
+        if (s.id === 'terminal') {
+          ctx.fillStyle = NET_PANEL_2;
+          ctx.fillRect(sx - 20 * u, sy - 16 * u, 40 * u, 30 * u);
+          ctx.strokeStyle = hackK > 0 ? W7_GREEN : '#8b8b9c';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(sx - 20 * u, sy - 16 * u, 40 * u, 30 * u);
+          ctx.fillStyle = hackK > 0 ? `rgba(52,211,153,${0.35 + hackK * 0.4})` : 'rgba(52,211,153,0.15)';
+          ctx.fillRect(sx - 16 * u, sy - 12 * u, 32 * u, 18 * u);
+          for (let k = 0; k < 3; k++) {
+            ctx.fillStyle = 'rgba(52,211,153,0.7)';
+            ctx.fillRect(sx - 13 * u, sy - 9 * u + k * 5 * u, (14 + ((k * 7 + Math.floor(now / 120)) % 10)) * u, 2 * u);
+          }
+        } else if (s.id === 'airlock') {
+          ctx.fillStyle = '#0d0d12';
+          ctx.fillRect(sx - 24 * u, sy - 22 * u, 48 * u, 44 * u);
+          const pw = 22 * u * (1 - airlockAmt * 0.92);
+          ctx.fillStyle = NET_PANEL_2;
+          ctx.fillRect(sx - 24 * u, sy - 22 * u, pw, 44 * u);
+          ctx.fillRect(sx + 24 * u - pw, sy - 22 * u, pw, 44 * u);
+          ctx.strokeStyle = airlockOpen ? NET_CYAN : '#8b8b9c';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(sx - 24 * u, sy - 22 * u, 48 * u, 44 * u);
+          ctx.fillStyle = airlockOpen ? W7_GREEN : W7_RED;
+          ctx.fillRect(sx - 3 * u, sy - 28 * u, 6 * u, 3 * u);
+        } else if (s.id === 'crate') {
+          ctx.fillStyle = '#3b2f1d';
+          ctx.fillRect(sx - 18 * u, sy - 8 * u, 36 * u, 22 * u);
+          ctx.strokeStyle = W7_AMBER;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(sx - 18 * u, sy - 8 * u, 36 * u, 22 * u);
+          if (crateOpen) {
+            ctx.fillStyle = 'rgba(245,184,46,0.35)';
+            ctx.fillRect(sx - 14 * u, sy - 6 * u, 28 * u, 8 * u);
+            ctx.fillStyle = '#5a4528';
+            ctx.fillRect(sx - 18 * u, sy - 24 * u, 36 * u, 10 * u);
+          } else {
+            ctx.fillStyle = '#5a4528';
+            ctx.fillRect(sx - 18 * u, sy - 16 * u, 36 * u, 9 * u);
+            ctx.strokeRect(sx - 18 * u + 0.5, sy - 16 * u + 0.5, 36 * u - 1, 9 * u - 1);
+          }
+        } else {
+          ctx.fillStyle = '#4a3a2a';
+          ctx.fillRect(sx - 16 * u, sy + 6 * u, 32 * u, 5 * u);
+          const fl = 14 + campBoost * 12 + Math.sin(now / 90) * 3;
+          const grad = ctx.createRadialGradient(sx, sy, 2 * u, sx, sy, (30 + campBoost * 24) * u);
+          grad.addColorStop(0, `rgba(255,154,74,${0.35 + campBoost * 0.3})`);
+          grad.addColorStop(1, 'rgba(255,154,74,0)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(sx - 60 * u, sy - 60 * u, 120 * u, 120 * u);
+          ctx.fillStyle = '#ff9a4a';
+          ctx.beginPath();
+          ctx.moveTo(sx - 9 * u, sy + 6 * u);
+          ctx.quadraticCurveTo(sx - 4 * u, sy - fl * u, sx + Math.sin(now / 130) * 3 * u, sy - (fl + 6) * u);
+          ctx.quadraticCurveTo(sx + 5 * u, sy - fl * 0.5 * u, sx + 9 * u, sy + 6 * u);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = '#ffd66b';
+          ctx.beginPath();
+          ctx.ellipse(sx, sy + 2 * u, 4 * u, (fl * 0.5) * u, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        w7Text(ctx, s.name, sx, sy + 38 * u, `700 9px ${W7_PIX}`, 'rgba(220,218,226,0.5)', 'center');
+      });
+
+      // X-Ray: trigger circles, distances
+      if (xOn) {
+        CP_STATIONS.forEach((s, i) => {
+          const d = dist(i);
+          const inside = d <= R;
+          ctx.strokeStyle = inside ? NET_CYAN : 'rgba(6,182,212,0.4)';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.arc(X(s.x), Y(s.y), R * sc, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          if (inside) {
+            ctx.fillStyle = 'rgba(6,182,212,0.1)';
+            ctx.beginPath();
+            ctx.arc(X(s.x), Y(s.y), R * sc, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.strokeStyle = i === nearestIdx ? NET_CYAN : 'rgba(255,255,255,0.18)';
+          ctx.lineWidth = i === nearestIdx ? 1.5 : 1;
+          ctx.beginPath();
+          ctx.moveTo(X(player.x), Y(player.y));
+          ctx.lineTo(X(s.x), Y(s.y));
+          ctx.stroke();
+          w7Text(
+            ctx,
+            `${Math.round(d)} px`,
+            (X(player.x) + X(s.x)) / 2,
+            (Y(player.y) + Y(s.y)) / 2 - 4,
+            `700 10px ${W7_MONO}`,
+            inside ? NET_CYAN : 'rgba(220,218,226,0.6)',
+            'center'
+          );
+        });
+      }
+
+      // player
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#050507';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(X(player.x), Y(player.y), CP_PR * sc, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      if (target) {
+        ctx.strokeStyle = 'rgba(6,182,212,0.7)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(X(target.x), Y(target.y), 6, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // ---- HUD prompts
+      btns = [];
+      promptRect = null;
+      let activePrompts = 0;
+      if (!on) {
+        const chipW = 128;
+        const chipH = 22;
+        const place = (idx: number) => {
+          const left = idx % 2 === 0;
+          const row = Math.floor(idx / 2);
+          return { x: left ? vx + 8 : vx + vw - chipW - 8, y: vy + 8 + row * (chipH + 4) };
+        };
+        CP_CHIPS.forEach((label, idx) => {
+          const p = place(idx);
+          const si = idx < 4 ? idx : -1;
+          const live = si >= 0 && dist(si) <= R;
+          ctx.fillStyle = 'rgba(19,19,24,0.92)';
+          ctx.fillRect(p.x, p.y, chipW, chipH);
+          ctx.strokeStyle = live ? W7_AMBER : NET_LINE;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(p.x + 0.5, p.y + 0.5, chipW - 1, chipH - 1);
+          w7Text(ctx, label, p.x + 8, p.y + 15, `700 11px ${W7_MONO}`, live ? W7_AMBER : 'rgba(220,218,226,0.85)');
+          if (si >= 0) btns.push({ id: `stn-${si}`, x: p.x, y: p.y, w: chipW, h: chipH });
+        });
+        activePrompts = CP_CHIPS.length;
+        w7Text(ctx, 'HUD CLUTTER — 13 ALWAYS-ON PROMPTS', w / 2, vy + 18, `700 10px ${W7_PIX}`, W7_RED, 'center');
+      } else {
+        CP_STATIONS.forEach((s, i) => {
+          alpha[i] += ((i === inRangeIdx ? 1 : 0) - alpha[i]) * Math.min(1, dt * 14);
+          if (alpha[i] < 0.03) return;
+          const label = `[E] ${s.id === 'airlock' && airlockOpen ? 'CLOSE AIRLOCK' : s.verb}`;
+          ctx.font = `700 12px ${W7_MONO}`;
+          const tw = ctx.measureText(label).width + 22;
+          const bx = X(s.x) - tw / 2;
+          const by = Y(s.y) - 62 * sc - (1 - alpha[i]) * -6;
+          ctx.globalAlpha = alpha[i];
+          ctx.fillStyle = 'rgba(19,19,24,0.96)';
+          ctx.fillRect(bx, by, tw, 26);
+          ctx.strokeStyle = W7_TEAL;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(bx + 0.5, by + 0.5, tw - 1, 25);
+          ctx.fillStyle = W7_TEAL;
+          ctx.beginPath();
+          ctx.moveTo(X(s.x) - 6, by + 26);
+          ctx.lineTo(X(s.x) + 6, by + 26);
+          ctx.lineTo(X(s.x), by + 33);
+          ctx.closePath();
+          ctx.fill();
+          w7Text(ctx, label, X(s.x), by + 17, `700 12px ${W7_MONO}`, '#ffffff', 'center');
+          ctx.globalAlpha = 1;
+          if (i === inRangeIdx) promptRect = { x: bx, y: by, w: tw, h: 26 };
+        });
+        activePrompts = inRangeIdx >= 0 ? 1 : 0;
+        w7Text(ctx, 'CLEAN HUD — PROMPT ONLY WHEN IN RANGE', w / 2, vy + 18, `700 10px ${W7_PIX}`, W7_TEAL, 'center');
+      }
+      if (xOn) {
+        const label = `HUD ELEMENTS ${activePrompts} / ${CP_CHIPS.length}`;
+        ctx.font = `700 11px ${W7_MONO}`;
+        const tw = ctx.measureText(label).width + 20;
+        ctx.fillStyle = 'rgba(9,9,12,0.9)';
+        ctx.fillRect(w / 2 - tw / 2, vy + vh - 30, tw, 22);
+        ctx.strokeStyle = activePrompts > 3 ? W7_RED : NET_CYAN;
+        ctx.strokeRect(w / 2 - tw / 2 + 0.5, vy + vh - 29.5, tw - 1, 21);
+        w7Text(ctx, label, w / 2, vy + vh - 14, `700 11px ${W7_MONO}`, activePrompts > 3 ? W7_RED : NET_CYAN, 'center');
+      }
+
+      if (now - toast.t < 1500) {
+        const k = 1 - (now - toast.t) / 1500;
+        ctx.globalAlpha = Math.min(1, k * 2);
+        w7Text(ctx, toast.text, X(CP_W / 2), Y(CP_H / 2) - 40 * sc - (1 - k) * 14, `700 18px ${W7_HEAD}`, toast.color, 'center');
+        ctx.globalAlpha = 1;
+      }
+
+      const clutter = on ? Math.round((1 - activePrompts / CP_CHIPS.length) * 100) : 0;
+      const nearTxt = `${CP_STATIONS[nearestIdx].name} (${Math.round(nd)} px)`;
+      ctx.font = `600 12px ${W7_MONO}`;
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(`ACTIVE PROMPTS ${activePrompts}   NEAREST ${nearTxt}   CLUTTER REDUCED ${clutter}%   SCRAP ${lootN}`, 18, h - 14);
+      frame += 1;
+      if (frame % 6 === 0) report(`PROMPTS ${activePrompts} · NEAREST ${CP_STATIONS[nearestIdx].name} · CLUTTER −${clutter}%`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+      keys.detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
    STAGE ROUTER
    ============================================================================ */
 export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
@@ -9422,6 +11264,14 @@ export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
       return <InterestManagementLab {...props} />;
     case 'minimap-compass':
       return <MinimapCompassLab {...props} />;
+    case 'authoritative-server':
+      return <AuthoritativeServerLab {...props} />;
+    case 'clock-synchronization':
+      return <ClockSyncLab {...props} />;
+    case 'input-to-photon-latency':
+      return <InputToPhotonLab {...props} />;
+    case 'contextual-prompts':
+      return <ContextualPromptsLab {...props} />;
     default:
       return <ClientPredictionLab {...props} />;
   }

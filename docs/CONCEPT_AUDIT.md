@@ -44,6 +44,10 @@ Status legend:
 | 102 | `procedural-animation` | Procedural Animation | `Pending` | Added in Wave 6 |
 | 103 | `core-loop` | Core Loop | `Pending` | Added in Wave 6 |
 | 104 | `discoverability-secrets` | Discoverability & Secrets | `Pending` | Added in Wave 6 |
+| 117 | `ragdoll-active-ragdoll` | Ragdoll & Active Ragdoll | `Pending` | Added in Wave 7 |
+| 118 | `input-dead-zones-response-curves` | Input Dead Zones & Curves | `Pending` | Added in Wave 7 |
+| 119 | `variable-reward` | Variable Reward | `Pending` | Added in Wave 7 |
+| 120 | `flow` | Flow Channel | `Pending` | Added in Wave 7 |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -76,6 +80,10 @@ Status legend:
 | 106 | `snapshot-compression-delta-encoding` | Snapshot Delta Encoding | `Pending` | Added in Wave 6 |
 | 107 | `interest-management-relevancy` | Interest Management | `Pending` | Added in Wave 6 |
 | 108 | `minimap-compass` | Minimap & Compass | `Pending` | Added in Wave 6 |
+| 121 | `authoritative-server` | Authoritative Server | `Pending` | Added in Wave 7 |
+| 122 | `clock-synchronization` | Clock Synchronization | `Pending` | Added in Wave 7 |
+| 123 | `input-to-photon-latency` | Input-to-Photon Latency | `Pending` | Added in Wave 7 |
+| 124 | `contextual-prompts` | Contextual Prompts | `Pending` | Added in Wave 7 |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
@@ -106,6 +114,10 @@ Status legend:
 | 110 | `exposure-eye-adaptation` | Exposure & Eye Adaptation | `Pending` | Added in Wave 6 |
 | 111 | `colour-grading-lut` | Color Grading & LUTs | `Pending` | Added in Wave 6 |
 | 112 | `subsurface-scattering-sss` | Subsurface Scattering (SSS) | `Pending` | Added in Wave 6 |
+| 125 | `physically-based-sky-atmospheric-scattering` | Sky & Atmospheric Scattering | `Pending` | Added in Wave 7 |
+| 126 | `motion-blur` | Motion Blur | `Pending` | Added in Wave 7 |
+| 127 | `anisotropy` | Anisotropy | `Pending` | Added in Wave 7 |
+| 128 | `normal-mapping` | Normal Mapping | `Pending` | Added in Wave 7 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 
@@ -149,3 +161,7 @@ Status legend:
 | 114 | `gpu-driven-rendering` | GPU-Driven Rendering | `Pending` | Added in Wave 6 |
 | 115 | `streaming` | World Streaming | `Pending` | Added in Wave 6 |
 | 116 | `bisecting-regressions` | Bisecting Regressions | `Pending` | Added in Wave 6 |
+| 129 | `job-system-multithreading` | Job System & Multithreading | `Pending` | Added in Wave 7 |
+| 130 | `dynamic-resolution-upscaling` | Dynamic Resolution Scaling | `Pending` | Added in Wave 7 |
+| 131 | `variable-rate-shading-vrs` | Variable Rate Shading (VRS) | `Pending` | Added in Wave 7 |
+| 132 | `visual-regression-testing` | Visual Regression Testing | `Pending` | Added in Wave 7 |

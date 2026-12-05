@@ -8409,6 +8409,1867 @@ const BisectLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
 };
 
 
+/* ============================================================================
+   LAB 26: JOB SYSTEM / MULTITHREADING (8-core thread timeline)
+   ============================================================================ */
+// A real frame is a DAG of job phases. Single-threaded, Core 0 runs every job in
+// topological order. The job system releases a phase onto the queue of the core
+// that finished its last dependency, and idle cores STEAL work from other
+// cores' queues (list scheduling with work stealing). Render Submit is pinned
+// to the main thread, as in real engines. Timings below sum to 22.4ms at 100%.
+const JS_CORES = 8;
+const JS_SWEEP_S = 2.6;
+const JS_CYCLE_S = 3.4;
+const JS_PHASES: Array<{
+  name: string;
+  code: string;
+  n: number;
+  ms: number;
+  deps: number[];
+  color: string;
+  pin?: boolean;
+}> = [
+  { name: 'INPUT', code: 'IN', n: 1, ms: 0.4, deps: [], color: '#94a3b8' },
+  { name: 'AI', code: 'AI', n: 6, ms: 0.88, deps: [0], color: '#a78bfa' },
+  { name: 'PHYSICS', code: 'PH', n: 8, ms: 0.9, deps: [0], color: '#3b82f6' },
+  { name: 'ANIMATION', code: 'AN', n: 6, ms: 0.55, deps: [2], color: '#22d3ee' },
+  { name: 'CULLING', code: 'CU', n: 4, ms: 0.6, deps: [3], color: '#34d399' },
+  { name: 'PARTICLES', code: 'PA', n: 4, ms: 0.45, deps: [2], color: '#f59e0b' },
+  { name: 'AUDIO', code: 'AU', n: 2, ms: 0.5, deps: [1], color: '#f472b6' },
+  { name: 'RENDER SUBMIT', code: 'RS', n: 1, ms: 1.0, deps: [4, 5, 6], color: '#f45b7a', pin: true },
+];
+
+interface JsJob {
+  id: number;
+  ph: number;
+  ms: number;
+  core: number;
+  start: number;
+  end: number;
+  owner: number;
+  stolen: boolean;
+}
+
+interface JsSchedule {
+  jobs: JsJob[];
+  makespan: number;
+  busy: number[];
+  steals: number;
+}
+
+const jsBuildJobs = (scale: number, seed: number): JsJob[] => {
+  const jobs: JsJob[] = [];
+  JS_PHASES.forEach((p, pi) => {
+    const raw: number[] = [];
+    for (let k = 0; k < p.n; k++) {
+      raw.push(p.n > 1 ? 1 + 0.3 * (hash01(seed * 31.7 + pi * 11.3 + k * 2.9) - 0.5) : 1);
+    }
+    const mean = raw.reduce((a, b) => a + b, 0) / p.n;
+    for (let k = 0; k < p.n; k++) {
+      jobs.push({
+        id: jobs.length,
+        ph: pi,
+        ms: (p.ms * scale * raw[k]) / mean,
+        core: -1,
+        start: 0,
+        end: 0,
+        owner: 0,
+        stolen: false,
+      });
+    }
+  });
+  return jobs;
+};
+
+const jsSchedule = (base: JsJob[], cores: number, parallel: boolean): JsSchedule => {
+  const jobs = base.map((j) => ({ ...j }));
+  const busy = new Array<number>(JS_CORES).fill(0);
+  if (!parallel) {
+    let t = 0;
+    for (const j of jobs) {
+      j.core = 0;
+      j.owner = 0;
+      j.start = t;
+      t += j.ms;
+      j.end = t;
+      busy[0] += j.ms;
+    }
+    return { jobs, makespan: t, busy, steals: 0 };
+  }
+  const nC = Math.max(1, Math.min(JS_CORES, cores));
+  const phaseLeft = JS_PHASES.map((p) => p.n);
+  const released = JS_PHASES.map(() => false);
+  const queues: number[][] = Array.from({ length: nC }, () => []);
+  const running: Array<number | null> = new Array(nC).fill(null);
+  const release = (p: number, owner: number) => {
+    released[p] = true;
+    const o = JS_PHASES[p].pin ? 0 : owner;
+    for (const j of jobs) {
+      if (j.ph === p) {
+        j.owner = o;
+        queues[o].push(j.id);
+      }
+    }
+  };
+  release(0, 0);
+  let t = 0;
+  let finished = 0;
+  let steals = 0;
+  while (finished < jobs.length) {
+    for (let c = 0; c < nC; c++) {
+      if (running[c] !== null) continue;
+      let id = -1;
+      if (queues[c].length) {
+        id = queues[c].shift()!;
+      } else {
+        for (let k = 1; k < nC && id < 0; k++) {
+          const v = (c + k) % nC;
+          const idx = queues[v].findIndex((x) => !JS_PHASES[jobs[x].ph].pin);
+          if (idx >= 0) id = queues[v].splice(idx, 1)[0];
+        }
+      }
+      if (id >= 0) {
+        const j = jobs[id];
+        j.core = c;
+        j.start = t;
+        j.end = t + j.ms;
+        j.stolen = c !== j.owner;
+        if (j.stolen) steals += 1;
+        busy[c] += j.ms;
+        running[c] = id;
+      }
+    }
+    let bc = -1;
+    for (let c = 0; c < nC; c++) {
+      const id = running[c];
+      if (id !== null && (bc < 0 || jobs[id].end < jobs[running[bc]!].end)) bc = c;
+    }
+    if (bc < 0) break;
+    const done = jobs[running[bc]!];
+    t = done.end;
+    running[bc] = null;
+    finished += 1;
+    phaseLeft[done.ph] -= 1;
+    if (phaseLeft[done.ph] === 0) {
+      for (let q = 0; q < JS_PHASES.length; q++) {
+        if (!released[q] && JS_PHASES[q].deps.every((d) => phaseLeft[d] === 0)) release(q, bc);
+      }
+    }
+  }
+  let makespan = 0;
+  for (const j of jobs) makespan = Math.max(makespan, j.end);
+  return { jobs, makespan, busy, steals };
+};
+
+const JS_DAG_POS: Array<[number, number]> = [
+  [0, 1], // input
+  [1, 0], // ai
+  [1, 1], // physics
+  [2, 1], // animation
+  [3, 1], // culling
+  [2, 2], // particles
+  [2, 0], // audio
+  [4, 1], // render
+];
+
+const JobSystemLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, cores: params.cores ?? 6, scale: params.scale ?? 125, xray, onReadout });
+  propsRef.current = { enabled, cores: params.cores ?? 6, scale: params.scale ?? 125, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let seed = 1;
+    let cycleT0 = performance.now();
+    let paramKey = '';
+    let fullKey = '';
+    let sched: JsSchedule | null = null;
+    let single: JsSchedule | null = null;
+    let frame = 0;
+    let rafId = 0;
+
+    const loop = (now: number) => {
+      const { enabled: on, cores: coresP, scale: scaleP, xray: xOn, onReadout: report } = propsRef.current;
+      const cores = clampN(Math.round(coresP), 1, JS_CORES);
+      const sc = scaleP / 100;
+      const pk = `${on}|${cores}|${scaleP}`;
+      if (pk !== paramKey) {
+        paramKey = pk;
+        cycleT0 = now;
+      }
+      if ((now - cycleT0) / 1000 > JS_CYCLE_S) {
+        seed += 1;
+        cycleT0 = now;
+      }
+      const elapsed = (now - cycleT0) / 1000;
+      const fk = `${pk}|${seed}`;
+      if (fk !== fullKey || !sched || !single) {
+        fullKey = fk;
+        const base = jsBuildJobs(sc, seed);
+        single = jsSchedule(base, 1, false);
+        sched = on ? jsSchedule(base, cores, true) : single;
+      }
+      const S = sched;
+      const SS = single;
+
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      const axisMax = Math.max(34, Math.ceil((SS.makespan * 1.04) / 2) * 2);
+      const frameMs = S.makespan;
+      const speedup = SS.makespan / frameMs;
+      const totalBusy = S.busy.reduce((a, b) => a + b, 0);
+      const util = (totalBusy / (cores * frameMs)) * 100;
+      const activeCores = on ? cores : 1;
+      const over = frameMs > FRAME_BUDGET_MS;
+      const tPlay = (Math.min(elapsed, JS_SWEEP_S) / JS_SWEEP_S) * axisMax;
+
+      // --- layout ---
+      const labelW = 92;
+      const gx = 18 + labelW;
+      const tw = Math.max(120, w - gx - 56);
+      const diagH = xOn ? 84 : 0;
+      const y0 = 134;
+      const reserve = 40 + 28 + (xOn ? diagH + 14 : 22);
+      const rowH = clampN((h - y0 - reserve) / JS_CORES, 16, 30);
+      const rowsBottom = y0 + JS_CORES * rowH;
+      const xAt = (ms: number) => gx + (ms / axisMax) * tw;
+      const rowY = (c: number) => y0 + c * rowH;
+
+      // --- frame bar ---
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('FRAME', 18, 101);
+      ctx.fillStyle = '#14141b';
+      ctx.fillRect(gx, 88, tw, 18);
+      const barEnd = Math.min(tPlay, frameMs);
+      ctx.fillStyle = over ? '#f45b7a' : '#34d399';
+      ctx.fillRect(gx, 88, Math.max(0, xAt(barEnd) - gx), 18);
+      ctx.strokeStyle = '#282834';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(gx + 0.5, 88.5, tw - 1, 17);
+      ctx.fillStyle = '#0b0b10';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      if (xAt(barEnd) - gx > 70) ctx.fillText(`${barEnd.toFixed(1)} ms`, gx + 6, 101);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = over ? '#f45b7a' : '#34d399';
+      ctx.fillText(`${frameMs.toFixed(1)} ms`, w - 18, 101);
+      ctx.textAlign = 'left';
+
+      // --- axis ---
+      ctx.font = '500 9px "JetBrains Mono", monospace';
+      const tick = axisMax > 40 ? 10 : 5;
+      for (let m = 0; m <= axisMax; m += tick) {
+        ctx.fillStyle = '#6b6b76';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${m}`, xAt(m), 122);
+      }
+      ctx.textAlign = 'left';
+
+      // --- rows ---
+      for (let c = 0; c < JS_CORES; c++) {
+        const y = rowY(c);
+        const parked = c >= cores;
+        ctx.fillStyle = c % 2 ? '#0d0d12' : '#101016';
+        ctx.fillRect(18, y, w - 36, rowH);
+        ctx.fillStyle = parked ? '#4b4b56' : c === 0 ? '#e4e4ea' : '#9896a0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText(c === 0 ? 'CORE 0 MAIN' : `WORKER ${c}`, 24, y + rowH / 2 + 3);
+        const busyPct = parked ? 0 : (S.busy[c] / frameMs) * 100;
+        ctx.textAlign = 'right';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillStyle = parked ? '#4b4b56' : busyPct > 60 ? '#34d399' : busyPct > 0 ? '#f5b82e' : '#6b6b76';
+        ctx.fillText(parked ? 'OFF' : `${busyPct.toFixed(0)}%`, w - 22, y + rowH / 2 + 4);
+        ctx.textAlign = 'left';
+        if (parked) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+          ctx.beginPath();
+          for (let hx = gx - 20; hx < gx + tw; hx += 9) {
+            ctx.moveTo(hx, y + rowH);
+            ctx.lineTo(hx + rowH, y);
+          }
+          ctx.stroke();
+        } else if (c > 0 && !on) {
+          ctx.fillStyle = '#3a3a46';
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText('IDLE · NOTHING SCHEDULED HERE', gx + 8, y + rowH / 2 + 3);
+        }
+      }
+      // over-budget zone
+      if (over) {
+        ctx.fillStyle = 'rgba(244,91,122,0.08)';
+        ctx.fillRect(xAt(FRAME_BUDGET_MS), y0, gx + tw - xAt(FRAME_BUDGET_MS), JS_CORES * rowH);
+      }
+
+      // --- job bars ---
+      for (const j of S.jobs) {
+        if (j.start >= tPlay) continue;
+        const ph = JS_PHASES[j.ph];
+        const x1 = xAt(j.start);
+        const x2 = xAt(Math.min(j.end, tPlay));
+        const y = rowY(j.core);
+        ctx.fillStyle = ph.color;
+        ctx.fillRect(x1, y + 2, Math.max(1, x2 - x1 - 0.6), rowH - 4);
+        if (over && j.end > FRAME_BUDGET_MS) {
+          ctx.strokeStyle = '#f45b7a';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x1 + 0.5, y + 2.5, Math.max(1, x2 - x1 - 1.6), rowH - 5);
+        }
+        if (xOn && j.stolen) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(x1 + 0.5, y + 2.5, Math.max(1, x2 - x1 - 1.6), rowH - 5);
+        }
+        if (x2 - x1 > 16) {
+          ctx.fillStyle = '#0b0b10';
+          ctx.font = '700 8px "Silkscreen", monospace';
+          ctx.fillText(ph.code, x1 + 3, y + rowH / 2 + 3);
+        }
+      }
+
+      // --- X-Ray: work-stealing handoffs + dependency arrows ---
+      if (xOn) {
+        for (const j of S.jobs) {
+          if (!j.stolen || j.start >= tPlay) continue;
+          const x = xAt(j.start);
+          const ya = rowY(j.owner) + rowH / 2;
+          const yb = rowY(j.core) + rowH / 2;
+          ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([2, 3]);
+          ctx.beginPath();
+          ctx.moveTo(x, ya);
+          ctx.lineTo(x, yb);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          const dir = yb > ya ? 1 : -1;
+          ctx.moveTo(x, yb - dir * 1);
+          ctx.lineTo(x - 3, yb - dir * 7);
+          ctx.lineTo(x + 3, yb - dir * 7);
+          ctx.closePath();
+          ctx.fill();
+        }
+        const crit = new Set(['2>3', '3>4', '4>7']);
+        JS_PHASES.forEach((p, q) => {
+          for (const d of p.deps) {
+            let gate: JsJob | null = null;
+            let first: JsJob | null = null;
+            for (const j of S.jobs) {
+              if (j.ph === d && (!gate || j.end > gate.end)) gate = j;
+              if (j.ph === q && (!first || j.start < first.start)) first = j;
+            }
+            if (!gate || !first || first.start >= tPlay) continue;
+            const ax = xAt(gate.end);
+            const ay = rowY(gate.core) + rowH / 2;
+            const bx = xAt(first.start);
+            const by = rowY(first.core) + rowH / 2;
+            const isCrit = crit.has(`${d}>${q}`);
+            ctx.strokeStyle = isCrit ? '#ffffff' : JS_PHASES[d].color;
+            ctx.globalAlpha = isCrit ? 0.95 : 0.55;
+            ctx.lineWidth = isCrit ? 1.8 : 1;
+            const mx = (ax + bx) / 2;
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.bezierCurveTo(mx, ay, mx, by, bx, by);
+            ctx.stroke();
+            ctx.fillStyle = ctx.strokeStyle;
+            ctx.beginPath();
+            ctx.moveTo(bx, by);
+            ctx.lineTo(bx - 6, by - 3);
+            ctx.lineTo(bx - 6, by + 3);
+            ctx.closePath();
+            ctx.fill();
+            ctx.globalAlpha = 1;
+          }
+        });
+      }
+
+      // --- budget line + playhead ---
+      const bx = xAt(FRAME_BUDGET_MS);
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(bx, 84);
+      ctx.lineTo(bx, rowsBottom);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#34d399';
+      ctx.font = '700 8px "Silkscreen", monospace';
+      ctx.fillText('16.6ms BUDGET', bx + 4, rowsBottom + 10);
+      if (elapsed < JS_SWEEP_S) {
+        const px = xAt(tPlay);
+        ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(px, y0 - 4);
+        ctx.lineTo(px, rowsBottom);
+        ctx.stroke();
+      }
+
+      // --- legend (X-Ray off) or DAG (X-Ray on) ---
+      const belowY = rowsBottom + 18;
+      if (!xOn) {
+        let lx = 18;
+        JS_PHASES.forEach((p) => {
+          ctx.fillStyle = p.color;
+          ctx.fillRect(lx, belowY + 2, 9, 9);
+          ctx.fillStyle = '#c9c7d0';
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText(`${p.name} ×${p.n}`, lx + 14, belowY + 10);
+          lx += 14 + ctx.measureText(`${p.name} ×${p.n}`).width + 14;
+        });
+      } else {
+        const colsN = 5;
+        const gap = 26;
+        const bw = Math.max(80, (w - 36 - gap * (colsN - 1)) / colsN);
+        const bh = 22;
+        const boxPos = JS_PHASES.map((_, i) => {
+          const [cx, cy] = JS_DAG_POS[i];
+          return { x: 18 + cx * (bw + gap), y: belowY + cy * (bh + 8) };
+        });
+        const crit = new Set(['2>3', '3>4', '4>7']);
+        JS_PHASES.forEach((p, q) => {
+          for (const d of p.deps) {
+            const a = boxPos[d];
+            const b = boxPos[q];
+            const isCrit = crit.has(`${d}>${q}`);
+            ctx.strokeStyle = isCrit ? '#ffffff' : '#6b6b76';
+            ctx.lineWidth = isCrit ? 1.8 : 1;
+            ctx.beginPath();
+            ctx.moveTo(a.x + bw, a.y + bh / 2);
+            ctx.lineTo(b.x - 5, b.y + bh / 2);
+            ctx.stroke();
+            ctx.fillStyle = ctx.strokeStyle;
+            ctx.beginPath();
+            ctx.moveTo(b.x - 1, b.y + bh / 2);
+            ctx.lineTo(b.x - 7, b.y + bh / 2 - 3);
+            ctx.lineTo(b.x - 7, b.y + bh / 2 + 3);
+            ctx.closePath();
+            ctx.fill();
+          }
+        });
+        JS_PHASES.forEach((p, i) => {
+          const b = boxPos[i];
+          const sumMs = S.jobs.filter((j) => j.ph === i).reduce((a, j) => a + j.ms, 0);
+          ctx.fillStyle = '#0f0f14';
+          ctx.fillRect(b.x, b.y, bw, bh);
+          ctx.strokeStyle = p.color;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(b.x + 0.5, b.y + 0.5, bw - 1, bh - 1);
+          ctx.fillStyle = p.color;
+          ctx.fillRect(b.x, b.y, 4, bh);
+          ctx.fillStyle = '#e4e4ea';
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText(`${p.name} ×${p.n}`, b.x + 9, b.y + 10);
+          ctx.fillStyle = '#9896a0';
+          ctx.font = '500 9px "JetBrains Mono", monospace';
+          ctx.fillText(`${sumMs.toFixed(1)}ms${p.pin ? ' · MAIN' : ''}`, b.x + 9, b.y + 19);
+        });
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        const note = on
+          ? `WHITE = CRITICAL PATH · OUTLINED BARS = STOLEN JOBS (${S.steals})`
+          : 'WHITE = CRITICAL PATH · SINGLE THREAD CANNOT OVERLAP ANY PHASE';
+        ctx.fillText(note, 18, belowY + 3 * (bh + 8) + 8);
+      }
+
+      // --- telemetry row ---
+      const sY = h - 40;
+      const colW = (w - 36 - 3 * 14) / 4;
+      statRow(ctx, 18, sY, colW, 'FRAME TIME', `${frameMs.toFixed(1)} ms`, over ? '#f45b7a' : '#34d399', frameMs / axisMax);
+      statRow(ctx, 18 + (colW + 14), sY, colW, 'SPEEDUP', `${speedup.toFixed(1)}×`, speedup > 1.2 ? '#34d399' : '#9896a0', speedup / 8);
+      statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'CORE UTILIZATION', `${util.toFixed(0)}%`, util > 45 ? '#34d399' : '#f5b82e', util / 100);
+      statRow(ctx, 18 + 3 * (colW + 14), sY, colW, 'ACTIVE CORES', `${activeCores} / ${JS_CORES}`, '#60a5fa', activeCores / JS_CORES);
+
+      drawLabHeader(
+        ctx,
+        'SCENE · 8-CORE THREAD TIMELINE',
+        on ? `JOB SYSTEM · ${activeCores} CORES · WORK STEALING` : 'SINGLE-THREADED · EVERYTHING ON CORE 0',
+        on
+          ? 'Dependency-respecting batches fan out across worker cores — the same frame in a fraction of the time.'
+          : 'Every job runs back-to-back on the main thread while the workers sit empty and the budget is blown.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          `${on ? 'Job system' : 'Single thread'} · ${frameMs.toFixed(1)}ms · ${speedup.toFixed(1)}× · util ${util.toFixed(0)}% · ${activeCores} core${activeCores === 1 ? '' : 's'}`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 27: DYNAMIC RESOLUTION SCALING (GPU frame-time feedback controller)
+   ============================================================================ */
+// GPU time = fixed geometry/setup + pixel work. Pixel work scales with the number
+// of shaded pixels, i.e. renderScale². VFX waves add heavy overdraw (extra pixel
+// work). The controller measures last frame's GPU time and solves for the scale
+// that lands on the target: s' = s * sqrt((target - fixed) / (frame - fixed)),
+// dropping fast under pressure and recovering slowly once there is headroom.
+const DR_FIXED_MS = 3.5;
+const DR_BASE_PIX_MS = 5.5;
+const DR_VFX_PIX_MS = 17;
+const DR_TARGET_MS = 14.4;
+const DR_PERIOD_S = 6;
+const DR_HIST = 240;
+const DR_MAXP = 1000;
+const DR_OW = 384;
+const DR_OH = 216;
+const DR_FIXED_DT = 1 / 60;
+
+const DynamicResLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, minScale: params.minScale ?? 65, vfx: params.vfx ?? 130, xray, onReadout });
+  propsRef.current = { enabled, minScale: params.minScale ?? 65, vfx: params.vfx ?? 130, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const off = document.createElement('canvas');
+    off.width = DR_OW;
+    off.height = DR_OH;
+    const octx = off.getContext('2d');
+    if (!octx) return;
+
+    const px = new Float32Array(DR_MAXP);
+    const py = new Float32Array(DR_MAXP);
+    const pvx = new Float32Array(DR_MAXP);
+    const pvy = new Float32Array(DR_MAXP);
+    const plife = new Float32Array(DR_MAXP);
+    const pmax = new Float32Array(DR_MAXP);
+    const psize = new Float32Array(DR_MAXP);
+    let pHead = 0;
+    let spawnAcc = 0;
+
+    const msHist: number[] = [];
+    const scaleHist: number[] = [];
+    let scale = 1;
+    let acc = 0;
+    let time = 0;
+    let spikeLeft = 0;
+    let flashSpike = 0;
+    let frameMs = 9;
+    let smMs = 9;
+    let smScale = 1;
+    let wave = 0;
+    let tick = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+    const spikeBtn = { x: 18, y: 0, w: 196, h: 28 };
+
+    const onDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      if (mx >= spikeBtn.x && mx <= spikeBtn.x + spikeBtn.w && my >= spikeBtn.y && my <= spikeBtn.y + spikeBtn.h) {
+        spikeLeft = 2.4;
+        flashSpike = performance.now();
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const spawn = (n: number, ex: number, ey: number, power: number) => {
+      for (let k = 0; k < n; k++) {
+        const i = pHead;
+        pHead = (pHead + 1) % DR_MAXP;
+        const a = Math.random() * Math.PI * 2;
+        const sp = (30 + Math.random() * 120) * power;
+        px[i] = ex + (Math.random() - 0.5) * 16;
+        py[i] = ey + (Math.random() - 0.5) * 10;
+        pvx[i] = Math.cos(a) * sp;
+        pvy[i] = Math.sin(a) * sp * 0.7 - 22;
+        pmax[i] = 0.5 + Math.random() * 0.9;
+        plife[i] = pmax[i];
+        psize[i] = 2.5 + Math.random() * 5;
+      }
+    };
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      spikeLeft = Math.max(0, spikeLeft - dt);
+      const { enabled: on, minScale: minP, vfx, xray: xOn, onReadout: report } = propsRef.current;
+      const minS = clampN(minP / 100, 0.5, 1);
+      const vfxI = vfx / 100;
+
+      // --- VFX wave envelope: periodic bursts + manual spike ---
+      const phase = (time % DR_PERIOD_S) / DR_PERIOD_S;
+      const periodic = Math.exp(-Math.pow((phase - 0.4) / 0.13, 2));
+      const manual = spikeLeft > 0 ? clampN(Math.min((2.4 - spikeLeft) / 0.25, spikeLeft / 0.6), 0, 1) : 0;
+      wave = Math.max(periodic, manual);
+
+      // --- fixed-step GPU timing model + DRS controller ---
+      acc += dt;
+      let steps = 0;
+      while (acc >= DR_FIXED_DT && steps < 4) {
+        acc -= DR_FIXED_DT;
+        steps += 1;
+        tick += 1;
+        const pix = (DR_BASE_PIX_MS + DR_VFX_PIX_MS * vfxI * wave) * scale * scale;
+        const jit = (hash01(tick * 0.37 + 5) - 0.5) * 0.7;
+        frameMs = DR_FIXED_MS + pix + jit;
+        if (on) {
+          const need = Math.sqrt(clampN((DR_TARGET_MS - DR_FIXED_MS) / Math.max(0.1, frameMs - DR_FIXED_MS), 0, 4));
+          const target = clampN(scale * need, minS, 1);
+          if (frameMs > 15.4 || scale < minS) {
+            scale += (target - scale) * (1 - Math.exp(-14 * DR_FIXED_DT));
+          } else if (frameMs < 13.6 && target > scale) {
+            scale = Math.min(target, scale + 0.38 * DR_FIXED_DT);
+          }
+          scale = clampN(scale, minS, 1);
+        } else {
+          scale += (1 - scale) * (1 - Math.exp(-14 * DR_FIXED_DT));
+        }
+        msHist.push(frameMs);
+        scaleHist.push(scale);
+        if (msHist.length > DR_HIST) {
+          msHist.shift();
+          scaleHist.shift();
+        }
+      }
+      const ks = 1 - Math.exp(-12 * dt);
+      smMs += (frameMs - smMs) * ks;
+      smScale += (scale - smScale) * ks;
+      const fps = Math.min(120, 1000 / Math.max(1, smMs));
+      const headroom = FRAME_BUDGET_MS - smMs;
+      const iw = Math.round(1920 * smScale);
+      const ih = Math.round(1080 * smScale);
+
+      // --- particle sim ---
+      spawnAcc += (30 + 1100 * wave * vfxI) * dt;
+      const ex = DR_OW * (0.28 + 0.44 * hash01(Math.floor(time * 2.6)));
+      const ey = DR_OH * (0.58 + 0.14 * hash01(Math.floor(time * 2.6) + 7));
+      const n = Math.floor(spawnAcc);
+      spawnAcc -= n;
+      if (n > 0) spawn(n, ex, ey, 0.6 + 0.7 * wave);
+      for (let i = 0; i < DR_MAXP; i++) {
+        if (plife[i] <= 0) continue;
+        plife[i] -= dt;
+        pvy[i] += 60 * dt;
+        pvx[i] *= 1 - 0.9 * dt;
+        px[i] += pvx[i] * dt;
+        py[i] += pvy[i] * dt;
+      }
+
+      // --- render scene at the INTERNAL resolution (scaled region of the offscreen) ---
+      octx.setTransform(1, 0, 0, 1, 0, 0);
+      octx.clearRect(0, 0, DR_OW, DR_OH);
+      octx.setTransform(smScale, 0, 0, smScale, 0, 0);
+      const sky = octx.createLinearGradient(0, 0, 0, DR_OH * 0.62);
+      sky.addColorStop(0, '#0a0c1c');
+      sky.addColorStop(1, `rgb(${60 + Math.round(120 * wave)},${34 + Math.round(40 * wave)},${50})`);
+      octx.fillStyle = sky;
+      octx.fillRect(0, 0, DR_OW, DR_OH);
+      octx.fillStyle = '#10131f';
+      octx.beginPath();
+      octx.moveTo(0, DR_OH * 0.62);
+      for (let x = 0; x <= DR_OW; x += 16) {
+        octx.lineTo(x, DR_OH * 0.55 - 14 * Math.abs(Math.sin(x * 0.03 + 1)) - 6 * Math.sin(x * 0.11));
+      }
+      octx.lineTo(DR_OW, DR_OH * 0.62);
+      octx.closePath();
+      octx.fill();
+      octx.fillStyle = '#171a26';
+      octx.fillRect(0, DR_OH * 0.62, DR_OW, DR_OH * 0.38);
+      octx.strokeStyle = 'rgba(120,130,170,0.22)';
+      octx.lineWidth = 1;
+      for (let g = 0; g < 8; g++) {
+        const gy = DR_OH * 0.62 + (g * g) * 1.3 + g * 3;
+        octx.beginPath();
+        octx.moveTo(0, gy);
+        octx.lineTo(DR_OW, gy);
+        octx.stroke();
+      }
+      for (let g = -6; g <= 6; g++) {
+        octx.beginPath();
+        octx.moveTo(DR_OW / 2 + g * 8, DR_OH * 0.62);
+        octx.lineTo(DR_OW / 2 + g * 70, DR_OH);
+        octx.stroke();
+      }
+      // hero silhouette + sharp detail (shows resolution loss)
+      octx.fillStyle = '#e4e4ea';
+      octx.fillRect(DR_OW / 2 - 6, DR_OH * 0.62 - 26, 12, 26);
+      octx.fillStyle = '#f45b7a';
+      octx.fillRect(DR_OW / 2 - 6, DR_OH * 0.62 - 26, 12, 3);
+      octx.strokeStyle = '#ffffff';
+      octx.lineWidth = 1;
+      for (let k = 0; k < 6; k++) {
+        octx.beginPath();
+        octx.moveTo(DR_OW / 2 - 6, DR_OH * 0.62 - 22 + k * 4);
+        octx.lineTo(DR_OW / 2 + 6, DR_OH * 0.62 - 22 + k * 4);
+        octx.stroke();
+      }
+      // particles: additive blend = real overdraw
+      octx.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < DR_MAXP; i++) {
+        if (plife[i] <= 0) continue;
+        const t = 1 - plife[i] / pmax[i];
+        const r = 255;
+        const g = Math.round(220 - 170 * t);
+        const b = Math.round(150 - 140 * t);
+        octx.fillStyle = `rgba(${r},${g},${b},${(1 - t) * 0.5})`;
+        const sz = psize[i] * (1 + t * 1.2);
+        octx.fillRect(px[i] - sz / 2, py[i] - sz / 2, sz, sz);
+      }
+      octx.globalCompositeOperation = 'source-over';
+      octx.setTransform(1, 0, 0, 1, 0, 0);
+
+      // --- main canvas ---
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      const chartH = 92;
+      const chartY = h - chartH - 18;
+      const vy = 92;
+      const vx = 18;
+      const availH = chartY - 42 - vy - 38;
+      const vw = clampN(Math.min(w * 0.56, availH * (16 / 9)), 240, 680);
+      const vh = vw * (9 / 16);
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(vx, vy, vw, vh);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'low';
+      const srcW = Math.max(2, Math.floor(DR_OW * smScale));
+      const srcH = Math.max(2, Math.floor(DR_OH * smScale));
+      ctx.drawImage(off, 0, 0, srcW, srcH, vx, vy, vw, vh);
+      ctx.strokeStyle = '#3a3a4a';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(vx, vy, vw, vh);
+      ctx.fillStyle = 'rgba(9,9,12,0.78)';
+      ctx.fillRect(vx + 8, vy + 8, 196, 20);
+      ctx.fillStyle = wave > 0.35 ? '#fbbf24' : '#c9c7d0';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.fillText(`VFX LOAD ${(wave * vfxI * 100).toFixed(0)}% · ${iw}×${ih}`, vx + 14, vy + 22);
+
+      // spike button
+      spikeBtn.y = vy + vh + 10;
+      drawLabButton(ctx, spikeBtn, 'TRIGGER VFX SPIKE', performance.now() - flashSpike < 180);
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '500 10px "JetBrains Mono", monospace';
+      ctx.fillText(
+        `next wave in ${((1 - phase + 0.4) % 1 * DR_PERIOD_S).toFixed(1)}s`,
+        spikeBtn.x + spikeBtn.w + 12,
+        spikeBtn.y + 18
+      );
+
+      // --- right panel ---
+      const rx = vx + vw + 18;
+      const rw = w - 18 - rx;
+      if (rw > 150) {
+        const colW = (rw - 14) / 2;
+        const bad = smMs > FRAME_BUDGET_MS + 0.3;
+        statRow(ctx, rx, vy, colW, 'RENDER SCALE', `${(smScale * 100).toFixed(0)}%`, smScale > 0.97 ? '#60a5fa' : '#22d3ee', smScale);
+        statRow(ctx, rx + colW + 14, vy, colW, 'FRAME TIME', `${smMs.toFixed(1)} ms`, bad ? '#f45b7a' : '#34d399', smMs / 40);
+        statRow(ctx, rx, vy + 42, colW, 'FPS', `${fps.toFixed(0)}`, fps >= 58 ? '#34d399' : fps >= 40 ? '#f5b82e' : '#f45b7a', fps / 60);
+        statRow(
+          ctx,
+          rx + colW + 14,
+          vy + 42,
+          colW,
+          'GPU HEADROOM',
+          `${headroom >= 0 ? '+' : ''}${headroom.toFixed(1)} ms`,
+          headroom >= 0 ? '#34d399' : '#f45b7a',
+          clampN(headroom / FRAME_BUDGET_MS, 0, 1)
+        );
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText('INTERNAL RESOLUTION', rx, vy + 100);
+        ctx.fillStyle = '#e4e4ea';
+        ctx.font = '700 15px "JetBrains Mono", monospace';
+        ctx.fillText(`${iw}×${ih} → 1080p`, rx, vy + 120);
+        if (xOn) {
+          const gw = Math.min(rw, 210);
+          const gh = gw * (9 / 16);
+          const gy = vy + 134;
+          ctx.fillStyle = '#0f0f14';
+          ctx.fillRect(rx, gy, gw, gh);
+          ctx.strokeStyle = '#3a3a4a';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(rx + 0.5, gy + 0.5, gw - 1, gh - 1);
+          const iwp = gw * smScale;
+          const ihp = gh * smScale;
+          ctx.fillStyle = 'rgba(34,211,238,0.22)';
+          ctx.fillRect(rx, gy, iwp, ihp);
+          ctx.strokeStyle = 'rgba(34,211,238,0.35)';
+          ctx.beginPath();
+          const cell = gw / 48;
+          for (let gx2 = cell; gx2 < iwp; gx2 += cell) {
+            ctx.moveTo(rx + gx2, gy);
+            ctx.lineTo(rx + gx2, gy + ihp);
+          }
+          for (let gy2 = cell; gy2 < ihp; gy2 += cell) {
+            ctx.moveTo(rx, gy + gy2);
+            ctx.lineTo(rx + iwp, gy + gy2);
+          }
+          ctx.stroke();
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(rx + 0.5, gy + 0.5, iwp, ihp);
+          ctx.fillStyle = '#6b6b76';
+          ctx.font = '500 9px "JetBrains Mono", monospace';
+          ctx.fillText('1920×1080 OUTPUT', rx + 4, gy + gh - 5);
+          ctx.fillStyle = '#9896a0';
+          ctx.fillText(`${(smScale * smScale * 100).toFixed(0)}% OF PIXELS SHADED`, rx, gy + gh + 14);
+        }
+      }
+
+      // --- history chart ---
+      const cw = w - 36;
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText(xOn ? 'FRAME TIME (ms)  vs  RENDER SCALE (%)' : 'GPU FRAME TIME (ms) · DASHED = 60 FPS', 18, chartY - 8);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = smMs > FRAME_BUDGET_MS + 0.3 ? '#f45b7a' : '#34d399';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(`${smMs.toFixed(1)}ms · ${fps.toFixed(0)} FPS · ${(smScale * 100).toFixed(0)}%`, w - 18, chartY - 8);
+      ctx.textAlign = 'left';
+      if (!xOn) {
+        drawFrameStrip(ctx, 18, chartY, cw, chartH, msHist, [], 40, DR_HIST, false);
+      } else {
+        ctx.fillStyle = '#0f0f14';
+        ctx.fillRect(18, chartY, cw, chartH);
+        ctx.strokeStyle = '#282834';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(18.5, chartY + 0.5, cw - 1, chartH - 1);
+        const yMs = (ms: number) => chartY + chartH - (Math.min(ms, 40) / 40) * chartH;
+        const yBudget = yMs(FRAME_BUDGET_MS);
+        ctx.strokeStyle = '#34d399';
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(18, yBudget);
+        ctx.lineTo(18 + cw, yBudget);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const stepX = cw / (DR_HIST - 1);
+        const x0 = 18 + (DR_HIST - msHist.length) * stepX;
+        ctx.strokeStyle = '#f5b82e';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        msHist.forEach((v, i) => {
+          const x = x0 + i * stepX;
+          if (i === 0) ctx.moveTo(x, yMs(v));
+          else ctx.lineTo(x, yMs(v));
+        });
+        ctx.stroke();
+        // render scale trace: 40%..100% mapped over the chart height
+        const yScale = (s: number) => chartY + chartH - ((clampN(s, 0.4, 1) - 0.4) / 0.6) * chartH;
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        scaleHist.forEach((v, i) => {
+          const x = x0 + i * stepX;
+          if (i === 0) ctx.moveTo(x, yScale(v));
+          else ctx.lineTo(x, yScale(v));
+        });
+        ctx.stroke();
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillStyle = '#f5b82e';
+        ctx.fillText('— FRAME TIME (0–40ms)', 26, chartY + 12);
+        ctx.fillStyle = '#22d3ee';
+        ctx.fillText('— RENDER SCALE (40–100%)', 26, chartY + 24);
+        ctx.fillStyle = '#34d399';
+        ctx.fillText('16.6ms', 18 + cw - 46, yBudget - 4);
+      }
+
+      drawLabHeader(
+        ctx,
+        'SCENE · VFX STORM',
+        on ? `DYNAMIC RESOLUTION · ${(smScale * 100).toFixed(0)}% INTERNAL` : 'LOCKED 100% NATIVE RESOLUTION',
+        on
+          ? 'GPU time is measured every frame; resolution drops during bursts and recovers when headroom returns.'
+          : 'Every VFX wave piles on overdraw at full resolution — frame time blows past the 16.6ms budget.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          `${on ? 'DRS' : 'Native'} · ${(smScale * 100).toFixed(0)}% (${iw}×${ih}) · ${smMs.toFixed(1)}ms · ${fps.toFixed(0)}fps · headroom ${headroom.toFixed(1)}ms`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 28: VARIABLE RATE SHADING (per-tile shading-rate image)
+   ============================================================================ */
+// A 320x200 scene is rendered at full rate, then split into a 16x10 grid of 20px
+// tiles. Each tile's REAL luminance gradient magnitude (mean |dL/dx|+|dL/dy|) is
+// measured from the pixels, blended with a gaze/focal weight, and mapped to a
+// shading rate: 1x1 (every pixel), 2x2 (1 shade per 4 pixels) or 4x4 (1 per 16).
+// The displayed image reuses one shaded sample per rate block, exactly like
+// hardware VRS — and fragment invocations are counted from the real tile rates.
+const VR_COLS = 16;
+const VR_ROWS = 10;
+const VR_TP = 20;
+const VR_W = VR_COLS * VR_TP;
+const VR_H = VR_ROWS * VR_TP;
+const VR_VERT_MS = 1.2;
+const VR_FRAG_MS = 19.8;
+const VR_VRS_MS = 0.5; // shading-rate image pass
+const VR_FRAC = [1, 0.25, 0.0625];
+const VR_RATE_COL = ['#f43f5e', '#f59e0b', '#22d3ee'];
+const VR_RATE_LABEL = ['1×1', '2×2', '4×4'];
+
+const vrDrawScene = (c: CanvasRenderingContext2D, t: number) => {
+  // sky + soft haze (smooth)
+  const sky = c.createLinearGradient(0, 0, 0, VR_H * 0.6);
+  sky.addColorStop(0, '#080b18');
+  sky.addColorStop(0.7, '#1a2442');
+  sky.addColorStop(1, '#2a3558');
+  c.fillStyle = sky;
+  c.fillRect(0, 0, VR_W, VR_H);
+  // distant hills (soft, low contrast)
+  c.fillStyle = '#121a30';
+  c.beginPath();
+  c.moveTo(0, 124);
+  for (let x = 0; x <= VR_W; x += 10) c.lineTo(x, 104 - 12 * Math.sin(x * 0.021 + 0.8) - 8 * Math.sin(x * 0.05));
+  c.lineTo(VR_W, 124);
+  c.closePath();
+  c.fill();
+  // ground
+  const gr = c.createLinearGradient(0, 118, 0, VR_H);
+  gr.addColorStop(0, '#16202e');
+  gr.addColorStop(1, '#0a0e16');
+  c.fillStyle = gr;
+  c.fillRect(0, 118, VR_W, VR_H - 118);
+  // mid-ring buildings with window grids (medium gradients)
+  const blds = [
+    [58, 78, 30, 46],
+    [92, 90, 24, 34],
+    [214, 86, 26, 38],
+    [244, 72, 32, 52],
+  ];
+  blds.forEach((b, bi) => {
+    c.fillStyle = '#222b44';
+    c.fillRect(b[0], b[1], b[2], b[3]);
+    for (let wy = b[1] + 4; wy < b[1] + b[3] - 4; wy += 7) {
+      for (let wx = b[0] + 4; wx < b[0] + b[2] - 4; wx += 7) {
+        const lit = hash01(bi * 40 + wx * 0.7 + wy * 1.3 + Math.floor(t * 0.4)) > 0.45;
+        c.fillStyle = lit ? '#e9c46a' : '#2f3a58';
+        c.fillRect(wx, wy, 3, 4);
+      }
+    }
+  });
+  // vignette / dark fog over the periphery
+  const vg = c.createRadialGradient(VR_W / 2, VR_H * 0.55, 30, VR_W / 2, VR_H * 0.55, VR_W * 0.62);
+  vg.addColorStop(0, 'rgba(3,4,10,0)');
+  vg.addColorStop(0.55, 'rgba(3,4,10,0.55)');
+  vg.addColorStop(1, 'rgba(3,4,10,0.96)');
+  c.fillStyle = vg;
+  c.fillRect(0, 0, VR_W, VR_H);
+  // focal hero (sharp, high contrast)
+  const bob = Math.sin(t * 2.2) * 2;
+  const hx = VR_W / 2;
+  const hy = 118 + bob;
+  c.fillStyle = '#ffffff';
+  c.fillRect(hx - 12, hy - 30, 24, 40);
+  for (let k = 0; k < 8; k++) {
+    c.fillStyle = k % 2 ? '#0a0a12' : '#f4f4fb';
+    c.fillRect(hx - 12, hy - 30 + k * 5, 24, 2.5);
+  }
+  c.fillStyle = '#f43f5e';
+  c.beginPath();
+  c.arc(hx, hy - 38, 9, 0, Math.PI * 2);
+  c.fill();
+  c.fillStyle = '#ffffff';
+  c.fillRect(hx - 5, hy - 40, 10, 3);
+  c.strokeStyle = '#ffffff';
+  c.lineWidth = 1;
+  c.strokeRect(hx - 30 + Math.sin(t * 1.4) * 2, hy - 52, 60, 70);
+  // HUD (crisp UI at the edges)
+  c.fillStyle = '#ffffff';
+  c.fillRect(12, 180, 72, 8);
+  c.fillStyle = '#0a0a12';
+  c.fillRect(13, 181, 70, 6);
+  c.fillStyle = '#34d399';
+  c.fillRect(13, 181, 44 + Math.sin(t) * 6, 6);
+  c.fillStyle = '#ffffff';
+  c.font = '700 8px monospace';
+  c.fillText('HP', 12, 176);
+  c.fillText('AMMO 24/90', 248, 188);
+  c.strokeStyle = '#ffffff';
+  c.strokeRect(266, 8, 44, 30);
+  c.beginPath();
+  for (let g = 1; g < 4; g++) {
+    c.moveTo(266 + g * 11, 8);
+    c.lineTo(266 + g * 11, 38);
+  }
+  for (let g = 1; g < 3; g++) {
+    c.moveTo(266, 8 + g * 10);
+    c.lineTo(310, 8 + g * 10);
+  }
+  c.stroke();
+  // center crosshair
+  c.beginPath();
+  c.moveTo(hx - 8, 100);
+  c.lineTo(hx + 8, 100);
+  c.moveTo(hx, 92);
+  c.lineTo(hx, 108);
+  c.stroke();
+};
+
+const VariableRateLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, aggr: params.aggr ?? 75, xray, onReadout });
+  propsRef.current = { enabled, aggr: params.aggr ?? 75, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const src = document.createElement('canvas');
+    src.width = VR_W;
+    src.height = VR_H;
+    const sctx = src.getContext('2d', { willReadFrequently: true });
+    const outC = document.createElement('canvas');
+    outC.width = VR_W;
+    outC.height = VR_H;
+    const octx = outC.getContext('2d');
+    if (!sctx || !octx) return;
+    const outImg = octx.createImageData(VR_W, VR_H);
+    const lum = new Float32Array(VR_W * VR_H);
+    const tileC = new Float32Array(VR_COLS * VR_ROWS);
+    const tileRate = new Uint8Array(VR_COLS * VR_ROWS);
+    const smooth = { frag: 1, gpu: 21, sav: 0 };
+    let time = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      const { enabled: on, aggr, xray: xOn, onReadout: report } = propsRef.current;
+      const a = clampN(aggr / 100, 0, 1);
+
+      // --- render the scene at full rate, read back the pixels ---
+      vrDrawScene(sctx, time);
+      const img = sctx.getImageData(0, 0, VR_W, VR_H);
+      const d = img.data;
+      for (let i = 0, p = 0; i < lum.length; i++, p += 4) lum[i] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+
+      // --- per-tile gradient magnitude (real image contrast) ---
+      const kc = 1 - Math.exp(-10 * dt);
+      for (let ty = 0; ty < VR_ROWS; ty++) {
+        for (let tx = 0; tx < VR_COLS; tx++) {
+          let sum = 0;
+          for (let y = ty * VR_TP; y < (ty + 1) * VR_TP - 1; y++) {
+            let o = y * VR_W + tx * VR_TP;
+            for (let x = 0; x < VR_TP - 1; x++, o++) {
+              sum += Math.abs(lum[o + 1] - lum[o]) + Math.abs(lum[o + VR_W] - lum[o]);
+            }
+          }
+          const mean = sum / ((VR_TP - 1) * (VR_TP - 1));
+          const ti = ty * VR_COLS + tx;
+          tileC[ti] += (mean - tileC[ti]) * kc;
+        }
+      }
+
+      // --- shading-rate image: contrast + focal weight vs aggressiveness ---
+      const tFull = 0.58 * a;
+      const tMed = 0.3 * a;
+      let n1 = 0;
+      let n2 = 0;
+      let n4 = 0;
+      for (let ty = 0; ty < VR_ROWS; ty++) {
+        for (let tx = 0; tx < VR_COLS; tx++) {
+          const ti = ty * VR_COLS + tx;
+          const cN = clampN(tileC[ti] / 28, 0, 1);
+          const dn = Math.hypot((tx + 0.5 - VR_COLS / 2) / (VR_COLS / 2), (ty + 0.5 - VR_ROWS * 0.58) / (VR_ROWS / 2));
+          const sm = clampN((dn - 0.2) / 0.8, 0, 1);
+          const focal = 1 - sm * sm * (3 - 2 * sm);
+          const p = Math.max(cN, focal * 0.95);
+          let r = 2;
+          if (!on || p >= tFull) r = 0;
+          else if (p >= tMed) r = 1;
+          tileRate[ti] = r;
+          if (r === 0) n1++;
+          else if (r === 1) n2++;
+          else n4++;
+        }
+      }
+      const tiles = VR_COLS * VR_ROWS;
+      const fragFrac = (n1 * VR_FRAC[0] + n2 * VR_FRAC[1] + n4 * VR_FRAC[2]) / tiles;
+      const savings = (1 - fragFrac) * 100;
+      const gpuMs = VR_VERT_MS + VR_FRAG_MS * fragFrac + (on ? VR_VRS_MS : 0);
+      const ks = 1 - Math.exp(-10 * dt);
+      smooth.frag += (fragFrac - smooth.frag) * ks;
+      smooth.gpu += (gpuMs - smooth.gpu) * ks;
+      smooth.sav += (savings - smooth.sav) * ks;
+
+      // --- apply the rate: one shaded sample reused across each rate block ---
+      const od = outImg.data;
+      for (let ty = 0; ty < VR_ROWS; ty++) {
+        for (let tx = 0; tx < VR_COLS; tx++) {
+          const rate = 1 << tileRate[ty * VR_COLS + tx];
+          for (let y = ty * VR_TP; y < (ty + 1) * VR_TP; y++) {
+            const sy = ty * VR_TP + Math.floor((y - ty * VR_TP) / rate) * rate + (rate >> 1);
+            for (let x = tx * VR_TP; x < (tx + 1) * VR_TP; x++) {
+              const sx = tx * VR_TP + Math.floor((x - tx * VR_TP) / rate) * rate + (rate >> 1);
+              const o = (y * VR_W + x) * 4;
+              const so = (Math.min(VR_H - 1, sy) * VR_W + Math.min(VR_W - 1, sx)) * 4;
+              od[o] = d[so];
+              od[o + 1] = d[so + 1];
+              od[o + 2] = d[so + 2];
+              od[o + 3] = 255;
+            }
+          }
+        }
+      }
+      octx.putImageData(outImg, 0, 0);
+
+      // --- draw ---
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+      const vx = 18;
+      const vy = 92;
+      const availH = h - vy - 56;
+      const vw = clampN(Math.min(w * 0.58, availH * (VR_W / VR_H)), 260, 720);
+      const vh = vw * (VR_H / VR_W);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(outC, vx, vy, vw, vh);
+      const tw = vw / VR_COLS;
+      const th = vh / VR_ROWS;
+      if (xOn) {
+        for (let ty = 0; ty < VR_ROWS; ty++) {
+          for (let tx = 0; tx < VR_COLS; tx++) {
+            const r = tileRate[ty * VR_COLS + tx];
+            ctx.fillStyle = VR_RATE_COL[r];
+            ctx.globalAlpha = 0.36;
+            ctx.fillRect(vx + tx * tw, vy + ty * th, tw, th);
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = VR_RATE_COL[r];
+            ctx.lineWidth = 1;
+            ctx.strokeRect(vx + tx * tw + 0.5, vy + ty * th + 0.5, tw - 1, th - 1);
+            if (r > 0) {
+              // visualize the coarse sample blocks inside the tile
+              const cells = r === 1 ? 10 : 5; // rate blocks across one 20px tile
+              ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+              ctx.beginPath();
+              for (let g = 1; g < cells; g++) {
+                ctx.moveTo(vx + tx * tw + (g / cells) * tw, vy + ty * th);
+                ctx.lineTo(vx + tx * tw + (g / cells) * tw, vy + (ty + 1) * th);
+                ctx.moveTo(vx + tx * tw, vy + ty * th + (g / cells) * th);
+                ctx.lineTo(vx + (tx + 1) * tw, vy + ty * th + (g / cells) * th);
+              }
+              ctx.stroke();
+            }
+            if (tw >= 26) {
+              ctx.fillStyle = '#ffffff';
+              ctx.font = '700 9px "JetBrains Mono", monospace';
+              ctx.textAlign = 'center';
+              ctx.fillText(VR_RATE_LABEL[r], vx + tx * tw + tw / 2, vy + ty * th + th / 2 + 3);
+              ctx.textAlign = 'left';
+            }
+          }
+        }
+      }
+      ctx.strokeStyle = '#3a3a4a';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(vx, vy, vw, vh);
+      ctx.fillStyle = 'rgba(9,9,12,0.78)';
+      ctx.fillRect(vx + 8, vy + 8, 206, 20);
+      ctx.fillStyle = '#c9c7d0';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.fillText(on ? `VRS ON · ${VR_COLS}×${VR_ROWS} RATE TILES` : `VRS OFF · ALL ${tiles} TILES 1×1`, vx + 14, vy + 22);
+
+      // legend under the viewport
+      let lx = vx;
+      const ly = vy + vh + 14;
+      VR_RATE_LABEL.forEach((lab, r) => {
+        ctx.fillStyle = VR_RATE_COL[r];
+        ctx.fillRect(lx, ly, 10, 10);
+        ctx.fillStyle = '#c9c7d0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        const txt = `${lab} · ${r === 0 ? 'FULL RATE' : r === 1 ? '¼ INVOCATIONS' : '1/16 INVOCATIONS'}`;
+        ctx.fillText(txt, lx + 15, ly + 9);
+        lx += 15 + ctx.measureText(txt).width + 18;
+      });
+
+      // --- right panel ---
+      const rx = vx + vw + 18;
+      const rw = w - 18 - rx;
+      if (rw > 150) {
+        const colW = (rw - 14) / 2;
+        const gpuCol = smooth.gpu > FRAME_BUDGET_MS ? '#f45b7a' : '#34d399';
+        statRow(ctx, rx, vy, colW, 'FRAGMENT SAVINGS', `${smooth.sav.toFixed(0)}%`, smooth.sav > 30 ? '#34d399' : '#9896a0', smooth.sav / 100);
+        statRow(ctx, rx + colW + 14, vy, colW, 'GPU TIME', `${smooth.gpu.toFixed(1)} ms`, gpuCol, smooth.gpu / 30);
+        const bar = (y: number, label: string, count: number, col: string) => {
+          ctx.fillStyle = col;
+          ctx.fillRect(rx, y + 2, 10, 10);
+          ctx.fillStyle = '#9896a0';
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText(label, rx + 16, y + 11);
+          ctx.textAlign = 'right';
+          ctx.fillStyle = '#e4e4ea';
+          ctx.font = '700 13px "JetBrains Mono", monospace';
+          ctx.fillText(`${count}`, rx + rw, y + 12);
+          ctx.textAlign = 'left';
+          ctx.fillStyle = '#14141b';
+          ctx.fillRect(rx, y + 18, rw, 6);
+          ctx.fillStyle = col;
+          ctx.fillRect(rx, y + 18, (rw * count) / tiles, 6);
+        };
+        bar(vy + 52, '1×1 TILES', n1, VR_RATE_COL[0]);
+        bar(vy + 86, '2×2 TILES', n2, VR_RATE_COL[1]);
+        bar(vy + 120, '4×4 TILES', n4, VR_RATE_COL[2]);
+        // GPU time bar vs budget
+        const by = vy + 168;
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText('GPU FRAME TIME', rx, by + 10);
+        const axis = 30;
+        ctx.fillStyle = '#14141b';
+        ctx.fillRect(rx, by + 16, rw, 22);
+        const segV = (VR_VERT_MS / axis) * rw;
+        const segF = ((VR_FRAG_MS * smooth.frag) / axis) * rw;
+        ctx.fillStyle = '#6b6b76';
+        ctx.fillRect(rx, by + 16, segV, 22);
+        ctx.fillStyle = on ? '#3b82f6' : '#f45b7a';
+        ctx.fillRect(rx + segV, by + 16, segF, 22);
+        if (on) {
+          ctx.fillStyle = '#22d3ee';
+          ctx.fillRect(rx + segV + segF, by + 16, (VR_VRS_MS / axis) * rw, 22);
+        }
+        ctx.strokeStyle = '#282834';
+        ctx.strokeRect(rx + 0.5, by + 16.5, rw - 1, 21);
+        const bx = rx + (FRAME_BUDGET_MS / axis) * rw;
+        ctx.strokeStyle = '#ffffff';
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(bx, by + 12);
+        ctx.lineTo(bx, by + 42);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#6b6b76';
+        ctx.font = '500 9px "JetBrains Mono", monospace';
+        ctx.fillText(`FRAGMENT ${(VR_FRAG_MS * smooth.frag).toFixed(1)}ms · ${(smooth.frag * 100).toFixed(0)}% INVOCATIONS`, rx, by + 54);
+      }
+
+      drawLabHeader(
+        ctx,
+        'SCENE · SHADING-RATE IMAGE',
+        on ? 'VARIABLE RATE SHADING · SHADE LESS WHERE YOU CAN’T SEE' : 'EVERY TILE SHADED AT FULL 1×1 RATE',
+        on
+          ? 'Sharp hero + HUD keep 1×1; smooth fog and sky at the edges drop to 2×2 and 4×4 shading.'
+          : 'Smooth dark fog gets exactly the same per-pixel shading cost as the focal hero.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          `${on ? 'VRS' : 'Full rate'} · saves ${smooth.sav.toFixed(0)}% · 1×1 ${n1} / 2×2 ${n2} / 4×4 ${n4} · GPU ${smooth.gpu.toFixed(1)}ms`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 29: VISUAL REGRESSION TESTING (golden master pixel diff in CI)
+   ============================================================================ */
+// Six deterministic software-rendered test shots. Golden masters are rendered
+// from the clean build; Candidates are re-rendered by "the new build" (with
+// tiny driver noise, plus optional injected regressions). The CI check is a
+// real per-pixel comparison: a pixel is "changed" if any channel differs by
+// more than 6/255, and a shot fails when % changed exceeds the Diff Tolerance.
+const VQ_W = 160;
+const VQ_H = 100;
+const VQ_PX = VQ_W * VQ_H;
+const VQ_NAMES = ['LIGHTING', 'SHADOWS', 'HUD FONT', 'WATER', 'POST-FX', 'UI LAYOUT'];
+const VQ_NOISE = [0.002, 0, 0, 0.0034, 0.0022, 0];
+const VQ_REG_NAME = ['', 'SHADOW BIAS SHIFTED', 'FONT KERNING BROKEN', 'BLOOM TINT WRONG'];
+const VQ_REG_SHOT = [-1, 1, 2, 4];
+const VQ_PX_THRESH = 6;
+const VQ_STEP_MS = 340;
+
+const VQ_FONT: Record<string, string[]> = {
+  S: ['.####', '#....', '#....', '.###.', '....#', '....#', '####.'],
+  C: ['.###.', '#...#', '#....', '#....', '#....', '#...#', '.###.'],
+  O: ['.###.', '#...#', '#...#', '#...#', '#...#', '#...#', '.###.'],
+  R: ['####.', '#...#', '#...#', '####.', '#.#..', '#..#.', '#...#'],
+  E: ['#####', '#....', '#....', '####.', '#....', '#....', '#####'],
+  '0': ['.###.', '#...#', '#..##', '#.#.#', '##..#', '#...#', '.###.'],
+  '4': ['...#.', '..##.', '.#.#.', '#..#.', '#####', '...#.', '...#.'],
+  '8': ['.###.', '#...#', '#...#', '.###.', '#...#', '#...#', '.###.'],
+  '2': ['.###.', '#...#', '....#', '...#.', '..#..', '.#...', '#####'],
+};
+const VQ_TEXT = 'SCORE 004820';
+const VQ_KERN_BAD = [0, 0, 2, -1, 0, 2, 0, 0, 2, -1, 0, 2];
+
+const vqSmooth = (a: number, b: number, x: number) => {
+  const t = clampN((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+// Pure per-pixel "shaders" so every capture is bit-exact and repeatable.
+const vqShade = (shot: number, x: number, y: number, reg: boolean): [number, number, number] => {
+  switch (shot) {
+    case 0: {
+      // LIGHTING: warm point light on a wall + floor + crate
+      const d = Math.hypot(x - 52, y - 34);
+      const I = 1 / (1 + Math.pow(d / 34, 2));
+      let r = 18 + 215 * I;
+      let g = 22 + 175 * I;
+      let b = 38 + 105 * I;
+      if (y > 72) {
+        const I2 = 1 / (1 + Math.pow(Math.hypot(x - 52, (y - 72) * 2.4 + 38) / 34, 2));
+        r = 14 + 120 * I2;
+        g = 16 + 96 * I2;
+        b = 24 + 60 * I2;
+      }
+      if (x >= 100 && x < 132 && y >= 50 && y < 80) {
+        const top = y < 58;
+        const k = top ? 1.1 : 0.7 + 0.5 * I;
+        r = 128 * k;
+        g = 84 * k;
+        b = 44 * k;
+      }
+      return [r, g, b];
+    }
+    case 1: {
+      // SHADOWS: pillar casting an elliptical shadow; "bias" shifts + detaches it
+      const chk = ((Math.floor(x / 16) + Math.floor(y / 16)) & 1) * 10;
+      let r = 168 + chk;
+      let g = 164 + chk;
+      let b = 146 + chk;
+      const cx = 96 + (reg ? 5 : 0);
+      const cy = 76 + (reg ? 2 : 0);
+      const e = Math.hypot((x - cx) / 32, (y - cy) / 12);
+      const sh = 1 - vqSmooth(0.86, 1.0, e);
+      const k = 1 - 0.5 * sh * (y > 54 ? 1 : 0);
+      r *= k;
+      g *= k;
+      b *= k;
+      if (x >= 54 && x < 70 && y >= 18 && y < 72) {
+        const hi = x < 58 ? 1.25 : 1;
+        r = 92 * hi;
+        g = 98 * hi;
+        b = 112 * hi;
+      }
+      return [r, g, b];
+    }
+    case 2: {
+      // HUD FONT: 5x7 bitmap text at 2x; "kerning bug" jitters glyph x offsets
+      const bgk = y / VQ_H;
+      let r = 14 + 10 * bgk;
+      let g = 18 + 14 * bgk;
+      let b = 28 + 20 * bgk;
+      const adv = 12;
+      const gy = Math.floor((y - 18) / 2);
+      if (gy >= 0 && gy < 7) {
+        for (let i = 0; i < VQ_TEXT.length; i++) {
+          const ch = VQ_TEXT[i];
+          const glyph = VQ_FONT[ch];
+          if (!glyph) continue;
+          const gx = Math.floor((x - (8 + i * adv + (reg ? VQ_KERN_BAD[i] : 0))) / 2);
+          if (gx >= 0 && gx < 5 && glyph[gy][gx] === '#') {
+            r = 255;
+            g = 226;
+            b = 120;
+          }
+        }
+      }
+      if (x >= 8 && x < 100 && y >= 62 && y < 70) {
+        const edge = x === 8 || x === 99 || y === 62 || y === 69;
+        const fill = x < 8 + 0.62 * 92;
+        r = edge ? 230 : fill ? 52 : 20;
+        g = edge ? 230 : fill ? 200 : 26;
+        b = edge ? 240 : fill ? 110 : 36;
+      }
+      return [r, g, b];
+    }
+    case 3: {
+      // WATER: sky, sea ripples, sun glitter
+      if (y < 40) {
+        const t = y / 40;
+        const dSun = Math.hypot(x - 112, y - 26);
+        const s = dSun < 7 ? 1 : 0.35 * Math.exp(-dSun / 14);
+        return [110 + 90 * t + 120 * s, 170 + 55 * t + 90 * s, 230 + 15 * t + 20 * s];
+      }
+      const v = Math.sin(x * 0.33 + Math.sin(y * 0.55) * 2.2 + y * 0.8);
+      const depth = (y - 40) / 60;
+      let r = 18 + 14 * v + 10 * depth;
+      let g = 86 + 24 * v - 30 * depth;
+      let b = 140 + 26 * v - 30 * depth;
+      const gl = Math.exp(-Math.pow((x - 112) / (10 + (y - 40) * 0.5), 2)) * (v > 0.78 ? 1 : 0);
+      r += 180 * gl;
+      g += 170 * gl;
+      b += 120 * gl;
+      return [r, g, b];
+    }
+    case 4: {
+      // POST-FX: HDR lamps + bloom tint
+      const vg = 1 - 0.55 * Math.hypot((x - 80) / 110, (y - 50) / 70);
+      let r = 10 + 8 * vg;
+      let g = 12 + 9 * vg;
+      let b = 22 + 14 * vg;
+      const lamps = [
+        [46, 46],
+        [112, 58],
+      ];
+      const tint = reg ? [0.3, 0.92, 1.0] : [1.0, 0.78, 0.46];
+      for (const [lx, ly] of lamps) {
+        const dd = Math.hypot(x - lx, y - ly);
+        const bloom = Math.exp(-Math.pow(dd / 10, 2)) * 110;
+        r += bloom * tint[0];
+        g += bloom * tint[1];
+        b += bloom * tint[2];
+        if (dd < 4.5) {
+          r = 255;
+          g = 252;
+          b = 240;
+        }
+      }
+      return [r, g, b];
+    }
+    default: {
+      // UI LAYOUT: top bar, three buttons, list rows
+      let r = 18;
+      let g = 18;
+      let b = 26;
+      if (y < 14) {
+        r = 40;
+        g = 44;
+        b = 64;
+      }
+      const btn = [
+        [14, 40, 50, 18, 59, 130, 246],
+        [72, 40, 50, 18, 52, 211, 153],
+        [130, 40, 20, 18, 245, 158, 11],
+      ];
+      for (const bb of btn) {
+        if (x >= bb[0] && x < bb[0] + bb[2] && y >= bb[1] && y < bb[1] + bb[3]) {
+          r = bb[4];
+          g = bb[5];
+          b = bb[6];
+        }
+      }
+      for (let row = 0; row < 3; row++) {
+        const ry = 66 + row * 10;
+        if (y >= ry && y < ry + 7 && x >= 14 && x < 146) {
+          const alt = row % 2 ? 34 : 44;
+          r = alt;
+          g = alt + 4;
+          b = alt + 18;
+          if (x >= 18 && x < 18 + 30 + row * 14 && y >= ry + 2 && y < ry + 5) {
+            r = 200;
+            g = 204;
+            b = 220;
+          }
+        }
+      }
+      return [r, g, b];
+    }
+  }
+};
+
+const vqRender = (shot: number, reg: boolean, candidate: boolean): Uint8ClampedArray => {
+  const out = new Uint8ClampedArray(VQ_PX * 4);
+  for (let y = 0; y < VQ_H; y++) {
+    for (let x = 0; x < VQ_W; x++) {
+      const i = y * VQ_W + x;
+      let [r, g, b] = vqShade(shot, x, y, candidate && reg);
+      if (candidate && hash01(i * 1.37 + shot * 911.7) < VQ_NOISE[shot]) {
+        r += 16;
+        g += 16;
+        b += 16;
+      }
+      const o = i * 4;
+      out[o] = r;
+      out[o + 1] = g;
+      out[o + 2] = b;
+      out[o + 3] = 255;
+    }
+  }
+  return out;
+};
+
+interface VqShot {
+  golden: HTMLCanvasElement;
+  cand: HTMLCanvasElement;
+  diff: HTMLCanvasElement;
+  pct: number; // % of pixels changed
+  maxDelta: number; // max channel delta, 0..255
+}
+
+const vqCanvas = (data: Uint8ClampedArray): HTMLCanvasElement => {
+  const c = document.createElement('canvas');
+  c.width = VQ_W;
+  c.height = VQ_H;
+  const cx = c.getContext('2d');
+  if (cx) {
+    const img = cx.createImageData(VQ_W, VQ_H);
+    img.data.set(data);
+    cx.putImageData(img, 0, 0);
+  }
+  return c;
+};
+
+const vqCompare = (shot: number, reg: boolean, goldenData: Uint8ClampedArray): VqShot => {
+  const cand = vqRender(shot, reg, true);
+  const diff = new Uint8ClampedArray(VQ_PX * 4);
+  let changed = 0;
+  let maxDelta = 0;
+  for (let i = 0; i < VQ_PX; i++) {
+    const o = i * 4;
+    const m = Math.max(
+      Math.abs(goldenData[o] - cand[o]),
+      Math.abs(goldenData[o + 1] - cand[o + 1]),
+      Math.abs(goldenData[o + 2] - cand[o + 2])
+    );
+    if (m > VQ_PX_THRESH) changed += 1;
+    if (m > maxDelta) maxDelta = m;
+    const v = Math.min(255, m * 10); // amplified |G − C| × 10
+    diff[o] = v;
+    diff[o + 1] = 0;
+    diff[o + 2] = v * 0.9;
+    diff[o + 3] = 255;
+  }
+  return {
+    golden: vqCanvas(goldenData),
+    cand: vqCanvas(cand),
+    diff: vqCanvas(diff),
+    pct: (changed / VQ_PX) * 100,
+    maxDelta,
+  };
+};
+
+const VisualQaLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, tol: params.tol ?? 0.5, xray, onReadout });
+  propsRef.current = { enabled, tol: params.tol ?? 0.5, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const goldenData = VQ_NAMES.map((_, i) => vqRender(i, false, false));
+    let regStage = 0;
+    let shots: VqShot[] = VQ_NAMES.map((_, i) => vqCompare(i, false, goldenData[i]));
+    let selected = 1;
+    let runStart = performance.now();
+    let flashRun = 0;
+    let flashInject = 0;
+    let frame = 0;
+    let rafId = 0;
+    const runBtn = { x: 18, y: 88, w: 150, h: 28 };
+    const injBtn = { x: 178, y: 88, w: 214, h: 28 };
+    let hits: Array<{ x: number; y: number; w: number; h: number }> = [];
+
+    const regressedShots = () => {
+      const s = new Set<number>();
+      for (let k = 1; k <= regStage; k++) s.add(VQ_REG_SHOT[k]);
+      return s;
+    };
+    const rebuild = () => {
+      const regs = regressedShots();
+      shots = VQ_NAMES.map((_, i) => vqCompare(i, regs.has(i), goldenData[i]));
+    };
+    const inRect = (r: { x: number; y: number; w: number; h: number }, mx: number, my: number) =>
+      mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
+    const onDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const now = performance.now();
+      if (inRect(runBtn, mx, my)) {
+        flashRun = now;
+        runStart = now;
+      } else if (inRect(injBtn, mx, my)) {
+        flashInject = now;
+        regStage = (regStage + 1) % 4;
+        rebuild();
+        if (regStage > 0) selected = VQ_REG_SHOT[regStage];
+        runStart = now; // a new commit triggers a fresh CI run
+      } else {
+        for (let i = 0; i < hits.length; i++) {
+          if (inRect(hits[i], mx, my)) selected = i;
+        }
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const loop = (now: number) => {
+      const { enabled: on, tol, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- CI run progress + verdicts (derived live from the pixel diff) ---
+      const revealed = Math.floor((now - runStart) / VQ_STEP_MS);
+      const running = revealed < shots.length;
+      const status = shots.map((s, i) => {
+        if (i >= revealed) return i === revealed ? 'RUN' : 'WAIT';
+        if (!on) return 'SKIP';
+        return s.pct > tol ? 'FAIL' : 'PASS';
+      });
+      const checked = status.filter((s) => s === 'PASS' || s === 'FAIL').length;
+      const fails = status.filter((s) => s === 'FAIL').length;
+      const passes = status.filter((s) => s === 'PASS').length;
+      const maxPct = Math.max(...shots.map((s) => s.pct));
+      const shipped = on ? 0 : shots.filter((s) => s.pct > tol).length;
+      const suiteFail = on && fails > 0;
+
+      // --- buttons ---
+      drawLabButton(ctx, runBtn, 'RUN CI SUITE', now - flashRun < 180);
+      drawLabButton(ctx, injBtn, regStage === 0 ? 'INJECT REGRESSION' : `INJECT REGRESSION (${regStage}/3)`, now - flashInject < 180);
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      const chipX = injBtn.x + injBtn.w + 16;
+      const chip = !on
+        ? 'CI: VISUAL CHECKS DISABLED'
+        : running
+          ? `CI RUNNING… ${Math.min(shots.length, revealed)}/${shots.length}`
+          : suiteFail
+            ? `${passes} PASS · ${fails} FAIL`
+            : `${passes} PASS · 0 FAIL`;
+      ctx.fillStyle = !on ? '#f5b82e' : running ? '#9896a0' : suiteFail ? '#f45b7a' : '#34d399';
+      ctx.fillText(chip, chipX, injBtn.y + 18);
+
+      // --- layout ---
+      const bannerH = 24;
+      const topY = 128;
+      const bannerY = topY;
+      const gridY = topY + bannerH + 10;
+      const leftW = Math.max(300, Math.min(w * 0.56, 640));
+      const gap = 10;
+      const tileW = (leftW - gap * 2) / 3;
+      const imgH = tileW * (VQ_H / VQ_W);
+      const tileH = imgH + 34;
+
+      // banner
+      ctx.fillStyle = '#14141b';
+      ctx.fillRect(18, bannerY, w - 36, bannerH);
+      if (!on && regStage > 0) {
+        ctx.fillStyle = 'rgba(244,91,122,0.18)';
+        ctx.fillRect(18, bannerY, w - 36, bannerH);
+        ctx.fillStyle = '#f45b7a';
+        ctx.font = '700 10px "Silkscreen", monospace';
+        ctx.fillText(
+          running ? 'CI RUNNING WITHOUT VISUAL CHECKS…' : `⚠ SHIPPED TO PLAYERS: ${shipped} VISUAL REGRESSION${shipped === 1 ? '' : 'S'} PASSED CI UNDETECTED`,
+          26,
+          bannerY + 16
+        );
+      } else if (on && !running && suiteFail) {
+        ctx.fillStyle = 'rgba(244,91,122,0.14)';
+        ctx.fillRect(18, bannerY, w - 36, bannerH);
+        ctx.fillStyle = '#f45b7a';
+        ctx.font = '700 10px "Silkscreen", monospace';
+        ctx.fillText(`MERGE BLOCKED · ${fails} SHOT${fails === 1 ? '' : 'S'} EXCEED ${tol.toFixed(1)}% DIFF TOLERANCE`, 26, bannerY + 16);
+      } else {
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 10px "Silkscreen", monospace';
+        ctx.fillText(
+          !on
+            ? 'VISUAL CHECKS OFF · CI ONLY RUNS UNIT TESTS'
+            : running
+              ? 'COMPARING CANDIDATE SHOTS AGAINST GOLDEN MASTERS…'
+              : `ALL SHOTS WITHIN ${tol.toFixed(1)}% DIFF TOLERANCE · SAFE TO MERGE`,
+          26,
+          bannerY + 16
+        );
+      }
+
+      // --- tiles ---
+      hits = [];
+      shots.forEach((s, i) => {
+        const col = i % 3;
+        const row = Math.floor(i / 3);
+        const tx = 18 + col * (tileW + gap);
+        const ty = gridY + row * (tileH + gap);
+        hits.push({ x: tx, y: ty, w: tileW, h: tileH });
+        const st = status[i];
+        const edge =
+          st === 'FAIL' ? '#f45b7a' : st === 'PASS' ? '#34d399' : st === 'RUN' ? '#3b82f6' : st === 'SKIP' ? '#f5b82e' : '#2a2a36';
+        ctx.fillStyle = '#0f0f14';
+        ctx.fillRect(tx, ty, tileW, tileH);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(xOn ? s.diff : s.cand, tx, ty + 18, tileW, imgH);
+        ctx.strokeStyle = i === selected ? '#ffffff' : edge;
+        ctx.lineWidth = i === selected ? 2 : 1.5;
+        ctx.strokeRect(tx + 0.5, ty + 0.5, tileW - 1, tileH - 1);
+        ctx.fillStyle = '#c9c7d0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText(VQ_NAMES[i], tx + 6, ty + 12);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = edge;
+        ctx.fillText(st === 'SKIP' ? 'UNCHECKED' : st === 'WAIT' ? 'QUEUED' : st === 'RUN' ? 'DIFFING…' : st, tx + tileW - 6, ty + 12);
+        ctx.textAlign = 'left';
+        const pctCol = st === 'FAIL' ? '#f45b7a' : s.pct > 0.05 ? '#f5b82e' : '#34d399';
+        ctx.fillStyle = 'rgba(9,9,12,0.82)';
+        ctx.fillRect(tx + 4, ty + 18 + imgH - 18, xOn ? 112 : 92, 14);
+        ctx.fillStyle = pctCol;
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText(
+          st === 'WAIT' || st === 'RUN' ? '— % changed' : `${s.pct.toFixed(2)}% changed`,
+          tx + 8,
+          ty + 18 + imgH - 7
+        );
+        ctx.fillStyle = '#6b6b76';
+        ctx.font = '500 9px "JetBrains Mono", monospace';
+        ctx.fillText(
+          `max Δ ${((s.maxDelta / 255) * 100).toFixed(0)}% · tol ${tol.toFixed(1)}%`,
+          tx + 6,
+          ty + tileH - 5
+        );
+        if (st === 'RUN') {
+          const prog = ((now - runStart) % VQ_STEP_MS) / VQ_STEP_MS;
+          ctx.fillStyle = 'rgba(96,165,250,0.85)';
+          ctx.fillRect(tx, ty + 18 + prog * imgH, tileW, 2);
+        }
+      });
+
+      // --- zoom panel: Golden vs Candidate vs Diff ---
+      const zx = 18 + leftW + 18;
+      const zw = w - 18 - zx;
+      if (zw > 150) {
+        const sel = shots[selected];
+        const stSel = status[selected];
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 10px "Silkscreen", monospace';
+        ctx.fillText(`ZOOM · ${VQ_NAMES[selected]}`, zx, gridY + 8);
+        const cause = regressedShots().has(selected)
+          ? VQ_REG_NAME[VQ_REG_SHOT.indexOf(selected)]
+          : VQ_NOISE[selected] > 0
+            ? 'DRIVER NOISE ONLY'
+            : 'IDENTICAL';
+        ctx.textAlign = 'right';
+        ctx.fillStyle = regressedShots().has(selected) ? '#f45b7a' : '#6b6b76';
+        ctx.fillText(cause, zx + zw, gridY + 8);
+        ctx.textAlign = 'left';
+        const availZ = Math.max(120, h - gridY - 16 - 40 - 16);
+        const ih = Math.min((availZ - 3 * 16 - 2 * 8) / 3, zw * (VQ_H / VQ_W));
+        const iw = ih * (VQ_W / VQ_H);
+        const labels = ['GOLDEN MASTER', 'CANDIDATE', '|GOLDEN − CANDIDATE| × 10'];
+        const imgs = [sel.golden, sel.cand, sel.diff];
+        imgs.forEach((im, k) => {
+          const iy = gridY + 18 + k * (ih + 24);
+          ctx.fillStyle = k === 2 ? '#e879f9' : '#9896a0';
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText(labels[k], zx, iy + 8);
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(im, zx, iy + 12, iw, ih);
+          ctx.strokeStyle = '#3a3a4a';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(zx + 0.5, iy + 12.5, iw - 1, ih - 1);
+          if (k === 2) {
+            ctx.fillStyle = stSel === 'FAIL' ? '#f45b7a' : '#34d399';
+            ctx.font = '700 12px "JetBrains Mono", monospace';
+            ctx.fillText(`${sel.pct.toFixed(2)}% pixels changed`, zx + iw + 12, iy + 12 + ih / 2 - 2);
+            ctx.fillStyle = '#9896a0';
+            ctx.font = '500 10px "JetBrains Mono", monospace';
+            ctx.fillText(`tolerance ${tol.toFixed(1)}%`, zx + iw + 12, iy + 12 + ih / 2 + 14);
+          }
+        });
+      }
+
+      // --- telemetry row ---
+      const sY = h - 40;
+      const colW = (w - 36 - 2 * 14) / 3;
+      const suiteTxt = !on ? 'PASS*' : running ? 'RUNNING' : suiteFail ? 'FAIL' : 'PASS';
+      statRow(ctx, 18, sY, colW, 'SUITE STATUS', suiteTxt, !on ? '#f5b82e' : suiteFail ? '#f45b7a' : running ? '#9896a0' : '#34d399');
+      statRow(ctx, 18 + colW + 14, sY, colW, 'FAILING SHOTS', on ? `${fails} / ${shots.length}` : `0 / ${shots.length}`, on && fails > 0 ? '#f45b7a' : '#34d399', on ? fails / shots.length : 0);
+      statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'MAX PIXEL Δ', `${maxPct.toFixed(2)}%`, maxPct > tol ? '#f45b7a' : '#34d399', maxPct / 10);
+
+      drawLabHeader(
+        ctx,
+        'SCENE · CI VISUAL REGRESSION DASHBOARD',
+        on ? 'PIXEL DIFF AGAINST GOLDEN MASTERS' : 'VISUAL CHECKS DISABLED · REGRESSIONS SHIP SILENTLY',
+        on
+          ? 'Every candidate shot is compared pixel by pixel; anything past the tolerance fails the build.'
+          : 'CI is green, so injected shadow, font and bloom regressions sail straight through to players.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          `${on ? (running ? 'CI running' : suiteFail ? `FAIL · ${passes} pass / ${fails} fail` : `PASS · ${passes} pass`) : `Checks off · PASS* (${shipped} shipped)`} · max Δ ${maxPct.toFixed(2)}% · checked ${checked}/${shots.length}`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
 export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
   switch (props.conceptId) {
     case 'percentile-frame-times-p99-1-lows':
@@ -8461,6 +10322,14 @@ export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
       return <StreamingLab {...props} />;
     case 'bisecting-regressions':
       return <BisectLab {...props} />;
+    case 'job-system-multithreading':
+      return <JobSystemLab {...props} />;
+    case 'dynamic-resolution-upscaling':
+      return <DynamicResLab {...props} />;
+    case 'variable-rate-shading-vrs':
+      return <VariableRateLab {...props} />;
+    case 'visual-regression-testing':
+      return <VisualQaLab {...props} />;
     default:
       return <CullingLab {...props} />;
   }

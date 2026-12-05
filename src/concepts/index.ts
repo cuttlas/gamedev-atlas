@@ -15,21 +15,25 @@ import { discoverabilitySecretsConcept } from './discoverabilitySecrets';
 import { decelerationFrictionConcept } from './decelerationCurves';
 import { easingCurvesConcept } from './easingCurves';
 import { fastFallConcept } from './fastFall';
+import { flowChannelConcept } from './flowChannel';
 import { footIkConcept } from './footIk';
 import { hitstopConcept } from './hitstop';
 import { impactFrameConcept } from './impactFrame';
 import { inputBufferingConcept } from './inputBuffering';
+import { inputDeadZonesConcept } from './inputDeadZones';
 import { jumpBufferingConcept } from './jumpBuffering';
 import { juiceConcept } from './juice';
 import { ledgeForgivenessConcept } from './ledgeForgiveness';
 import { screenShakeConcept } from './screenShake';
 import { sfxVariationConcept } from './sfxVariation';
 import { proceduralAnimConcept } from './proceduralAnim';
+import { ragdollConcept } from './ragdoll';
 import { signifiersConcept } from './signifiers';
 import { slopeHandlingConcept } from './slopeHandling';
 import { squashAndStretchConcept } from './squashAndStretch';
 import { stepUpConcept } from './stepUp';
 import { variableJumpHeightConcept } from './variableJumpHeight';
+import { variableRewardConcept } from './variableReward';
 
 export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   coyoteTimeConcept,
@@ -63,6 +67,10 @@ export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   proceduralAnimConcept,
   coreLoopConcept,
   discoverabilitySecretsConcept,
+  ragdollConcept,
+  inputDeadZonesConcept,
+  variableRewardConcept,
+  flowChannelConcept,
 ];
 
 export const BUILT_CONCEPT_MAP = new Map<string, PlatformerConceptModule<any>>(

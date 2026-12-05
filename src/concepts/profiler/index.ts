@@ -704,6 +704,92 @@ export const BUILT_PROFILER_CONCEPTS: ProfilerConceptModule[] = [
         'Write a deterministic performance test that exits non-zero when frame time exceeds a threshold, then drive `git bisect start <bad> <good>` and `git bisect run ./perf_check.sh` so CI finds the first bad commit in ⌈log₂ N⌉ builds.',
     },
   },
+  {
+    id: 'job-system-multithreading',
+    shortName: 'Job System',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'cores', label: 'Worker Cores', min: 1, max: 8, step: 1, defaultValue: 6, unit: ' cores' },
+      { id: 'scale', label: 'Workload Scale', min: 60, max: 200, step: 5, defaultValue: 125, unit: '%' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The same busy frame — AI, physics, animation, culling, particles, audio — drops from a ~28ms slideshow to a ~7ms buttery 60fps simply because the other CPU cores finally have something to do.',
+      whyItWorks:
+        'A frame is a dependency graph of small jobs, not one long function. A job system splits each phase into independent jobs, only releases a phase once everything it depends on has finished (Physics → Animation → Culling → Render), and lets idle worker threads steal queued jobs from busy cores. Total work is unchanged — the frame shrinks toward its critical path instead of the sum of every job.',
+      tryThis:
+        'With Job System OFF, watch every job queue up on Core 0 past the 16.6ms line while Worker 1–7 sit empty. Flip it ON and the frame collapses to ~7ms. Drag Worker Cores from 8 down to 1 to see the speedup vanish, raise Workload Scale to 200%, and enable X-Ray for the dependency arrows, stolen jobs and per-core utilization.',
+      examples: ['Naughty Dog (Last of Us fiber job system)', 'Unity C# Job System + Burst', 'Unreal Task Graph', 'Destiny / Bungie engine jobs'],
+      promptTip:
+        'Break per-frame work into small independent jobs with explicit dependencies, schedule them on a worker-thread pool with per-thread deques and work stealing, keep render submission on the main thread, and join on the critical path (physics → animation → culling → render) instead of using locks.',
+    },
+  },
+  {
+    id: 'dynamic-resolution-upscaling',
+    shortName: 'Dynamic Res',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'minScale', label: 'Min Render Scale', min: 50, max: 100, step: 5, defaultValue: 65, unit: '%' },
+      { id: 'vfx', label: 'VFX Intensity', min: 50, max: 200, step: 10, defaultValue: 130, unit: '%' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Explosions and particle storms no longer tank your frame rate — the picture softens for a heartbeat during the heaviest bursts, then snaps back to full sharpness while the game stays locked at 60fps.',
+      whyItWorks:
+        'Pixel-shader cost scales with the number of shaded pixels, i.e. renderScale². Dynamic resolution scaling measures GPU frame time every frame and solves for the scale that lands on the budget — s′ = s·√((target − fixed) / (frame − fixed)) — dropping fast under pressure, recovering slowly with a headroom check to avoid oscillation, then upscaling the internal image to the display resolution.',
+      tryThis:
+        'With Dynamic Res OFF (locked 100%), watch each VFX wave blow GPU time to ~30ms. Turn it ON: the internal resolution dips (e.g. 100% → 65%) and frame time stays under 16.6ms. Press Trigger VFX Spike, raise VFX Intensity to 200%, or lift Min Render Scale to 100% to remove its safety net. X-Ray plots frame time against render scale.',
+      examples: ['Halo Infinite', 'Call of Duty (Dynamic Res)', 'God of War (2018)', 'Unreal Engine screen percentage / FSR / DLSS'],
+      promptTip:
+        'Measure last frame’s GPU time, compute scale′ = scale·√((target − fixed)/(frame − fixed)), clamp to [minScale, 1], drop quickly but recover slowly with a deadband, and upscale the internal render target to the display resolution (bilinear, FSR or DLSS) before UI composition.',
+    },
+  },
+  {
+    id: 'variable-rate-shading-vrs',
+    shortName: 'Variable Rate',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'aggr', label: 'Periphery Coarseness', min: 0, max: 100, step: 5, defaultValue: 75, unit: '%' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'GPU frame time falls by almost half while the hero, the crosshair and the HUD stay perfectly crisp — you only notice the savings when you turn on the heatmap.',
+      whyItWorks:
+        'Fragment shading is the expensive part of a frame, and smooth fog, sky and screen edges don’t need a unique color per pixel. VRS lets the GPU shade once per 2×2 or 4×4 block of pixels. A shading-rate image assigns each tile a rate from its measured contrast and focal importance: high-contrast and focal tiles stay 1×1, mid-gradient tiles go 2×2, smooth peripheral tiles go 4×4 — cutting fragment invocations by roughly half or more.',
+      tryThis:
+        'Toggle VRS OFF and ON — the image barely changes but GPU time drops from ~21ms to ~11ms. Drag Periphery Coarseness from 0% (everything 1×1) up to 100% until the periphery visibly blocks up. Enable X-Ray for the red/amber/cyan rate heatmap and per-tile 1×1 / 2×2 / 4×4 labels.',
+      examples: ['Gears Tactics (DX12 VRS)', 'Wolfenstein: Youngblood', 'Meta Quest foveated rendering', 'PS5 / Xbox Series VRS'],
+      promptTip:
+        'Build a shading-rate image from per-tile luminance gradient and a focal/gaze falloff, assign 1×1 for high-contrast and focal tiles, 2×2 for medium and 4×4 for smooth peripheral tiles, and bind it with D3D12 VRS Tier 2 (or Vulkan fragment shading rate) before the main color pass.',
+    },
+  },
+  {
+    id: 'visual-regression-testing',
+    shortName: 'Visual QA',
+    category: 'production',
+    color: '#F43F5E',
+    stage: 'profiler',
+    params: [
+      { id: 'tol', label: 'Diff Tolerance', min: 0.1, max: 4, step: 0.1, defaultValue: 0.5, unit: '%' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'A shifted shadow, a broken font or a wrong bloom tint is caught and blocks the merge before any player ever sees it — instead of silently shipping while CI shows a green checkmark.',
+      whyItWorks:
+        'A deterministic scene is rendered with a fixed seed and camera, and each candidate screenshot is compared pixel by pixel to a stored golden master. A pixel counts as changed when any channel moves beyond a small threshold; a shot fails when the percentage of changed pixels exceeds the diff tolerance. Too tight and harmless driver noise causes flaky failures; too loose and real regressions slip through.',
+      tryThis:
+        'With Visual QA ON, press Inject Regression and watch the suite flip to 5 PASS · 1 FAIL — click the failing shot to zoom Golden vs Candidate vs Diff. Turn it OFF and the same regression ships undetected. Drag Diff Tolerance down to 0.1% to see noisy shots go flaky, up to 4% to let the font bug slip through, and enable X-Ray for amplified magenta diff masks.',
+      examples: ['Unreal Engine Automation Screenshot Comparison', 'Unity Test Framework Graphics Tests', 'Chromium / Skia Gold', 'Playwright toHaveScreenshot'],
+      promptTip:
+        'Render deterministic test scenes (fixed seed, camera, time) in CI, store golden-master PNGs, diff each candidate pixel by pixel counting channels beyond a threshold, fail when the changed percentage exceeds a tuned tolerance, and upload the amplified diff mask as a build artifact.',
+    },
+  },
 ];
 
 export const BUILT_PROFILER_MAP = new Map<string, ProfilerConceptModule>(

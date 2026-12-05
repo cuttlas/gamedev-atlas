@@ -81,6 +81,14 @@ export interface SceneDef {
   coreLoop?: CoreLoopDef;
   /** Hidden treasure alcove behind a traversable false wall (Discoverability). */
   secret?: SecretDef;
+  /** Verlet ragdoll test dummy; `home` is where its feet stand (Ragdoll). */
+  ragdoll?: { home: Vec2 };
+  /** Movement is driven by a virtual analog stick (keys ramp tilt, mouse drags it) with hardware drift (Dead Zones). */
+  analogStick?: boolean;
+  /** Crates roll a loot reward when they break and respawn after `respawn` seconds (Variable Reward). */
+  lootCrates?: { respawn: number };
+  /** Dodge-and-collect gauntlet driven by the Flow Director (Flow). */
+  flowArena?: boolean;
 }
 
 export const WORLD_HEIGHT = 540;
@@ -1302,6 +1310,162 @@ export const SCENES_WAVE6: Record<string, SceneDef> = {
 };
 
 Object.assign(SCENES, SCENES_WAVE6);
+
+
+// ───────────────────────── Wave 7 scene geometry (shared with concepts) ─────────────────────────
+
+/** Ragdoll stairwell: deck → three 36px steps → floor. */
+export const RAG_DECK_Y = 264;
+export const RAG_HOME: Vec2 = { x: 306, y: RAG_DECK_Y };
+
+/** Dead Zones bridge: start slab, six narrowing islands, goal slab (all tops at the same height). */
+export const BRIDGE_Y = 330;
+export const BRIDGE_ISLANDS: Rect[] = [
+  { x: 330, y: BRIDGE_Y, w: 84, h: 18 },
+  { x: 480, y: BRIDGE_Y, w: 84, h: 18 },
+  { x: 630, y: BRIDGE_Y, w: 72, h: 18 },
+  { x: 772, y: BRIDGE_Y, w: 60, h: 18 },
+  { x: 900, y: BRIDGE_Y, w: 52, h: 18 },
+  { x: 1020, y: BRIDGE_Y, w: 46, h: 18 },
+];
+
+/** Flow gauntlet geometry (orb lanes are shared with the sim + concept). */
+export const FLOW_FLOOR_Y = 420;
+export const FLOW_ORB_LOW_Y = 404;
+export const FLOW_ORB_HIGH_Y = 336;
+export const FLOW_ORB_R = 13;
+
+export const SCENES_WAVE7: Record<string, SceneDef> = {
+  'ragdoll-active-ragdoll': {
+    id: 'ragdoll-active-ragdoll',
+    worldWidth: 1100,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 120,
+    spawnY: 200,
+    ragdoll: { home: RAG_HOME },
+    platforms: [
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1100, y: 0, w: 40, h: 540, kind: 'solid' },
+      stairBlock(0, 360, RAG_DECK_Y),
+      stairBlock(360, 100, 300),
+      stairBlock(460, 100, 336),
+      stairBlock(560, 100, 372),
+      stairBlock(660, 440, 420),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · RAGDOLL',
+        title: 'THE STAIRWELL',
+        hint: 'Strike the dummy (J / Z / Click) — knock it off the ledge and watch it tumble down the steps',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'input-dead-zones-response-curves': {
+    id: 'input-dead-zones-response-curves',
+    worldWidth: 1500,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 120,
+    spawnY: 250,
+    lethalDanger: true,
+    analogStick: true,
+    platforms: [
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1500, y: 0, w: 40, h: 540, kind: 'solid' },
+      stairBlock(0, 260, BRIDGE_Y),
+      ...BRIDGE_ISLANDS.map((r): Platform => ({ x: r.x, y: r.y, w: r.w, h: r.h, kind: 'solid' })),
+      stairBlock(1130, 370, BRIDGE_Y),
+    ],
+    dangerZones: [{ x: 0, y: 500, w: 1500, h: 60 }],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · DEAD ZONES',
+        title: 'THE KNIFE-EDGE BRIDGE',
+        hint: 'Steer with A / D or drag the stick — stand still on a plank and see if you drift off',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'variable-reward': {
+    id: 'variable-reward',
+    worldWidth: 1000,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 300,
+    spawnY: 340,
+    lootCrates: { respawn: 1.6 },
+    platforms: [
+      { x: 0, y: 420, w: 1000, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1000, y: 0, w: 40, h: 540, kind: 'solid' },
+      { x: 120, y: 322, w: 130, h: 16, kind: 'ledge' },
+      { x: 750, y: 322, w: 130, h: 16, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · VARIABLE REWARD',
+        title: 'THE LOOT-CRATE ARENA',
+        hint: 'Jump & strike the crates (J / Z / Click) again and again — what falls out?',
+      },
+    ],
+    createCrates: () => [makeCrate(1, 470, 382, 1), makeCrate(2, 166, 284, 1), makeCrate(3, 796, 284, 1)],
+    createDummy: () => null,
+  },
+
+  flow: {
+    id: 'flow',
+    worldWidth: 1200,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 120,
+    spawnY: 340,
+    flowArena: true,
+    platforms: [
+      { x: 0, y: FLOW_FLOOR_Y, w: 1200, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1200, y: 0, w: 40, h: 540, kind: 'solid' },
+      { x: 330, y: 322, w: 110, h: 14, kind: 'ledge' },
+      { x: 690, y: 322, w: 110, h: 14, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · FLOW',
+        title: 'THE COIN GAUNTLET',
+        hint: 'Collect coins, hop the low orbs — don\'t jump into the high ones',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+    createCoins: () => [
+      makeCoin(1, 230, 392),
+      makeCoin(2, 270, 392),
+      makeCoin(3, 350, 294),
+      makeCoin(4, 385, 294),
+      makeCoin(5, 420, 294),
+      makeCoin(6, 520, 392),
+      makeCoin(7, 560, 392),
+      makeCoin(8, 710, 294),
+      makeCoin(9, 745, 294),
+      makeCoin(10, 780, 294),
+      makeCoin(11, 900, 392),
+      makeCoin(12, 940, 392),
+      makeCoin(13, 1040, 330),
+      makeCoin(14, 1085, 330),
+    ],
+  },
+};
+
+Object.assign(SCENES, SCENES_WAVE7);
 
 export function getScene(sceneId: string): SceneDef {
   return SCENES[sceneId] ?? SCENES.sandbox;

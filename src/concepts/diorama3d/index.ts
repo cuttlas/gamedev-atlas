@@ -950,6 +950,166 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'In the fragment shader combine wrapDiffuse = max((dot(N,L)+w)/(1+w), 0) with translucency = pow(clamp(dot(V, -(L + N*distortion)), 0., 1.), power) * thickness, multiply the translucency by a scatter colour and the light radiance, and add both to the base lighting.',
     },
   },
+  {
+    id: 'physically-based-sky-atmospheric-scattering',
+    shortName: 'Sky Scattering',
+    category: 'sky-water',
+    color: '#0EA5E9',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'sunElevation',
+        label: 'Sun Elevation',
+        min: -4,
+        max: 75,
+        step: 1,
+        defaultValue: 10,
+        unit: '°',
+        format: (v) => `${v.toFixed(0)}°`,
+      },
+      {
+        id: 'mieHaze',
+        label: 'Mie Haze',
+        min: 0.1,
+        max: 2.0,
+        step: 0.1,
+        defaultValue: 0.7,
+        unit: '×',
+        format: (v) => `${v.toFixed(1)}×`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With scattering OFF the sky is a flat two-colour gradient that never changes. ON, the same horizon bleeds from crisp azure at noon to blazing orange and crimson as the sun sinks, with a glowing aureole around the sun that fattens with haze.',
+      whyItWorks:
+        'Air molecules scatter short wavelengths far more than long ones (Rayleigh, ∝ 1/λ⁴), so the sky is blue — but near the horizon sunlight crosses many more air masses, the blue is scattered away and red survives. Larger haze particles scatter forward (Mie, Henyey–Greenstein with g ≈ 0.76) and paint the bright halo around the sun. The shader numerically integrates single scattering along each view ray with Beer–Lambert transmittance toward the sun, and the directional light colour uses the same transmittance.',
+      tryThis:
+        'Drag the Sun Elevation slider from 75° down through 10° to −4° and watch noon azure turn to crimson twilight. Raise Mie Haze for a thick glowing halo. Toggle OFF for the static gradient, and turn X-Ray ON to split Rayleigh-only (left) from Mie-only (right) with a live air-mass gauge.',
+      examples: ['Red Dead Redemption 2 sky model', 'Microsoft Flight Simulator', 'Unreal Engine Sky Atmosphere', 'Horizon Zero Dawn'],
+      promptTip:
+        'Raymarch the atmosphere per pixel: accumulate Rayleigh (β = 5.5, 13.0, 22.4 ×10⁻³ /km, scale height 8 km) and Mie (β = 21×10⁻³ /km, scale height 1.2 km, Henyey–Greenstein g ≈ 0.76) with a short light-march toward the sun for transmittance, then tone map and tint the sun light with the same transmittance.',
+    },
+  },
+  {
+    id: 'motion-blur',
+    shortName: 'Motion Blur',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'shutter',
+        label: 'Shutter Angle',
+        min: 0,
+        max: 360,
+        step: 15,
+        defaultValue: 180,
+        unit: '°',
+        format: (v) => `${Math.round(v)}°`,
+      },
+      {
+        id: 'rotorSpeed',
+        label: 'Rotor Speed',
+        min: 0.5,
+        max: 3.0,
+        step: 0.1,
+        defaultValue: 1.6,
+        unit: '×',
+        format: (v) => `${v.toFixed(1)}×`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With the blur OFF (a 0° strobe shutter) the spinning blades and orbiting drones jump in discrete steps and look choppy, even stepping backwards at some speeds. ON, the same motion smears into smooth cinematic streaks along each object’s path.',
+      whyItWorks:
+        'A real camera integrates light while the shutter is open for shutterAngle/360 of the frame time. Here each frame is rendered at 12 sub-frame instants spread across that interval and accumulated in an HDR target, so every pixel is averaged along its own motion trajectory — rotation blurs in arcs, orbits blur along their curves. The velocity buffer (NDC position now minus previous frame, per object) is the same quantity a post-process blur would gather along.',
+      tryThis:
+        'Compare 0° with the default 180° cinema shutter, then push the shutter to 360° and the Rotor Speed to 3× for long streaks. Toggle OFF for the strobe. Turn X-Ray ON to inspect the velocity buffer: red/green encode horizontal and vertical motion, grey is still.',
+      examples: ['Gran Turismo & Forza camera shutters', 'Uncharted 4', 'Doom Eternal', 'God of War Ragnarök'],
+      promptTip:
+        'Render a screen-space velocity buffer (currentNDC − previousNDC from the previous model/view-projection matrices), then blur the HDR colour along that vector over a shutter-angle/360 fraction of the frame with 8–16 jittered taps — or accumulate sub-frames across the shutter interval.',
+    },
+  },
+  {
+    id: 'anisotropy',
+    shortName: 'Anisotropy',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'strength',
+        label: 'Anisotropy Strength',
+        min: 0,
+        max: 1.0,
+        step: 0.02,
+        defaultValue: 0.92,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'rotation',
+        label: 'Brush Rotation',
+        min: 0,
+        max: 180,
+        step: 5,
+        defaultValue: 0,
+        unit: '°',
+        format: (v) => `${Math.round(v)}°`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With anisotropy OFF every metal shows round, plasticky highlight blobs. ON, brushed and turned metal gets razor-stretched highlights — a bowtie on the steel turntable, a vertical streak down the lathe-turned cylinder, a ribbon across the sphere — that sweep as you orbit or rotate the brush.',
+      whyItWorks:
+        'Micro-grooves make the surface rougher across the groove than along it, so the specular lobe is elongated perpendicular to the brush direction (anisotropic GGX with separate roughness along tangent and bitangent). The brush direction comes from a tangent field — here an analytic circumferential field baked into an anisotropy map for the disc, and the UV tangent for the lathe part and sphere.',
+      tryThis:
+        'Orbit the camera and watch the highlights stretch, then drag Brush Rotation from 0° to 90° to turn circular grooves into radial ones. Toggle OFF for isotropic blobs, and turn X-Ray ON to see the tangent brush-direction field in RGB flow colours.',
+      examples: ['Brushed aluminium in Gran Turismo 7', 'Hair & satin in Final Fantasy VII Rebirth', 'Vinyl & CD discs', 'Product viewers in Unreal Engine 5'],
+      promptTip:
+        'Use MeshPhysicalMaterial with anisotropy (0–1) and anisotropyRotation, drive per-texel direction with an anisotropyMap (RG = direction, B = strength) and add a roughness map for the micro-scratch grain; light it with a PMREM studio environment plus crisp spotlights.',
+    },
+  },
+  {
+    id: 'normal-mapping',
+    shortName: 'Normal Mapping',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'strength',
+        label: 'Normal Strength',
+        min: 0,
+        max: 2.5,
+        step: 0.1,
+        defaultValue: 1.5,
+        unit: '',
+        format: (v) => v.toFixed(1),
+      },
+      {
+        id: 'lightSpeed',
+        label: 'Light Orbit Speed',
+        min: 0,
+        max: 2.0,
+        step: 0.1,
+        defaultValue: 1.0,
+        unit: '×',
+        format: (v) => `${v.toFixed(1)}×`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With the normal map OFF the pedestal, wall and shield are a handful of bare flat triangles. ON, the very same ~180 triangles turn into deeply chiselled stone bricks, recessed mortar and metal rivets whose edges catch the orbiting light.',
+      whyItWorks:
+        'The geometry never changes. A tangent-space normal map stores a perturbed surface normal per texel (RGB = XYZ remapped to 0–1, flat = #8080FF); the shader rebuilds the tangent frame, rotates the stored normal into view space and uses it for lighting. The map here is baked from a heightfield: n = normalize(−dH/dx, −dH/dy, 1).',
+      tryThis:
+        'Slide Normal Strength from 0 to 2.5 and slow the light with Light Orbit Speed to freeze a grazing highlight on a brick edge. Toggle OFF for the flat low-poly mesh. Turn X-Ray ON to see the raw lilac-blue normal map overlaid with the wireframe that proves the triangles are flat.',
+      examples: ['Every modern PBR asset pipeline', 'Doom (2016) hero weapons', 'Skyrim texture packs', 'Hades & Diablo IV props'],
+      promptTip:
+        'Bake a high-poly detail heightfield into a tangent-space normal map (OpenGL +Y), keep it in linear (non-sRGB) colour space, and assign it as MeshStandardMaterial.normalMap with a normalScale you can tune; the low-poly mesh needs clean UVs for the tangent frame.',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

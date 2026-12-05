@@ -8,7 +8,13 @@ import {
   CORE_MAX_TIER,
   CORE_SHARDS_PER_TIER,
   FOOT_DX,
+  LOOT_COLORS,
+  LOOT_VALUE,
   PLATFORMER_PHYSICS,
+  STICK,
+  flowPace,
+  flowStaticChallenge,
+  flowZone,
   attackPhaseOf,
   droneAt,
   platformPhase,
@@ -26,7 +32,30 @@ import {
   type Vec2,
   type WorldSnapshot,
 } from './api';
-import { getScene, type SceneDef } from './level';
+import {
+  FLOW_ORB_HIGH_Y,
+  FLOW_ORB_LOW_Y,
+  FLOW_ORB_R,
+  getScene,
+  type SceneDef,
+} from './level';
+import {
+  FLOW_PATTERN,
+  RAG_STUN,
+  createFlow,
+  createLoot,
+  createRagdoll,
+  FLOW_ELO_K,
+  createStick,
+  filterStick,
+  flowExpected,
+  ragdollKick,
+  ragdollTorsoUpright,
+  rollLoot,
+  standRagdoll,
+  stepRagdoll,
+  stickDrift,
+} from './studies';
 
 export const FIXED_DT = 1 / 60;
 const GRAVITY = PLATFORMER_PHYSICS.gravity;
@@ -159,7 +188,7 @@ export class PlatformerSim {
       puzzle: this.scene.puzzle
         ? { plateDown: false, open: false, openTimer: 0, presses: 0, goals: 0, inGoal: false }
         : null,
-      pointer: { x: 0, y: 0, active: false },
+      pointer: { x: 0, y: 0, active: false, down: false },
       aim: this.scene.aim
         ? {
             bolts: [],
@@ -197,6 +226,11 @@ export class PlatformerSim {
       secret: this.scene.secret
         ? { found: false, chestOpen: false, inside: false, reveal: 0, chestFlash: 0 }
         : null,
+      ragdoll: this.scene.ragdoll ? createRagdoll(this.scene.ragdoll.home) : null,
+      stick: this.scene.analogStick ? createStick() : null,
+      loot: this.scene.lootCrates ? createLoot() : null,
+      flow: this.scene.flowArena ? createFlow(100) : null,
+      viewW: 960,
       camera: {
         x: 0,
         y: 0,
@@ -403,6 +437,11 @@ export class PlatformerSim {
     return rt && rt.enabled ? rt.params : null;
   }
 
+  /** Slider values of a concept even while it is OFF (some scene-owned baselines still read them). */
+  private paramOf(id: string, key: string, fallback: number): number {
+    return this.runtimes.get(id)?.params[key] ?? fallback;
+  }
+
   /** Core Loop: +15% jump & run per upgrade tier (scaled by the Boost Scale slider) — 1 outside the scene / when OFF. */
   private coreBoost(): number {
     const c = this.world.core;
@@ -460,7 +499,14 @@ export class PlatformerSim {
     this.world.tick += 1;
     this.world.time += dt;
     this.world.jumpHeld = input.jumpHeld;
-    const dir = ((input.right ? 1 : 0) - (input.left ? 1 : 0)) as -1 | 0 | 1;
+    this.world.viewW = viewportWidth;
+    let dir = ((input.right ? 1 : 0) - (input.left ? 1 : 0)) as -1 | 0 | 1;
+    // Dead Zones: movement comes from the virtual analog stick (hardware drift → optional dead zone / curve)
+    let analogOut: number | null = null;
+    if (this.scene.analogStick && this.world.stick) {
+      analogOut = this.updateStick(dt, input);
+      dir = analogOut > 0.0005 ? 1 : analogOut < -0.0005 ? -1 : 0;
+    }
     this.world.moveDir = dir;
 
     for (const rt of this.runtimes.values()) {
@@ -530,7 +576,8 @@ export class PlatformerSim {
         if (cx >= pad.x && cx <= pad.x + pad.w && Math.abs(p.y + p.h - (pad.y + pad.h)) < 4) padMult = 1.55;
       }
     }
-    const targetVx = moveDir * MOVE_SPEED * airSpeedMult * boost * padMult;
+    const drive = analogOut !== null && !locked ? analogOut : moveDir;
+    const targetVx = drive * MOVE_SPEED * airSpeedMult * boost * padMult;
 
     // Baseline accel/decel (px/s²). Scenes may override these to define a sharper OFF state;
     // `Infinity` snaps straight to the target.
@@ -772,7 +819,8 @@ export class PlatformerSim {
       if (p.attackCooldown > 0) p.attackCooldown = Math.max(0, p.attackCooldown - dt);
       if (p.attackTimer > 0) p.attackTimer = Math.max(0, p.attackTimer - dt);
 
-      if (input.attackJustPressed && p.attackCooldown <= 0) {
+      // (Dead Zones: mouse clicks drag the stick, so there is no melee in that scene)
+      if (input.attackJustPressed && p.attackCooldown <= 0 && !this.scene.analogStick) {
         p.attackTimer = 0.14;
         p.attackCooldown = 0.24;
         p.attackHitIds.clear();
@@ -825,9 +873,10 @@ export class PlatformerSim {
           const broke = crate.hp <= 0;
           if (broke) {
             crate.broken = true;
-            crate.respawnTimer = 3.2;
+            crate.respawnTimer = this.scene.lootCrates?.respawn ?? 3.2;
             this.spawnParticles(crate.x + crate.w / 2, crate.y + crate.h / 2, '#D99B52', 14, 240);
             this.emit('crateBroken', { x: crate.x + crate.w / 2, y: crate.y + crate.h / 2 });
+            if (this.world.loot) this.openLootCrate(crate.x + crate.w / 2, crate.y);
           } else {
             this.spawnParticles(crate.x + crate.w / 2, crate.y + crate.h / 2, '#E8C492', 7, 150);
           }
@@ -874,6 +923,9 @@ export class PlatformerSim {
     this.updatePuzzle(dt);
     this.updateCoreLoop(dt);
     this.updateSecret(dt);
+    this.updateRagdoll(dt);
+    this.updateLoot(dt);
+    this.updateFlow(dt);
 
     for (const crate of this.world.crates) {
       if (crate.hitFlash > 0) crate.hitFlash = Math.max(0, crate.hitFlash - dt);
@@ -910,6 +962,303 @@ export class PlatformerSim {
 
     this.updateFootProbe();
     this.updateCamera(viewportWidth);
+  }
+
+
+  // ───────────────────────── Wave 7 study scenes ─────────────────────────
+
+  /** Dead Zones: ramps A/D into a tilt, applies mouse-drag, adds ±12% hardware drift, then (ON) filters it. Returns horizontal output −1..1. */
+  private updateStick(dt: number, input: SimInput): number {
+    const st = this.world.stick;
+    if (!st) return 0;
+    const params = this.sceneConceptParams('input-dead-zones-response-curves');
+    const ptr = this.world.pointer;
+    const cx = this.world.camera.x + STICK.cx;
+    const cy = this.world.camera.y + STICK.cy;
+    if (ptr.down && !st.prevDown && ptr.active && Math.hypot(ptr.x - cx, ptr.y - cy) <= STICK.r * 1.7) st.dragging = true;
+    if (!ptr.down) st.dragging = false;
+    st.prevDown = ptr.down;
+
+    if (st.dragging) {
+      let tx = (ptr.x - cx) / STICK.r;
+      let ty = (ptr.y - cy) / STICK.r;
+      const m = Math.hypot(tx, ty);
+      if (m > 1) {
+        tx /= m;
+        ty /= m;
+      }
+      st.tiltX = tx;
+      st.tiltY = ty;
+    } else {
+      const k = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      if (k !== 0) {
+        const rate = st.tiltX * k < 0 ? 7 : 2.4;
+        st.tiltX = Math.max(-1, Math.min(1, st.tiltX + k * rate * dt));
+      } else {
+        st.tiltX *= Math.exp(-9 * dt);
+        if (Math.abs(st.tiltX) < 0.002) st.tiltX = 0;
+      }
+      st.tiltY *= Math.exp(-9 * dt);
+      if (Math.abs(st.tiltY) < 0.002) st.tiltY = 0;
+    }
+
+    const d = stickDrift(this.world.time);
+    st.driftX = d.x;
+    st.driftY = d.y;
+    let rx = st.tiltX + d.x;
+    let ry = st.tiltY + d.y;
+    const rm = Math.hypot(rx, ry);
+    if (rm > 1) {
+      rx /= rm;
+      ry /= rm;
+    }
+    st.rawX = rx;
+    st.rawY = ry;
+    if (params) {
+      const o = filterStick(rx, ry, Math.max(0, params.deadzone ?? 16) / 100, Math.max(1, params.exponent ?? 2.2));
+      st.outX = o.x;
+      st.outY = o.y;
+    } else {
+      // OFF: raw, unfiltered, linear 1:1 — drift and all
+      st.outX = rx;
+      st.outY = ry;
+    }
+    if (this.world.tick % 2 === 0) {
+      st.trail.push({ x: rx, y: ry });
+      if (st.trail.length > 36) st.trail.shift();
+    }
+    return st.outX;
+  }
+
+  /** Ragdoll: strikes kick the Verlet dummy; ON = articulated skeleton + muscles, OFF = one rigid plank. */
+  private updateRagdoll(dt: number) {
+    const rd = this.world.ragdoll;
+    if (!rd) return;
+    const params = this.sceneConceptParams('ragdoll-active-ragdoll');
+    const articulated = params !== null;
+    const stiffness = Math.max(0, Math.min(1, (params?.stiffness ?? 0) / 100));
+    const power = Math.max(0.5, Math.min(2, this.paramOf('ragdoll-active-ragdoll', 'impulse', 120) / 100));
+    const p = this.world.player;
+
+    // Switching skeleton model re-stands the dummy (rigid plank ↔ articulated limbs)
+    if (rd.articulated !== articulated) standRagdoll(rd, rd.home.x, rd.home.y);
+
+    if (p.attackTimer > 0 && !p.attackHitIds.has(3000)) {
+      const hx0 = p.facing === 1 ? p.x + p.w - 2 : p.x - 44;
+      const hx1 = hx0 + 46;
+      const hy0 = p.y - 40;
+      const hy1 = p.y + p.h + 4;
+      let hit = false;
+      let footY = -Infinity;
+      for (const pt of rd.pts) {
+        footY = Math.max(footY, pt.y);
+        if (pt.x + pt.r > hx0 && pt.x - pt.r < hx1 && pt.y + pt.r > hy0 && pt.y - pt.r < hy1) hit = true;
+      }
+      if (hit) {
+        p.attackHitIds.add(3000);
+        for (let i = 0; i < rd.pts.length; i++) {
+          const height = Math.max(0, Math.min(1, (footY - rd.pts[i].y) / 70));
+          const f = 0.55 + 0.45 * height;
+          ragdollKick(rd, i, p.facing * 560 * power * f, -300 * power * (0.5 + 0.5 * height), dt);
+        }
+        rd.stun = RAG_STUN;
+        rd.hitFlash = 0.16;
+        rd.hits += 1;
+        rd.restTimer = 0;
+        rd.disturbed = true;
+        const c = rd.pts[1];
+        this.spawnParticles(c.x, c.y, '#F2EADB', 10, 210);
+        this.emit('hit', { target: 'dummy', heavy: true, x: c.x, y: c.y });
+        if (this.playAudio) soundEngine.playHit(0.85 + 0.2 * power, 0.85, true);
+      }
+    }
+
+    stepRagdoll(rd, this.scene.platforms, articulated, stiffness, dt);
+
+    // Reset the dummy once it has come to rest away from its post (or fallen out of the world)
+    const pel = rd.pts[2];
+    const lost = pel.y > this.scene.worldHeight + 120 || pel.x < -40 || pel.x > this.scene.worldWidth + 40;
+    if (lost || (rd.disturbed && rd.restTimer > 3.5 && (Math.abs(pel.x - rd.home.x) > 40 || !ragdollTorsoUpright(rd)))) {
+      this.spawnParticles(pel.x, pel.y, '#84CC16', 8, 110);
+      standRagdoll(rd, rd.home.x, rd.home.y);
+    }
+  }
+
+  /** Fountain burst: particles arc upward then fall (used by loot reveals). */
+  private fountain(x: number, y: number, color: string, count: number, power: number) {
+    for (let i = 0; i < count; i++) {
+      this.world.particles.push({
+        x,
+        y,
+        vx: (this.rng() - 0.5) * 150 * power,
+        vy: -(240 + this.rng() * 230) * power,
+        size: 3 + this.rng() * 3.5,
+        life: 0.7 + this.rng() * 0.5,
+        maxLife: 1.2,
+        color,
+      });
+    }
+  }
+
+  /** Variable Reward: roll the crate's loot (flat +10 when OFF, weighted variable-ratio table when ON). */
+  private openLootCrate(x: number, y: number) {
+    const L = this.world.loot;
+    if (!L) return;
+    const lp = this.sceneConceptParams('variable-reward');
+    const fancy = lp !== null;
+    const tier = fancy ? rollLoot(this.rng(), lp.variance ?? 85) : 0;
+    const delay = fancy ? (tier === 3 ? 0.8 : tier === 2 ? 0.5 : 0) : 0;
+    const reveal = { x, y, tier, value: fancy ? LOOT_VALUE[tier] : 10, age: 0, delay, revealed: false, shown: 0, fancy };
+    L.reveals.push(reveal);
+    if (delay > 0 && this.playAudio) soundEngine.playLand(0.55, 0.7);
+    if (delay === 0) this.revealLoot(reveal);
+  }
+
+  private revealLoot(r: NonNullable<WorldSnapshot['loot']>['reveals'][number]) {
+    const L = this.world.loot;
+    if (!L) return;
+    r.revealed = true;
+    r.shown = 0;
+    L.counts[r.tier] += 1;
+    L.opened += 1;
+    L.shards += r.value;
+    L.last = r.tier;
+    L.lastValue = r.value;
+    if (r.tier === 3) L.jackpots += 1;
+    if (!r.fancy) {
+      this.fountain(r.x, r.y, '#6B7280', 3, 0.4);
+      return;
+    }
+    L.flash = r.tier >= 2 ? 1 : 0;
+    const counts = [7, 16, 30, 56];
+    this.fountain(r.x, r.y, LOOT_COLORS[r.tier], counts[r.tier], 0.8 + r.tier * 0.28);
+    if (r.tier >= 1) this.fountain(r.x, r.y, '#FFFFFF', 3 + r.tier * 3, 0.7 + r.tier * 0.25);
+    if (!this.playAudio) return;
+    const notes = [[1.25], [1.6, 2.0], [2.0, 2.5, 3.0], [2.2, 2.8, 3.5, 4.4]][r.tier];
+    notes.forEach((pitch, i) => {
+      const fire = () => soundEngine.playJump(pitch, 0.34 + r.tier * 0.1);
+      if (i === 0) fire();
+      else setTimeout(fire, i * 85);
+    });
+    if (r.tier === 3) soundEngine.playHit(2.4, 0.6, true);
+  }
+
+  private updateLoot(dt: number) {
+    const L = this.world.loot;
+    if (!L) return;
+    L.flash = Math.max(0, L.flash - dt * 1.6);
+    for (let i = L.reveals.length - 1; i >= 0; i--) {
+      const r = L.reveals[i];
+      r.age += dt;
+      if (!r.revealed) {
+        r.delay -= dt;
+        if (r.delay <= 0) this.revealLoot(r);
+      } else {
+        r.shown += dt;
+        if (r.shown > 2.4) L.reveals.splice(i, 1);
+      }
+    }
+  }
+
+  /** Flow: rhythmic orbs, coin pickups, the skill estimate, and (ON) the Dynamic Flow Director. */
+  private updateFlow(dt: number) {
+    const f = this.world.flow;
+    if (!f) return;
+    const params = this.sceneConceptParams('flow');
+    const on = params !== null;
+    const adapt = Math.max(0.1, (params?.adapt ?? 100) / 100);
+    const tempo = this.paramOf('flow', 'tempo', 100);
+    const p = this.world.player;
+    const clamp01 = (v: number) => Math.max(0.02, Math.min(0.98, v));
+    /** Elo update: outcome 1 = cleared, 0 = hit. */
+    const learn = (outcome: number) => {
+      f.skill = clamp01(f.skill + FLOW_ELO_K * (outcome - flowExpected(f.skill, f.challenge)));
+    };
+
+    const dc = this.world.coinsCollected - f.lastCoins;
+    f.lastCoins = this.world.coinsCollected;
+    if (dc > 0) {
+      f.pickups += dc;
+      f.streak += dc;
+      for (let k = 0; k < dc; k++) learn(1);
+    }
+
+    if (on) {
+      // Director: pull the challenge toward the measured skill (+ a small stretch so it stays engaging)
+      const target = Math.max(0.05, Math.min(0.98, f.skill + 0.05));
+      f.challenge += (target - f.challenge) * (1 - Math.exp(-0.55 * adapt * dt));
+    } else {
+      f.challenge = flowStaticChallenge(tempo);
+    }
+    const pace = flowPace(f.challenge);
+
+    f.spawnTimer -= dt;
+    if (f.spawnTimer <= 0) {
+      f.spawnTimer += pace.interval;
+      let kind: string = FLOW_PATTERN[f.spawnIndex % FLOW_PATTERN.length];
+      f.spawnIndex += 1;
+      if (kind === 'D' && f.challenge < 0.4) kind = 'L';
+      const sx = this.scene.worldWidth + 24;
+      const mk = (x: number, high: boolean) => ({
+        x,
+        y: high ? FLOW_ORB_HIGH_Y : FLOW_ORB_LOW_Y,
+        vx: -pace.speed,
+        r: FLOW_ORB_R,
+        high,
+        hit: false,
+        done: false,
+      });
+      if (kind === 'H') f.orbs.push(mk(sx, true));
+      else f.orbs.push(mk(sx, false));
+      if (kind === 'D') f.orbs.push(mk(sx + pace.speed * 0.42, true));
+    }
+
+    f.invuln = Math.max(0, f.invuln - dt);
+    f.hitFlash = Math.max(0, f.hitFlash - dt);
+    for (let i = f.orbs.length - 1; i >= 0; i--) {
+      const o = f.orbs[i];
+      o.x += o.vx * dt;
+      if (!o.done) {
+        if (f.invuln <= 0) {
+          const bx = Math.max(p.x + 3, Math.min(o.x, p.x + p.w - 3));
+          const by = Math.max(p.y + 3, Math.min(o.y, p.y + p.h));
+          if (Math.hypot(o.x - bx, o.y - by) <= o.r * 0.9) {
+            o.hit = true;
+            o.done = true;
+            f.hits += 1;
+            f.streak = 0;
+            learn(0);
+            f.invuln = 0.7;
+            f.hitFlash = 0.4;
+            p.vx = -280;
+            p.vy = -300;
+            p.grounded = false;
+            this.spawnParticles(o.x, o.y, '#FF3366', 12, 230);
+            if (this.playAudio) soundEngine.playHit(0.8, 0.7, true);
+            f.orbs.splice(i, 1);
+            continue;
+          }
+        }
+        if (o.x + o.r < p.x) {
+          o.done = true;
+          if (f.invuln <= 0) {
+            f.dodges += 1;
+            f.streak += 1;
+            learn(1);
+            if (this.playAudio && !o.high && f.streak % 5 === 0) soundEngine.playJump(1.9, 0.25);
+          }
+        }
+      }
+      if (o.x < -40) f.orbs.splice(i, 1);
+    }
+    f.bestStreak = Math.max(f.bestStreak, f.streak);
+    f.zone = flowZone(f.skill, f.challenge);
+    f.trailTimer -= dt;
+    if (f.trailTimer <= 0) {
+      f.trailTimer = 0.12;
+      f.trail.push({ x: f.skill, y: f.challenge });
+      if (f.trail.length > 90) f.trail.shift();
+    }
   }
 
   /** Aim Assist range: drones, the mouse/keyboard aim vector, bolt firing, magnetism steering and hit tests. */
