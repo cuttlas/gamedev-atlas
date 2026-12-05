@@ -1,10 +1,8 @@
 import { definePlatformerConcept } from '../stages/platformer/api';
 
 interface SquashState {
-  scaleX: number;
-  scaleY: number;
-  velX: number;
-  velY: number;
+  stretch: number; // 0 = rest, >0 = tall & thin, <0 = short & wide
+  vel: number;
 }
 
 export const squashAndStretchConcept = definePlatformerConcept<SquashState>({
@@ -18,7 +16,7 @@ export const squashAndStretchConcept = definePlatformerConcept<SquashState>({
       id: 'amount',
       label: 'Intensity',
       min: 0,
-      max: 0.6,
+      max: 0.55,
       step: 0.05,
       defaultValue: 0.3,
       unit: '×',
@@ -40,53 +38,46 @@ export const squashAndStretchConcept = definePlatformerConcept<SquashState>({
     whatYouFeel:
       'The character stretches upward when leaping, squashes flat on landing, and snaps back with elastic weight.',
     whyItWorks:
-      'Preserving volume (when Y stretches, X narrows) communicates mass, velocity, and elasticity instantaneously — even on a simple rectangle.',
+      'Exact volume preservation (scaleX = 1 / scaleY, so area always equals 1.0) communicates mass, velocity, and elasticity instantaneously — even on a simple rectangle.',
     tryThis:
-      'Jump repeatedly and crank Intensity up to 50%+. Notice how the feet stay planted because scaling is anchored at the bottom-center.',
+      'Jump repeatedly or drop from the high ledge and crank Intensity up to 50%. Notice how area stays 100% constant and feet stay planted at the bottom-center anchor.',
     examples: ['Celeste', 'Super Mario Bros. Wonder', 'Hollow Knight'],
     promptTip:
-      'Apply spring-damped squash-and-stretch to the character sprite anchored at bottom-center: stretch vertically (0.75x, 1.3x) on jump launch and squash (1.35x, 0.7x) on landing scaled by impact velocity.',
+      'Apply spring-damped, volume-preserving squash-and-stretch anchored at bottom-center: drive a 1D spring stretch value with scaleY = 1 + stretch and scaleX = 1 / scaleY on jump launch and landing.',
   },
   createState: () => ({
-    scaleX: 1,
-    scaleY: 1,
-    velX: 0,
-    velY: 0,
+    stretch: 0,
+    vel: 0,
   }),
   onTick(dt, { params, state }) {
     const k = params.stiffness;
     const damping = Math.sqrt(k) * 1.15;
-    const ax = -k * (state.scaleX - 1) - damping * state.velX;
-    const ay = -k * (state.scaleY - 1) - damping * state.velY;
-    state.velX += ax * dt;
-    state.velY += ay * dt;
-    state.scaleX += state.velX * dt;
-    state.scaleY += state.velY * dt;
+    const acc = -k * state.stretch - damping * state.vel;
+    state.vel += acc * dt;
+    state.stretch += state.vel * dt;
   },
   onEvent(event, payload, { params, state }) {
     const a = params.amount;
     if (event === 'jumped') {
-      state.scaleX = 1 - a * 0.75;
-      state.scaleY = 1 + a * 1.15;
-      state.velX = 0;
-      state.velY = 0;
+      state.stretch = a * 1.1;
+      state.vel = 0;
     } else if (event === 'landed') {
       const p = payload as { impactVy: number };
       const impact = Math.min(1.25, p.impactVy / 580);
-      state.scaleX = 1 + a * 1.15 * impact;
-      state.scaleY = 1 - a * 0.85 * impact;
-      state.velX = 0;
-      state.velY = 0;
+      state.stretch = -a * 0.85 * impact;
+      state.vel = 0;
     } else if (event === 'swing') {
-      state.scaleX = 1 + a * 0.55;
-      state.scaleY = 1 - a * 0.35;
+      state.stretch = -a * 0.4;
     }
   },
   pipelines: {
     spriteScale(scale, { state }) {
+      // Exact constant-area volume preservation: scaleX * scaleY === 1
+      const sy = Math.max(0.55, Math.min(1.65, 1 + state.stretch));
+      const sx = 1 / sy;
       return {
-        x: scale.x * Math.max(0.45, Math.min(1.8, state.scaleX)),
-        y: scale.y * Math.max(0.45, Math.min(1.8, state.scaleY)),
+        x: scale.x * sx,
+        y: scale.y * sy,
       };
     },
   },
@@ -94,20 +85,23 @@ export const squashAndStretchConcept = definePlatformerConcept<SquashState>({
     const p = world.player;
     const cx = p.x + p.w / 2;
     const cy = p.y + p.h;
-    // Draw un-deformed reference box vs deformed bounds
+    const sy = Math.max(0.55, Math.min(1.65, 1 + state.stretch));
+    const sx = 1 / sy;
+
     g.strokeStyle = 'rgba(242, 234, 219, 0.35)';
     g.setLineDash([3, 3]);
     g.strokeRect(p.x, p.y, p.w, p.h);
     g.setLineDash([]);
 
-    // Scale vector arrows
     g.strokeStyle = '#E85D3F';
     g.lineWidth = 2;
-    const w = p.w * state.scaleX;
-    const h = p.h * state.scaleY;
+    const w = p.w * sx;
+    const h = p.h * sy;
     g.strokeRect(cx - w / 2, cy - h, w, h);
   },
   getReadout({ state }) {
-    return `${state.scaleX.toFixed(2)}× / ${state.scaleY.toFixed(2)}×`;
+    const sy = Math.max(0.55, Math.min(1.65, 1 + state.stretch));
+    const sx = 1 / sy;
+    return `${sx.toFixed(2)}× / ${sy.toFixed(2)}×`;
   },
 });

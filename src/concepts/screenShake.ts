@@ -52,13 +52,18 @@ export const screenShakeConcept = definePlatformerConcept<ShakeState>({
     offsetY: 0,
     angle: 0,
   }),
-  onTick(dt, { params, state, rng }) {
+  onTick(dt, { params, state, world }) {
     if (state.trauma > 0) {
       state.trauma = Math.max(0, state.trauma - params.decay * dt);
       const shake = state.trauma * state.trauma;
-      state.offsetX = (rng() * 2 - 1) * params.maxOffset * shake;
-      state.offsetY = (rng() * 2 - 1) * params.maxOffset * shake;
-      state.angle = (rng() * 2 - 1) * 0.025 * shake;
+      // Smooth continuous layered-frequency noise (avoids harsh 30Hz white-noise jitter)
+      const t = world.time;
+      const nx = Math.sin(t * 43.0) * 0.6 + Math.sin(t * 71.3 + 1.4) * 0.4;
+      const ny = Math.sin(t * 39.7 + 2.1) * 0.6 + Math.sin(t * 67.9 + 0.7) * 0.4;
+      const na = Math.sin(t * 31.1 + 4.2) * 0.65 + Math.sin(t * 53.7) * 0.35;
+      state.offsetX = nx * params.maxOffset * shake;
+      state.offsetY = ny * params.maxOffset * shake;
+      state.angle = na * 0.024 * shake;
     } else {
       state.offsetX = 0;
       state.offsetY = 0;

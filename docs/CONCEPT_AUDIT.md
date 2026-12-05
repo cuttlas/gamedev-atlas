@@ -13,13 +13,13 @@ Status legend:
 
 | # | Concept ID | Title | Status | Notes |
 | :- | :--- | :--- | :--- | :--- |
-| 1 | `coyote-time` | Coyote Time | `Pending` | |
-| 2 | `jump-buffering` | Jump Buffering | `Pending` | |
-| 3 | `squash-and-stretch` | Squash & Stretch | `Pending` | |
-| 4 | `hitstop` | Hitstop | `Pending` | |
-| 5 | `screen-shake-trauma` | Screen Shake | `Pending` | |
-| 6 | `camera-lead-look-ahead` | Look-Ahead | `Pending` | Camera stop-creep & clamp fixed |
-| 7 | `randomized-variation-pitch-volume` | SFX Variation | `Pending` | |
+| 1 | `coyote-time` | Coyote Time | `Verified` | Anchored X-Ray ghost ledge at true cliff `ledgeY`; verified 165px gap vs 207px jump kinematics |
+| 2 | `jump-buffering` | Jump Buffering | `Verified` | Verified frame-1 landing launch, X-Ray queue ring, and rhythm-step spacing |
+| 3 | `squash-and-stretch` | Squash & Stretch | `Verified` | Upgraded to exact 1D constant-area volume preservation (`scaleX = 1 / scaleY`) |
+| 4 | `hitstop` | Hitstop | `Verified` | Fixed off-by-1 freeze frame countdown so `N` frames freezes for exactly `N` frames |
+| 5 | `screen-shake-trauma` | Screen Shake | `Verified` | Replaced harsh white noise with smooth layered-frequency sine noise × `trauma²` |
+| 6 | `camera-lead-look-ahead` | Look-Ahead | `Verified` | Holds lead steady on stop (no snap-back); clamps cleanly after look-ahead offset |
+| 7 | `randomized-variation-pitch-volume` | SFX Variation | `Verified` | Verified WebAudio pitch/gain jitter and updated Study View copy |
 
 ## World 02 · UI & Network Lab (5 cards)
 

@@ -3,6 +3,7 @@ import { definePlatformerConcept } from '../stages/platformer/api';
 interface HitstopState {
   freezeFrames: number;
   maxFrames: number;
+  justTriggered: boolean;
   lastHitX: number;
   lastHitY: number;
 }
@@ -39,10 +40,16 @@ export const hitstopConcept = definePlatformerConcept<HitstopState>({
   createState: () => ({
     freezeFrames: 0,
     maxFrames: 5,
+    justTriggered: false,
     lastHitX: 0,
     lastHitY: 0,
   }),
   onTick(_dt, { state }) {
+    if (state.justTriggered) {
+      // Preserve exact requested frame count on the first tick after impact
+      state.justTriggered = false;
+      return;
+    }
     if (state.freezeFrames > 0) {
       state.freezeFrames = Math.max(0, state.freezeFrames - 1);
     }
@@ -53,6 +60,7 @@ export const hitstopConcept = definePlatformerConcept<HitstopState>({
       const bonus = p.heavy ? 2 : 0;
       state.freezeFrames = params.frames > 0 ? params.frames + bonus : 0;
       state.maxFrames = Math.max(1, state.freezeFrames);
+      state.justTriggered = state.freezeFrames > 0;
       state.lastHitX = p.x;
       state.lastHitY = p.y;
     }

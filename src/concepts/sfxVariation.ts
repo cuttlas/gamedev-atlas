@@ -42,7 +42,7 @@ export const sfxVariationConcept = definePlatformerConcept<SfxVarState>({
     whyItWorks:
       'Human ears immediately detect identical waveforms played back-to-back ("machine-gunning"). Jittering pitch by ±8–15% and volume by ±10% tricks the brain into hearing distinct physical impacts.',
     tryThis:
-      'Jump or punch the dummy 5 times in a row with this pedal OFF — hear the robotic repetition. Now stomp it ON and listen again!',
+      'Jump or punch the dummy 5 times in a row with SFX Variation OFF — hear the robotic repetition. Now switch it ON and listen again!',
     examples: ['Minecraft', 'Hades', 'Nearly every modern AAA & indie game'],
     promptTip:
       'Add randomized pitch (±12%) and gain (±10%) variation whenever playing repeated SFX (footsteps, jumps, hits) to prevent audio machine-gunning.',

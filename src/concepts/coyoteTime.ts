@@ -75,18 +75,17 @@ export const coyoteTimeConcept = definePlatformerConcept<CoyoteState>({
     const p = world.player;
     if (state.timerMs > 0 && params.window > 0) {
       const ratio = state.timerMs / params.window;
-      // Ghost platform extending past the ledge
+      // Ghost platform anchored at the actual ledge elevation (extending past the cliff edge)
+      const ghostY = state.ledgeY || p.y + p.h;
       g.strokeStyle = `rgba(232, 93, 63, ${0.35 + ratio * 0.65})`;
       g.fillStyle = `rgba(232, 93, 63, ${ratio * 0.25})`;
       g.lineWidth = 2;
-      g.beginPath();
-      g.roundRect(p.x - 4, p.y + p.h, p.w + 8, 8, 3);
-      g.fill();
-      g.stroke();
+      g.fillRect(p.x - 4, ghostY, p.w + 8, 8);
+      g.strokeRect(p.x - 4, ghostY, p.w + 8, 8);
 
       // Countdown bar above player
       const barW = 46;
-      g.fillStyle = 'rgba(22, 19, 15, 0.8)';
+      g.fillStyle = 'rgba(22, 19, 15, 0.85)';
       g.fillRect(p.x + p.w / 2 - barW / 2, p.y - 18, barW, 6);
       g.fillStyle = '#E85D3F';
       g.fillRect(p.x + p.w / 2 - barW / 2, p.y - 18, barW * ratio, 6);
