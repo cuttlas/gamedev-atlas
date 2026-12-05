@@ -11,6 +11,21 @@ import {
   CORE_MAX_TIER,
   CORE_SHARDS_PER_TIER,
   DOJO_GONG,
+  HAP_SPRING,
+  MC_BOOST_TAU,
+  MC_FINISH_X,
+  MC_FLOOR_Y,
+  MC_MUD,
+  MC_MUD_MULT,
+  MC_PADS,
+  MC_START_X,
+  MC_CHECKPOINT_PX,
+  META_EXTRACT_BONUS,
+  META_GATE,
+  META_MAGNET_R,
+  META_RUN_SECONDS,
+  metaTierFor,
+  RM_FLOOR_Y,
   EMG_BRAZIER,
   EMG_SWITCH,
   FOOT_DX,
@@ -75,6 +90,20 @@ import {
   FLOW_ELO_K,
   createChoice,
   createDojo,
+  createHaptics,
+  createMastery,
+  createMeta,
+  createRootMotion,
+  hapFire,
+  hapStep,
+  hapSurfaceAt,
+  masteryMedalFor,
+  masteryParTime,
+  metaShardLayout,
+  playHapticBuzz,
+  rmPost,
+  rmPre,
+  vibrateDevice,
   createEmerge,
   createHeft,
   createMomentum,
@@ -191,6 +220,10 @@ export class PlatformerSim {
   private modules: PlatformerConceptModule<any>[];
   private seenChoiceSeq = choiceKeySeq;
   private momOnPad = false;
+  private hapLandVy = 0;
+  private hapSpring = false;
+  private hapStruck = false;
+  private mastWasOn: boolean | null = null;
 
   constructor(modules: PlatformerConceptModule<any>[], sceneId = 'sandbox', playAudio = true) {
     this.modules = modules;
@@ -310,6 +343,10 @@ export class PlatformerSim {
       dojo: this.scene.feedbackDojo ? createDojo() : null,
       emerge: this.scene.emergenceChamber ? createEmerge() : null,
       choice: this.scene.choiceChamber ? createChoice() : null,
+      rootMotion: this.scene.rootMotionRun ? createRootMotion() : null,
+      haptics: this.scene.hapticsArena ? createHaptics() : null,
+      mastery: this.scene.masteryCourse ? createMastery() : null,
+      meta: this.scene.metaChamber ? createMeta() : null,
       camera: {
         x: 0,
         y: 0,
@@ -676,8 +713,11 @@ export class PlatformerSim {
         if (cx >= pad.x && cx <= pad.x + pad.w && Math.abs(p.y + p.h - (pad.y + pad.h)) < 4) padMult = 1.55;
       }
     }
+    const mastMult = this.masteryMult(dt);
+    this.refreshMeta();
+    const metaF = this.metaFactors();
     const drive = analogOut !== null && !locked ? analogOut : moveDir;
-    const targetVx = drive * MOVE_SPEED * airSpeedMult * boost * padMult * momBoost * choiceSpeed;
+    const targetVx = drive * MOVE_SPEED * airSpeedMult * boost * padMult * momBoost * choiceSpeed * mastMult * metaF.speed;
 
     // Baseline accel/decel (px/s²). Scenes may override these to define a sharper OFF state;
     // `Infinity` snaps straight to the target.
@@ -694,6 +734,19 @@ export class PlatformerSim {
       p.vx = rate === Infinity ? targetVx : Math.max(targetVx, p.vx - rate * dt);
     }
     p.vx = this.runHorizontalVelocity(p.vx, { dir: moveDir, prevVx, targetVx, grounded: p.grounded, dt });
+    // Root Motion: the gait always advances; ON hands the capsule the animation's own root displacement, OFF keeps the uniform glide
+    if (this.world.rootMotion) {
+      p.vx = rmPre(this.world.rootMotion, {
+        dt,
+        grounded: p.grounded,
+        facing: p.facing,
+        moveDir,
+        attack: p.attackTimer,
+        on: this.sceneConceptParams('root-motion') !== null,
+        scale: Math.max(0.6, Math.min(1.6, this.paramOf('root-motion', 'stride', 1))),
+        baseVx: p.vx,
+      });
+    }
     // Momentum OFF baseline: the instant the hero leaves the pad or the ground, speed is hard-clamped back to MOVE_SPEED
     const momState = this.world.momentum;
     if (momState && !onMomPad && !this.sceneConceptParams('momentum-preservation') && Math.abs(p.vx) > MOVE_SPEED) {
@@ -742,7 +795,7 @@ export class PlatformerSim {
     if (canJump && wantJump) {
       const fromCoyote = !p.grounded;
       const fromBuffer = !input.jumpJustPressed;
-      p.vy = JUMP_VELOCITY * boost * choiceJump;
+      p.vy = JUMP_VELOCITY * boost * choiceJump * metaF.jump;
       p.grounded = false;
       p.jumpCutArmed = true;
       tangentLocked = false;
@@ -839,6 +892,7 @@ export class PlatformerSim {
           p.jumpCutArmed = false;
           plat.squash = 1;
           this.world.interactions.spring += 1;
+          this.hapSpring = true;
           this.spawnParticles(p.x + p.w / 2, plat.y, '#F59E0B', 9, 150);
           this.emit('springBounced', { x: p.x + p.w / 2, y: plat.y });
         }
@@ -887,6 +941,7 @@ export class PlatformerSim {
     }
 
     if (!p.wasGrounded && p.grounded && preImpactVy > 120) {
+      this.hapLandVy = preImpactVy;
       this.emit('landed', {
         impactVy: preImpactVy,
         x: p.x + p.w / 2,
@@ -1041,6 +1096,10 @@ export class PlatformerSim {
     this.updateDojo(dt);
     this.updateEmergence(dt);
     this.updateChoice(dt);
+    this.updateRootMotion(dt);
+    this.updateHaptics(dt);
+    this.updateMastery(dt);
+    this.updateMeta(dt);
 
     for (const crate of this.world.crates) {
       if (crate.hitFlash > 0) crate.hitFlash = Math.max(0, crate.hitFlash - dt);
@@ -1900,6 +1959,277 @@ export class PlatformerSim {
       c.resetTimer = 1.8;
       this.fountain(cx, p.y, '#FDE68A', 22, 0.9);
       if (this.playAudio) playFanfare(5);
+    }
+  }
+
+  // ───────────────────────── Wave 10 study scenes ─────────────────────────
+
+  /** Root Motion: foot poses, ground-anchor pins and foot-slip measurement after the capsule has moved. */
+  private updateRootMotion(dt: number) {
+    const rm = this.world.rootMotion;
+    if (!rm) return;
+    const p = this.world.player;
+    rmPost(rm, { dt, cx: p.x + p.w / 2, facing: p.facing, grounded: p.grounded, vx: p.vx });
+  }
+
+  /** Haptics & Rumble: footsteps, landings, strikes and the spring each fire a surface-specific dual-motor envelope (ON) or one flat buzz (OFF). */
+  private updateHaptics(dt: number) {
+    const h = this.world.haptics;
+    if (!h) return;
+    const params = this.sceneConceptParams('haptics-rumble');
+    h.on = params !== null;
+    h.gain = params ? Math.max(0, Math.min(2, (params.gain ?? 100) / 100)) : 1;
+    const p = this.world.player;
+    const cx = p.x + p.w / 2;
+    const now = this.world.time;
+    h.surface = hapSurfaceAt(cx, !p.grounded);
+    const groundSurface = hapSurfaceAt(cx, false);
+    const fire = (kind: 'step' | 'land' | 'strike' | 'whiff' | 'spring', strength: number, surface = groundSurface) => {
+      const r = hapFire(h, kind, surface, strength, now, this.rng);
+      if (this.playAudio && h.on && h.gain > 0.02) {
+        playHapticBuzz(r.low, r.high, 0.1 + 0.2 * Math.max(r.low, r.high));
+        if (now - h.lastVibrate > 0.07) {
+          h.lastVibrate = now;
+          vibrateDevice(20 + 60 * r.low + 30 * r.high);
+        }
+      }
+    };
+
+    if (this.hapLandVy > 0) {
+      if (this.hapLandVy > 220) fire('land', (this.hapLandVy - 220) / 700);
+      this.hapLandVy = 0;
+      h.stepDist = 0;
+    }
+    if (this.hapSpring) {
+      this.hapSpring = false;
+      fire('spring', 1, 'SPRING');
+    }
+    if (p.grounded && Math.abs(p.vx) > 40) {
+      h.stepDist += Math.abs(p.vx) * dt;
+      if (h.stepDist >= 40) {
+        h.stepDist -= 40;
+        h.stepFoot = h.stepFoot === 0 ? 1 : 0;
+        fire('step', 0.5);
+      }
+    } else if (p.grounded) {
+      h.stepDist = 0;
+    }
+    if (p.attackTimer > 0 && h.prevAtk <= 0) {
+      this.hapStruck = p.attackHitIds.has(999);
+      if (this.hapStruck) fire('strike', 1);
+      else fire('whiff', 0.3);
+    } else if (p.attackTimer > 0 && !this.hapStruck && p.attackHitIds.has(999)) {
+      this.hapStruck = true;
+      fire('strike', 1);
+    }
+    h.prevAtk = p.attackTimer;
+    hapStep(h, now, dt);
+  }
+
+  /** Pad boost (lingering) × sticky-ground slowdown for the Mastery Curve course. 1 elsewhere. */
+  private masteryMult(dt: number): number {
+    const m = this.world.mastery;
+    if (!m) return 1;
+    const params = this.sceneConceptParams('mastery-curve');
+    m.on = params !== null;
+    m.reward = Math.max(0.5, Math.min(1.5, this.paramOf('mastery-curve', 'reward', 100) / 100));
+    const p = this.world.player;
+    const cx = p.x + p.w / 2;
+    const feet = p.y + p.h;
+    let onPad = false;
+    if (p.grounded) {
+      for (const pad of MC_PADS) {
+        if (cx >= pad.x && cx <= pad.x + pad.w && Math.abs(feet - (pad.y + pad.h)) < 4) onPad = true;
+      }
+    }
+    m.onPad = onPad && m.on;
+    if (!m.on) m.boost = 1;
+    else if (m.onPad) m.boost = Math.max(m.boost, 1 + 0.8 * m.reward);
+    else m.boost = 1 + (m.boost - 1) * Math.exp(-dt / MC_BOOST_TAU);
+    m.inMud = p.grounded && Math.abs(feet - MC_FLOOR_Y) < 4 && MC_MUD.some((z) => cx >= z.x0 && cx <= z.x1);
+    return m.boost * (m.inMud ? MC_MUD_MULT : 1);
+  }
+
+  /** Mastery Curve: seals / opens the upper decks, runs the split timer, medals and the best-split pace reference. */
+  private updateMastery(dt: number) {
+    const m = this.world.mastery;
+    if (!m) return;
+    const p = this.world.player;
+    const cx = p.x + p.w / 2;
+    const feet = p.y + p.h;
+    m.flash = Math.max(0, m.flash - dt * 1.8);
+    // Switching the ceiling open/closed invalidates old splits (different course)
+    if (this.mastWasOn !== null && this.mastWasOn !== m.on) {
+      m.best = null;
+      m.bestPath = null;
+      m.bestMedal = 'NONE';
+      m.phase = 'ready';
+      m.t = 0;
+      m.pace = null;
+      m.resetTimer = 0;
+    }
+    this.mastWasOn = m.on;
+    for (const b of this.scene.platforms) {
+      if (b.role !== 'shortcut') continue;
+      if (!m.on && b.x >= 0) {
+        b.homeX = b.x;
+        b.x = -5000;
+      } else if (m.on && b.x < 0 && b.homeX !== undefined) {
+        b.x = b.homeX;
+      }
+    }
+    const reward = m.on ? m.reward : 1;
+    if (p.grounded && m.on) {
+      for (const b of this.scene.platforms) {
+        if (b.role === 'shortcut' && b.x >= 0 && Math.abs(feet - b.y) < 3 && cx > b.x && cx < b.x + b.w) m.usedDeck = true;
+      }
+    }
+    if (m.phase === 'ready' && cx >= MC_START_X) {
+      m.phase = 'running';
+      m.t = 0;
+      m.path = [];
+      m.pace = null;
+      m.usedDeck = false;
+      m.medal = 'NONE';
+    } else if (m.phase === 'running') {
+      m.t += dt;
+      if (cx < MC_START_X - 70) {
+        m.phase = 'ready';
+        m.t = 0;
+        m.pace = null;
+      } else {
+        const idx = Math.max(0, Math.floor((cx - MC_START_X) / MC_CHECKPOINT_PX));
+        while (m.path.length <= idx) m.path.push(m.t);
+        const ref = m.bestPath ? m.bestPath[Math.min(idx, m.bestPath.length - 1)] : masteryParTime(cx, reward);
+        m.pace = m.t - ref;
+        m.paceVsBest = !!m.bestPath;
+        if (cx >= MC_FINISH_X) {
+          m.phase = 'finished';
+          m.last = m.t;
+          m.medal = masteryMedalFor(m.t, reward);
+          m.runs += 1;
+          m.flash = 1;
+          m.resetTimer = 2.8;
+          if (m.best === null || m.t < m.best) {
+            m.best = m.t;
+            m.bestPath = m.path.slice();
+            m.bestMedal = m.medal;
+          }
+          this.fountain(cx, p.y, m.medal === 'GOLD' ? '#FDE68A' : m.medal === 'SILVER' ? '#E5E7EB' : '#D6894F', 24, 0.9);
+          if (this.playAudio) playFanfare(m.medal === 'GOLD' ? 5 : m.medal === 'SILVER' ? 4 : m.medal === 'BRONZE' ? 3 : 1);
+        }
+      }
+    } else if (m.phase === 'finished') {
+      m.resetTimer -= dt;
+      if (m.resetTimer <= 0) {
+        m.phase = 'ready';
+        m.t = 0;
+        m.pace = null;
+        this.respawnPlayer(false);
+      }
+    }
+  }
+
+  /** Applies the Meta Loop on/gain slider and wipes persistence when OFF (called at the top of the movement step). */
+  private refreshMeta() {
+    const m = this.world.meta;
+    if (!m) return;
+    const params = this.sceneConceptParams('meta-loop');
+    m.on = params !== null;
+    m.gain = Math.max(0.5, Math.min(2, this.paramOf('meta-loop', 'gain', 100) / 100));
+    if (!m.on) {
+      m.meta = 0;
+      m.tier = 0;
+      m.activeTier = 0;
+    } else if (m.phase === 'ready') {
+      m.activeTier = m.tier;
+    }
+  }
+
+  private metaFactors(): { speed: number; jump: number } {
+    const m = this.world.meta;
+    if (!m) return { speed: 1, jump: 1 };
+    const t = m.activeTier;
+    return { speed: t >= 2 ? 1.25 : 1, jump: (t >= 1 ? 1.2 : 1) * (t >= 3 ? 1.15 : 1) };
+  }
+
+  /** Meta Loop: 10 s run clock, shard pickups (+ magnet at tier 2), extraction gate, banking and the next-run reset. */
+  private updateMeta(dt: number) {
+    const m = this.world.meta;
+    if (!m) return;
+    const p = this.world.player;
+    const cx = p.x + p.w / 2;
+    const cy = p.y + p.h / 2;
+    m.flash = Math.max(0, m.flash - dt * 2.4);
+
+    if (m.phase === 'ready') {
+      m.timer = META_RUN_SECONDS;
+      if (this.world.moveDir !== 0 || this.world.jumpHeld) m.phase = 'running';
+    }
+    if (m.phase === 'running') {
+      m.timer = Math.max(0, m.timer - dt);
+      for (const sh of m.shards) {
+        if (sh.taken) continue;
+        // The vault stash is magnet-proof: only the stacked jump reaches it
+        if (m.activeTier >= 2 && sh.kind !== 'vault') {
+          const dx = cx - sh.x;
+          const dy = cy - sh.y;
+          const d = Math.hypot(dx, dy);
+          if (d < META_MAGNET_R && d > 1) {
+            const pull = Math.min(d, 520 * dt);
+            sh.x += (dx / d) * pull;
+            sh.y += (dy / d) * pull;
+          }
+        }
+        const nx = Math.max(p.x, Math.min(sh.x, p.x + p.w));
+        const ny = Math.max(p.y, Math.min(sh.y, p.y + p.h));
+        if (Math.hypot(nx - sh.x, ny - sh.y) < 14) {
+          sh.taken = true;
+          m.runShards += 1;
+          m.flash = 1;
+          this.spawnParticles(sh.x, sh.y, sh.kind === 'vault' ? '#FDE68A' : sh.kind === 'jump' ? '#38D9E8' : '#F59E0B', 6, 150);
+          if (this.playAudio) soundEngine.playJump(1.5 + Math.min(1, m.runShards / 16), 0.1);
+        }
+      }
+      const gate = META_GATE;
+      const extracted = this.overlaps(p.x, p.y, p.w, p.h, gate.x, gate.y, gate.w, gate.h);
+      if (extracted || m.timer <= 0) {
+        const bank = Math.round((m.runShards + (extracted ? META_EXTRACT_BONUS : 0)) * m.gain);
+        m.phase = 'banking';
+        m.bankTimer = 2.6;
+        m.lastExtracted = extracted;
+        m.newTier = 0;
+        if (m.on) {
+          m.lastBank = bank;
+          m.meta += bank;
+          const nt = metaTierFor(m.meta);
+          if (nt > m.tier) m.newTier = nt;
+          m.tier = nt;
+        } else {
+          m.lastBank = 0;
+          m.meta = 0;
+          m.tier = 0;
+        }
+        m.ledger.push(m.on ? bank : 0);
+        while (m.ledger.length > 8) m.ledger.shift();
+        this.fountain(gate.x + gate.w / 2, gate.y + 30, m.on ? '#FDE68A' : '#9CA3AF', m.on ? 26 : 8, 0.9);
+        if (this.playAudio) {
+          if (m.on) playFanfare(m.newTier ? 5 : extracted ? 3 : 2);
+          else playThump(70, 0.4, 0.4);
+        }
+      }
+    } else if (m.phase === 'banking') {
+      m.bankTimer -= dt;
+      if (m.bankTimer <= 0) {
+        m.run += 1;
+        m.shards = metaShardLayout();
+        m.runShards = 0;
+        m.timer = META_RUN_SECONDS;
+        m.phase = 'ready';
+        m.newTier = 0;
+        m.activeTier = m.on ? m.tier : 0;
+        this.respawnPlayer(false);
+      }
     }
   }
 

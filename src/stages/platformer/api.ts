@@ -33,7 +33,7 @@ export interface Platform extends Rect {
   kind: 'solid' | 'ledge' | 'bounce';
   motion?: PlatformMotion;
   /** Special interactive role (Affordance scene). `barrier` = solid wall that breaks after `maxHp` strikes. */
-  role?: 'barrier' | 'spring' | 'gate' | 'stone' | 'plank';
+  role?: 'barrier' | 'spring' | 'gate' | 'stone' | 'plank' | 'shortcut';
   hp?: number;
   maxHp?: number;
   /** Original x of a broken barrier (it is parked off-world while broken, then restored). */
@@ -1030,6 +1030,251 @@ export interface ChoiceState {
   clanks: number;
 }
 
+// ───────────────────────── Wave 10 study scenes ─────────────────────────
+
+// ── Root motion: the stride-and-lunge runway ──
+
+export const RM_FLOOR_Y = 420;
+export const RM_WORLD_W = 2600;
+/** Lower-leg / upper-leg bone length of the runway hero (px). */
+export const RM_BONE = 18;
+/** Half-stride (px) at 1.0× Stride Scale: each stance moves the root 2·A, a full cycle 4·A. */
+export const RM_A0 = 21;
+/** Largest half-stride the 2-bone legs can physically plant (px). */
+export const RM_A_MAX = 33.6;
+/** Half-stride used for the short shuffle steps that bring the hero to a stop (px). */
+export const RM_A_STOP = 7;
+/** Hip height (px) of the standing hero. */
+export const RM_REST_HIP = 31;
+/** Gait cycles per second — chosen so a 1.0× stride averages exactly the capsule's run speed. */
+export const RM_RATE0 = PLATFORMER_PHYSICS.moveSpeed / (RM_A0 * 4);
+/** Playback-rate burst while a lunge step is in stance. */
+export const RM_LUNGE_RATE = 1.5;
+/** Lunge half-stride as a multiple of the current stride. */
+export const RM_LUNGE_AMP = 1.5;
+
+export interface RootMotionPin {
+  /** World x where the foot touched down. */
+  x: number;
+  leg: 0 | 1;
+  /** Furthest the foot has since slid from the pin while it was supposed to be planted (px). */
+  drift: number;
+  /** True while this is the stance foot of the current segment. */
+  live: boolean;
+  age: number;
+}
+
+export interface RootMotionSample {
+  /** Root (body) world speed px/s. */
+  root: number;
+  /** Stance foot world speed px/s (0 = perfectly planted). */
+  foot: number;
+}
+
+export interface RootMotionState {
+  /** Continuous gait phase in cycles (leg 0 is in stance on [0, 0.5) of each cycle). */
+  phase: number;
+  /** Half-cycle segment index = floor(2·phase). */
+  seg: number;
+  /** Authored half-strides of the previous / current / upcoming stance segment (px). */
+  ampPrev: number;
+  ampCur: number;
+  ampNext: number;
+  /** True while the legs are stopped in double support (nothing to animate). */
+  frozen: boolean;
+  /** The current stance segment is a lunge (rate burst). */
+  segLunge: boolean;
+  lungeQueued: boolean;
+  prevAtk: number;
+  /** Foot offsets from the root along the facing direction (px, + = ahead) and swing lift (px). */
+  off: [number, number];
+  lift: [number, number];
+  /** Which leg is in stance (0 | 1) and whether the hero is grounded this tick. */
+  stance: 0 | 1;
+  grounded: boolean;
+  on: boolean;
+  scale: number;
+  /** World x of the stance foot at the previous tick (for slip), with the leg / segment it belonged to. */
+  prevFootX: number;
+  prevFootSeg: number;
+  prevFacing: 1 | -1;
+  /** Smoothed |stance-foot world speed| (px/s) and the raw last-tick value. */
+  slip: number;
+  slipRaw: number;
+  rootSpeed: number;
+  pins: RootMotionPin[];
+  hist: RootMotionSample[];
+  lunges: number;
+  lungeFlash: number;
+  /** Normalised stride phase 0..1 for telemetry (position within the current cycle). */
+  stridePhase: number;
+}
+
+// ── Haptics & rumble: the multi-surface tactile arena ──
+
+export const HAP_FLOOR_Y = 420;
+export const HAP_WORLD_W = 2140;
+export type HapSurface = 'STONE' | 'GRAVEL' | 'METAL' | 'SPRING' | 'AIR';
+export const HAP_ZONES: { id: Exclude<HapSurface, 'AIR'>; x0: number; x1: number }[] = [
+  { id: 'STONE', x0: 0, x1: 560 },
+  { id: 'GRAVEL', x0: 560, x1: 980 },
+  { id: 'METAL', x0: 980, x1: 1500 },
+  { id: 'SPRING', x0: 1500, x1: 1620 },
+  { id: 'STONE', x0: 1620, x1: HAP_WORLD_W },
+];
+export const HAP_LEDGE: Rect = { x: 250, y: 300, w: 170, h: 16 };
+export const HAP_SPRING: Rect = { x: 1520, y: HAP_FLOOR_Y - 10, w: 80, h: 10 };
+export const HAP_DUMMY_X = 1360;
+/** Low-frequency rumble motor and high-frequency actuator carrier frequencies (Hz). */
+export const HAP_LOW_HZ = 40;
+export const HAP_HIGH_HZ = 220;
+
+export interface HapticPulse {
+  t0: number;
+  /** Seconds after t0 before the pulse begins (gravel ticks fire as a short burst). */
+  delay: number;
+  lowAmp: number;
+  highAmp: number;
+  lowTau: number;
+  highTau: number;
+  /** Metallic beating frequency (Hz) on the high motor; 0 = plain decay. */
+  ring: number;
+  /** OFF baseline: a flat rectangular buzz of fixed length (no envelope shaping). */
+  flat: number;
+  label: string;
+}
+
+export interface HapticsState {
+  on: boolean;
+  gain: number;
+  surface: HapSurface;
+  low: number;
+  high: number;
+  pulses: HapticPulse[];
+  hist: { low: number; high: number }[];
+  stepDist: number;
+  stepFoot: 0 | 1;
+  prevVy: number;
+  prevAtk: number;
+  events: number;
+  lastEvent: string;
+  eventFlash: number;
+  lastVibrate: number;
+}
+
+// ── Mastery curve: the low-floor / high-ceiling speedrun ──
+
+export const MC_FLOOR_Y = 420;
+export const MC_WORLD_W = 2300;
+export const MC_START_X = 160;
+export const MC_FINISH_X = 2160;
+export const MC_MUD: { x0: number; x1: number }[] = [
+  { x0: 560, x1: 860 },
+  { x0: 1400, x1: 1700 },
+];
+/** Speed multiplier on sticky ground — fixed so the safe route costs the same ~8.5 s in OFF and ON. */
+export const MC_MUD_MULT = 0.55;
+/** Boost pads: `high` pads sit on upper decks (ON only); the ground pad pays everyone a little. */
+export const MC_PADS: (Rect & { tier: 'ground' | 'deck' | 'sky' })[] = [
+  { x: 1180, y: MC_FLOOR_Y - 8, w: 120, h: 8, tier: 'ground' },
+  { x: 740, y: 330 - 8, w: 130, h: 8, tier: 'deck' },
+  { x: 770, y: 240 - 8, w: 110, h: 8, tier: 'sky' },
+];
+/** Upper decks (one-way): two chains that bypass the two mud zones, plus a sky deck above the first. */
+export const MC_DECKS: Rect[] = [
+  { x: 490, y: 330, w: 120, h: 14 },
+  { x: 690, y: 330, w: 200, h: 14 },
+  { x: 770, y: 240, w: 120, h: 14 },
+  { x: 1340, y: 330, w: 120, h: 14 },
+  { x: 1540, y: 330, w: 190, h: 14 },
+];
+/** Seconds the pad boost lingers (exponential decay time constant) after leaving a pad. */
+export const MC_BOOST_TAU = 0.35;
+export const MC_CHECKPOINT_PX = 40;
+/** Medal targets (s) at 100% Ceiling Depth — scaled by the slider via `mcMedals`. */
+export function mcMedals(reward: number): { gold: number; silver: number; bronze: number } {
+  return { gold: 6.6 - 0.7 * reward, silver: 7.4 - 0.2 * reward, bronze: 9.0 };
+}
+export type MasteryMedal = 'NONE' | 'BRONZE' | 'SILVER' | 'GOLD';
+
+export interface MasteryState {
+  on: boolean;
+  /** Ceiling Depth 0.5..1.5. */
+  reward: number;
+  phase: 'ready' | 'running' | 'finished';
+  t: number;
+  best: number | null;
+  last: number | null;
+  bestPath: number[] | null;
+  path: number[];
+  /** Pace delta (s) vs the best split (or vs gold pace when no best exists); null before the run starts. */
+  pace: number | null;
+  paceVsBest: boolean;
+  medal: MasteryMedal;
+  bestMedal: MasteryMedal;
+  /** Live pad-boost multiplier (≥ 1; decays after leaving a pad). */
+  boost: number;
+  onPad: boolean;
+  inMud: boolean;
+  resetTimer: number;
+  runs: number;
+  flash: number;
+  deckTouches: number;
+  usedDeck: boolean;
+}
+
+// ── Meta loop: the 10-second roguelite sprint & extraction ──
+
+export const META_FLOOR_Y = 420;
+export const META_WORLD_W = 2000;
+export const META_RUN_SECONDS = 10;
+export const META_GATE: Rect = { x: 1850, y: META_FLOOR_Y - 96, w: 56, h: 96 };
+export const META_BLOCK: Rect = { x: 700, y: META_FLOOR_Y - 50, w: 60, h: 50 };
+export const META_MID_LEDGE: Rect = { x: 900, y: 322, w: 170, h: 14 };
+export const META_VAULT: Rect = { x: 1470, y: 230, w: 190, h: 14 };
+/** Banked meta-shards needed for permanent tiers 1..3 (at 100% Meta Gain the banked amount = collected). */
+export const META_THRESHOLDS = [8, 22, 44] as const;
+export const META_EXTRACT_BONUS = 3;
+export const META_UPGRADES = ['BASE', '+20% JUMP', '+25% SPEED & MAGNET', 'HIGH VAULT REACH'] as const;
+export const META_MAGNET_R = 120;
+
+export function metaTierFor(banked: number): number {
+  let t = 0;
+  for (let i = 0; i < META_THRESHOLDS.length; i++) if (banked >= META_THRESHOLDS[i]) t = i + 1;
+  return t;
+}
+
+export interface MetaShard {
+  id: number;
+  x: number;
+  y: number;
+  kind: 'base' | 'jump' | 'vault';
+  taken: boolean;
+}
+
+export interface MetaState {
+  on: boolean;
+  gain: number;
+  phase: 'ready' | 'running' | 'banking';
+  run: number;
+  timer: number;
+  shards: MetaShard[];
+  runShards: number;
+  /** Persistent banked meta-shards (0 while OFF) and the permanent tier they unlock (0..3). */
+  meta: number;
+  tier: number;
+  /** Tier applied during this run (latched at run start, so unlocks arrive on the NEXT run). */
+  activeTier: number;
+  lastBank: number;
+  lastExtracted: boolean;
+  newTier: number;
+  bankTimer: number;
+  flash: number;
+  /** Banked amounts per finished run, newest last (for the X-Ray ledger). */
+  ledger: number[];
+}
+
+
 export interface Dummy {
   x: number;
   y: number;
@@ -1165,6 +1410,14 @@ export interface WorldSnapshot {
   emerge: EmergeState | null;
   /** Loadout-shrine state (Meaningful Choice scene), else null. */
   choice: ChoiceState | null;
+  /** Stride-and-lunge runway state (Root Motion scene), else null. */
+  rootMotion: RootMotionState | null;
+  /** Dual-motor haptics arena state (Haptics & Rumble scene), else null. */
+  haptics: HapticsState | null;
+  /** Speedrun course state (Mastery Curve scene), else null. */
+  mastery: MasteryState | null;
+  /** 10-second roguelite chamber state (Meta Loop scene), else null. */
+  meta: MetaState | null;
 }
 
 /** Everything a concept needs to re-integrate horizontal velocity for one fixed tick. */

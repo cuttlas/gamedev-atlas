@@ -13384,6 +13384,1640 @@ const CrashReportLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
   return <canvas ref={canvasRef} className="stage-canvas" />;
 };
 
+/* ============================================================================
+   LAB 39: BLIND REVIEW (double-blind A/B vs labeled, biased review)
+   ============================================================================ */
+// Two real software-rendered builds of the same 96x64 scene: the OLD legacy
+// build is clean (q = 1: smooth 1.2px edge coverage, 64 shading levels, full
+// floor detail, zero noise) and the NEW rewrite is degraded by Quality Delta
+// (hard aliased edges, banded shading, flat detail, dither noise). A panel of
+// reviewers is modeled with a logistic choice rule; a visible "YOUR PR" label
+// adds a fixed expectation-bias offset in log-odds toward the rewrite.
+const BR_W = 96;
+const BR_H = 64;
+const BR_ROUNDS = 5;
+const BR_BIAS = 2.2;
+const BR_SENS = 4.5;
+const brSig = (z: number) => 1 / (1 + Math.exp(-z));
+const brBinomP = (k: number, n: number) => {
+  let tot = 0;
+  let c = 1;
+  for (let i = 0; i <= n; i++) {
+    if (i > 0) c = (c * (n - i + 1)) / i;
+    if (i >= k) tot += c;
+  }
+  return tot / Math.pow(2, n);
+};
+
+const brRender = (q: number, round: number): HTMLCanvasElement => {
+  const cv = document.createElement('canvas');
+  cv.width = BR_W;
+  cv.height = BR_H;
+  const c = cv.getContext('2d');
+  if (!c) return cv;
+  const img = c.createImageData(BR_W, BR_H);
+  const d = img.data;
+  const lx = -0.7 + 1.4 * hash01(round * 3.1 + 1);
+  const ln = Math.hypot(lx, -0.6, 0.75);
+  const L = [lx / ln, -0.6 / ln, 0.75 / ln];
+  const hl = Math.hypot(L[0], L[1], L[2] + 1);
+  const Hv = [L[0] / hl, L[1] / hl, (L[2] + 1) / hl];
+  const base = [
+    0.25 + 0.65 * hash01(round * 5.3 + 2),
+    0.25 + 0.65 * hash01(round * 6.7 + 4),
+    0.25 + 0.65 * hash01(round * 8.1 + 6),
+  ];
+  const cx = BR_W * (0.34 + 0.32 * hash01(round * 7.7 + 3));
+  const cy = BR_H * 0.46;
+  const R = BR_H * 0.3;
+  const aa = 0.12 + 1.08 * q;
+  const levels = Math.round(4 + 60 * q * q);
+  const detail = 0.35 + 0.65 * q;
+  const noise = (1 - q) * 0.07;
+  const hor = BR_H * 0.66;
+  const ax = 3;
+  const ay = BR_H - 5;
+  const bx = BR_W * 0.28;
+  const by = 7;
+  const lvx = bx - ax;
+  const lvy = by - ay;
+  const lv2 = lvx * lvx + lvy * lvy;
+  for (let y = 0; y < BR_H; y++) {
+    for (let x = 0; x < BR_W; x++) {
+      const px = x + 0.5;
+      const py = y + 0.5;
+      let r: number;
+      let g: number;
+      let b: number;
+      if (py < hor) {
+        const k = py / hor;
+        r = 0.07 + 0.05 * k;
+        g = 0.08 + 0.06 * k;
+        b = 0.12 + 0.09 * k;
+      } else {
+        const v = (py - hor) / (BR_H - hor);
+        const zz = 1 / (v + 0.14);
+        const xx = ((px - BR_W / 2) / BR_W) * zz * 5;
+        const ck = (Math.floor(xx) + Math.floor(zz * 2.2)) & 1 ? 1 : -1;
+        const f = 0.17 + 0.1 * v + detail * 0.08 * ck;
+        r = f;
+        g = f;
+        b = f * 1.05;
+      }
+      // contact shadow
+      const sdx = (px - (cx + 4)) / (R * 1.25);
+      const sdy = (py - (hor + 6)) / (R * 0.32);
+      const sh0 = Math.max(0, 1 - (sdx * sdx + sdy * sdy));
+      r *= 1 - 0.55 * sh0;
+      g *= 1 - 0.55 * sh0;
+      b *= 1 - 0.55 * sh0;
+      // thin diagonal line (aliasing probe)
+      const tt = clampN(((px - ax) * lvx + (py - ay) * lvy) / lv2, 0, 1);
+      const dd = Math.hypot(px - (ax + tt * lvx), py - (ay + tt * lvy));
+      const lc = clampN(0.5 + (0.75 - dd) / aa, 0, 1);
+      if (lc > 0) {
+        r += (0.92 - r) * lc;
+        g += (0.92 - g) * lc;
+        b += (0.8 - b) * lc;
+      }
+      // sphere
+      const dx = (px - cx) / R;
+      const dy = (py - cy) / R;
+      const rr = dx * dx + dy * dy;
+      const cov = clampN(0.5 + (R - Math.sqrt(rr) * R) / aa, 0, 1);
+      if (cov > 0) {
+        const nz = Math.sqrt(Math.max(0, 1 - Math.min(rr, 1)));
+        const ndl = Math.max(0, dx * L[0] + dy * L[1] + nz * L[2]);
+        let sh = 0.1 + 0.9 * ndl;
+        sh = Math.round(sh * levels) / levels;
+        const sp = Math.pow(Math.max(0, dx * Hv[0] + dy * Hv[1] + nz * Hv[2]), 40) * 0.55 * (0.5 + 0.5 * q);
+        r += (base[0] * sh + sp - r) * cov;
+        g += (base[1] * sh + sp - g) * cov;
+        b += (base[2] * sh + sp - b) * cov;
+      }
+      if (noise > 0) {
+        const n = (hash01(x * 12.9 + y * 78.2 + round * 3.7) - 0.5) * 2 * noise;
+        r += n;
+        g += n;
+        b += n;
+      }
+      const o = (y * BR_W + x) * 4;
+      d[o] = Math.pow(clampN(r, 0, 1), 1 / 2.2) * 255;
+      d[o + 1] = Math.pow(clampN(g, 0, 1), 1 / 2.2) * 255;
+      d[o + 2] = Math.pow(clampN(b, 0, 1), 1 / 2.2) * 255;
+      d[o + 3] = 255;
+    }
+  }
+  c.putImageData(img, 0, 0);
+  return cv;
+};
+
+const BlindReviewLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, delta: params.delta ?? 55, xray, onReadout });
+  propsRef.current = { enabled, delta: params.delta ?? 55, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let seed = 1 + Math.floor(Math.random() * 90000);
+    let round = 0;
+    let votes: boolean[] = []; // true = picked the OLD (objectively cleaner) build
+    let lastOn = propsRef.current.enabled;
+    const cache = new Map<string, HTMLCanvasElement>();
+    const getImg = (q: number, r: number) => {
+      const key = `${q.toFixed(3)}|${r}`;
+      let im = cache.get(key);
+      if (!im) {
+        im = brRender(q, r);
+        cache.set(key, im);
+        if (cache.size > 40) cache.delete(cache.keys().next().value as string);
+      }
+      return im;
+    };
+    const oldLeftFor = (on: boolean, r: number) => (on ? hash01(seed * 0.37 + r * 9.13 + 0.5) < 0.5 : false);
+    const newSession = () => {
+      seed = 1 + Math.floor(Math.random() * 90000);
+      round = 0;
+      votes = [];
+    };
+    const vote = (left: boolean) => {
+      if (round >= BR_ROUNDS) return;
+      const oldLeft = oldLeftFor(propsRef.current.enabled, round);
+      votes.push(left === oldLeft);
+      round++;
+    };
+
+    const bVoteL = { x: 0, y: 0, w: 0, h: 0 };
+    const bVoteR = { x: 0, y: 0, w: 0, h: 0 };
+    const bNew = { x: 0, y: 0, w: 0, h: 0 };
+    const inB = (b: typeof bNew, mx: number, my: number) => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h;
+    let flashT = 0;
+    const onDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      if (inB(bVoteL, mx, my)) vote(true);
+      else if (inB(bVoteR, mx, my)) vote(false);
+      else if (inB(bNew, mx, my)) newSession();
+      else return;
+      flashT = performance.now();
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const roseBtn = (b: typeof bNew, label: string, dim: boolean, hot: boolean) => {
+      ctx.fillStyle = dim ? '#0d0d11' : hot ? '#f43f5e' : '#131318';
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.strokeStyle = dim ? '#34343f' : '#f43f5e';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+      labText(ctx, label, b.x + b.w / 2, b.y + b.h / 2 + 4, dim ? '#4a4a56' : '#ffffff', '700 11px "Silkscreen", monospace', 'center');
+    };
+
+    let frame = 0;
+    let rafId = 0;
+    const loop = (now: number) => {
+      const { enabled: on, delta: dRaw, xray: xOn, onReadout: report } = propsRef.current;
+      if (on !== lastOn) {
+        lastOn = on;
+        newSession();
+      }
+      const delta = clampN(dRaw / 100, 0.1, 1);
+      const qNew = 1 - 0.9 * delta;
+      const done = round >= BR_ROUNDS;
+      const showRound = Math.min(round, BR_ROUNDS - 1);
+
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      const pad = 18;
+      const top = 92;
+      const gap = 14;
+      const pw = (w - pad * 2 - gap) / 2;
+      const availH = h - top - 52 - 150;
+      const imgH = Math.min((pw - 2) / 1.5, Math.max(80, availH - 23));
+      const imgW = imgH * 1.5;
+      const ph = 23 + imgH;
+
+      // --- panels ---
+      const oldLeft = oldLeftFor(on, showRound);
+      const sides: Array<{ x: number; isOld: boolean }> = [
+        { x: pad, isOld: oldLeft },
+        { x: pad + pw + gap, isOld: !oldLeft },
+      ];
+      sides.forEach((s, i) => {
+        labPanel(ctx, s.x, top, pw, ph);
+        const label = on
+          ? i === 0
+            ? 'BUILD A'
+            : 'BUILD B'
+          : s.isOld
+            ? 'OLD LEGACY'
+            : 'NEW REWRITE (YOUR PR)';
+        const lc = on ? '#c9c7d0' : s.isOld ? '#9896a0' : '#f43f5e';
+        labText(ctx, `${i === 0 ? 'LEFT' : 'RIGHT'} · ${label}`, s.x + 10, top + 15, lc, L_LABEL);
+        if (!on && !s.isOld) {
+          ctx.fillStyle = '#f43f5e';
+          ctx.fillRect(s.x + pw - 70, top + 6, 60, 12);
+          labText(ctx, 'NEW ★', s.x + pw - 40, top + 15, '#09090c', '700 8px "Silkscreen", monospace', 'center');
+        }
+        const im = getImg(s.isOld ? 1 : qNew, showRound);
+        const ix = s.x + (pw - imgW) / 2;
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(im, ix, top + 22, imgW, imgH);
+        ctx.strokeStyle = '#282834';
+        ctx.strokeRect(ix + 0.5, top + 22.5, imgW - 1, imgH - 1);
+        if (xOn) {
+          ctx.fillStyle = 'rgba(9,9,12,0.8)';
+          ctx.fillRect(ix, top + 22 + imgH - 34, imgW, 34);
+          labText(ctx, `GROUND TRUTH: ${s.isOld ? 'OLD LEGACY' : 'NEW REWRITE'}`, ix + 8, top + 22 + imgH - 20, s.isOld ? '#34d399' : '#f45b7a', L_SMALL);
+          labText(ctx, `quality q = ${(s.isOld ? 1 : qNew).toFixed(2)} · ${s.isOld ? 'cleaner build' : 'degraded build'}`, ix + 8, top + 22 + imgH - 7, '#c9c7d0', L_SMALL);
+        }
+      });
+
+      // --- buttons ---
+      const by = top + ph + 10;
+      const bw = (w - pad * 2 - 2 * 10) / 3;
+      Object.assign(bVoteL, { x: pad, y: by, w: bw, h: 30 });
+      Object.assign(bVoteR, { x: pad + bw + 10, y: by, w: bw, h: 30 });
+      Object.assign(bNew, { x: pad + 2 * (bw + 10), y: by, w: bw, h: 30 });
+      const hot = now - flashT < 160;
+      roseBtn(bVoteL, 'VOTE LEFT', done, hot && !done);
+      roseBtn(bVoteR, 'VOTE RIGHT', done, false);
+      roseBtn(bNew, 'NEW SESSION', false, hot && done);
+
+      // --- results / scorecard ---
+      const ry = by + 40;
+      const rh = Math.max(60, h - 52 - ry);
+      labPanel(ctx, pad, ry, w - pad * 2, rh);
+      // round pips
+      for (let i = 0; i < BR_ROUNDS; i++) {
+        const x = pad + 10 + i * 20;
+        const voted = i < votes.length;
+        ctx.fillStyle = done ? (votes[i] ? '#34d399' : '#f45b7a') : voted ? '#4a4a56' : i === round ? '#f43f5e' : '#14141b';
+        ctx.fillRect(x, ry + 10, 14, 14);
+        ctx.strokeStyle = '#282834';
+        ctx.strokeRect(x + 0.5, ry + 10.5, 13, 13);
+      }
+      const tx = pad + 10 + BR_ROUNDS * 20 + 8;
+      const tw = w - pad * 2 - (tx - pad) - 10;
+      const correct = votes.filter(Boolean).length;
+      ctx.font = L_SMALL;
+      const pBlind = brSig(BR_SENS * delta);
+      const pLab = brSig(BR_SENS * delta - BR_BIAS);
+      if (!done) {
+        labText(ctx, labFit(ctx, `ROUND ${round + 1}/${BR_ROUNDS} — which render has cleaner edges, smoother shading and crisper floor detail?`, tw), tx, ry + 21, '#ffffff', L_SMALL);
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, on ? 'Labels hidden · left/right reshuffled each round · judge the pixels only' : "Labels visible · 'YOUR PR' primes you to favor the rewrite", tw), pad + 10, ry + 44, on ? '#34d399' : '#f59e0b', L_SMALL);
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, 'Quality Δ ' + Math.round(delta * 100) + '% · the OLD build is objectively cleaner by exactly that margin', w - pad * 2 - 20), pad + 10, ry + 62, '#6b6b76', L_SMALL);
+      } else {
+        const pv = brBinomP(correct, BR_ROUNDS);
+        labText(ctx, labFit(ctx, `${on ? 'UNBLINDED' : 'LABELED'} SCORECARD · picked OLD ${correct}/${BR_ROUNDS} = ${Math.round((correct / BR_ROUNDS) * 100)}% · binomial p = ${pv.toFixed(3)}`, tw), tx, ry + 21, correct >= 4 ? '#34d399' : '#f59e0b', L_SMALL);
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, pv <= 0.05 ? 'Significant: your preference is real, not luck.' : 'Not significant: 5 rounds cannot rule out guessing (p > 0.05) — run more rounds.', w - pad * 2 - 20), pad + 10, ry + 42, '#9896a0', L_SMALL);
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, `Panel of 200 simulated reviewers → picks OLD (better): blind ${Math.round(pBlind * 100)}% vs labeled ${Math.round(pLab * 100)}%`, w - pad * 2 - 20), pad + 10, ry + 60, '#c9c7d0', L_SMALL);
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, `Expectation bias cost: ${Math.round((pBlind - pLab) * 100)} points of correct judgments`, w - pad * 2 - 20), pad + 10, ry + 78, '#f45b7a', L_SMALL);
+      }
+      if (xOn) {
+        // x-ray: seed + hidden per-round assignment + bias comparison bars
+        const bx0 = pad + 10;
+        const by0 = ry + (done ? 92 : 78);
+        if (by0 + 30 < ry + rh) {
+          ctx.font = L_SMALL;
+          labText(ctx, labFit(ctx, `X-RAY · shuffle seed #${seed} · OLD side per round: ` + Array.from({ length: BR_ROUNDS }, (_, i) => (oldLeftFor(on, i) ? 'L' : 'R')).join(' '), w - pad * 2 - 20), bx0, by0, '#22d3ee', L_SMALL);
+          const barW = Math.min(220, (w - pad * 2 - 40) / 2);
+          labText(ctx, `BLIND ${Math.round(pBlind * 100)}%`, bx0, by0 + 16, '#34d399', '700 8px "Silkscreen", monospace');
+          labBar(ctx, bx0 + 74, by0 + 8, barW, 9, pBlind, '#34d399');
+          labText(ctx, `LABELED ${Math.round(pLab * 100)}%`, bx0, by0 + 30, '#f59e0b', '700 8px "Silkscreen", monospace');
+          labBar(ctx, bx0 + 74, by0 + 22, barW, 9, pLab, '#f59e0b');
+        }
+      }
+
+      // --- telemetry ---
+      const sY = h - 40;
+      const colW = (w - 36 - 3 * 14) / 4;
+      const acc = votes.length ? (correct / votes.length) * 100 : -1;
+      statRow(ctx, 18, sY, colW, 'ROUND', `${Math.min(round + 1, BR_ROUNDS)}/${BR_ROUNDS}`, '#c9c7d0');
+      statRow(ctx, 18 + (colW + 14), sY, colW, 'UNBIASED ACCURACY', acc < 0 ? '—' : `${Math.round(acc)}%`, acc < 0 ? '#7a7a86' : acc >= 80 ? '#34d399' : '#f59e0b', acc < 0 ? undefined : acc / 100);
+      statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'BLINDING', on ? 'ACTIVE' : 'BIASED', on ? '#34d399' : '#f45b7a');
+      statRow(ctx, 18 + 3 * (colW + 14), sY, colW, 'QUALITY Δ', `${Math.round(delta * 100)}%`, '#c9c7d0');
+
+      drawLabHeader(
+        ctx,
+        'SCENE · 5-ROUND SIDE-BY-SIDE REVIEW',
+        on ? 'DOUBLE-BLIND RANDOMIZED REVIEW' : 'LABELED REVIEW · EXPECTATION BIAS',
+        on ? 'Neutral BUILD A / BUILD B, placement reshuffled — only the pixels can sway you.' : "The label 'NEW REWRITE (YOUR PR)' tells you what to expect — and you will see it."
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          `${on ? 'Double-blind' : 'Labeled'} · round ${Math.min(round + 1, BR_ROUNDS)}/${BR_ROUNDS} · accuracy ${acc < 0 ? '—' : Math.round(acc) + '%'} · blinding ${on ? 'ACTIVE' : 'BIASED'}`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+      cache.clear();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 40: REFERENCE MATCHING (photo targets: grey ball, chrome ball, color chart)
+   ============================================================================ */
+// A real photographed reference (18% grey card ball = sRGB 118, chrome ball with
+// a softbox highlight, 6 ColorChecker patches) is compared against a CG render
+// of the same set. CG linear radiance = albedo x lighting x 2^EV x lightColor,
+// where lightColor comes from the Planckian-locus fit for Key Light Color Temp
+// (normalized to the 5600K the reference was shot at, luminance preserved), and
+// everything is sRGB-encoded exactly like the photo.
+const PR_W = 300;
+const PR_H = 200;
+const PR_REF_K = 5600;
+const PR_GREY_REF = 118;
+const PR_CHROME_REF = 249;
+const prEnc = (l: number) => {
+  const v = clampN(l, 0, 1);
+  return v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+};
+const prDec = (s: number) => (s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4));
+const prKelvin = (T: number): [number, number, number] => {
+  const t = T / 100;
+  const r = t <= 66 ? 255 : 329.698727446 * Math.pow(t - 60, -0.1332047592);
+  const g = t <= 66 ? 99.4708025861 * Math.log(t) - 161.1195681661 : 288.1221695283 * Math.pow(t - 60, -0.0755148492);
+  const b = t >= 66 ? 255 : t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307;
+  return [prDec(clampN(r, 0, 255) / 255), prDec(clampN(g, 0, 255) / 255), prDec(clampN(b, 0, 255) / 255)];
+};
+const prGain = (T: number): [number, number, number] => {
+  const a = prKelvin(T);
+  const r = prKelvin(PR_REF_K);
+  const g = [a[0] / r[0], a[1] / r[1], a[2] / r[2]];
+  const y = 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2];
+  return [g[0] / y, g[1] / y, g[2] / y];
+};
+const PR_LV = (() => {
+  const l = Math.hypot(-0.5, -0.6, 0.62);
+  return [-0.5 / l, -0.6 / l, 0.62 / l];
+})();
+const PR_CHART = [
+  [115, 82, 68],
+  [194, 150, 130],
+  [98, 122, 157],
+  [87, 108, 67],
+  [224, 124, 47],
+  [243, 243, 242],
+].map((c) => c.map((v) => prDec(v / 255)));
+const PR_GREY = { cx: 62, cy: 96, R: 44 };
+const PR_CHR = { cx: 160, cy: 96, R: 44 };
+const PR_CH0 = { x: 214, y: 56, pw: 24, ph: 36, gap: 4 };
+const prSmooth = (a: number, b: number, x: number) => {
+  const t = clampN((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const prEnv = (rx: number, ry: number, rz: number): [number, number, number] => {
+  let c: [number, number, number];
+  if (ry < -0.05) {
+    const k = 0.6 + 0.8 * Math.min(1, -ry);
+    c = [0.2 * k, 0.28 * k, 0.45 * k];
+  } else if (ry < 0.05) {
+    c = [0.5, 0.5, 0.46];
+  } else {
+    c = [0.07, 0.06, 0.05];
+  }
+  const kd = rx * PR_LV[0] + ry * PR_LV[1] + rz * PR_LV[2];
+  const s = prSmooth(0.955, 0.985, kd);
+  return [c[0] + (1 - c[0]) * s, c[1] + (1 - c[1]) * s, c[2] + (1 - c[2]) * s];
+};
+
+const prRender = (ev: number, gain: [number, number, number], hero: boolean, falseColor: boolean) => {
+  const out = new Uint8ClampedArray(PR_W * PR_H * 4);
+  const ex = Math.pow(2, ev);
+  const spheres = [PR_GREY, PR_CHR];
+  const heroAlb = [
+    [0.45, 0.17, 0.09],
+    [0.06, 0.28, 0.3],
+  ];
+  for (let y = 0; y < PR_H; y++) {
+    for (let x = 0; x < PR_W; x++) {
+      const px = x + 0.5;
+      const py = y + 0.5;
+      // backdrop: neutral wall + table, key-lit
+      const table = py > PR_H * 0.74;
+      let alb = table ? 0.22 : 0.12;
+      let e = 0.9 - 0.25 * (px / PR_W) * 0.6 - (table ? 0.1 : 0) * 0;
+      let rgb: [number, number, number] = [alb * e * ex * gain[0], alb * e * ex * gain[1], alb * e * ex * gain[2]];
+      // chart / hero block
+      const frame = { x: PR_CH0.x - 4, y: PR_CH0.y - 4, w: 3 * PR_CH0.pw + 2 * PR_CH0.gap + 8, h: 2 * PR_CH0.ph + PR_CH0.gap + 8 };
+      if (px >= frame.x && px <= frame.x + frame.w && py >= frame.y && py <= frame.y + frame.h) {
+        if (hero) {
+          const k = 0.55 + 0.45 * ((frame.y + frame.h - py) / frame.h);
+          const a = [0.35, 0.38, 0.5];
+          rgb = [a[0] * k * ex * gain[0], a[1] * k * ex * gain[1], a[2] * k * ex * gain[2]];
+        } else {
+          rgb = [0.03 * ex * gain[0], 0.03 * ex * gain[1], 0.03 * ex * gain[2]];
+          const ci = Math.floor((px - PR_CH0.x) / (PR_CH0.pw + PR_CH0.gap));
+          const cj = Math.floor((py - PR_CH0.y) / (PR_CH0.ph + PR_CH0.gap));
+          if (ci >= 0 && ci < 3 && cj >= 0 && cj < 2) {
+            const lx = px - PR_CH0.x - ci * (PR_CH0.pw + PR_CH0.gap);
+            const ly = py - PR_CH0.y - cj * (PR_CH0.ph + PR_CH0.gap);
+            if (lx >= 0 && lx < PR_CH0.pw && ly >= 0 && ly < PR_CH0.ph) {
+              const p = PR_CHART[cj * 3 + ci];
+              rgb = [p[0] * ex * gain[0], p[1] * ex * gain[1], p[2] * ex * gain[2]];
+            }
+          }
+        }
+      }
+      // spheres
+      for (let si = 0; si < 2; si++) {
+        const s = spheres[si];
+        const dx = (px - s.cx) / s.R;
+        const dy = (py - s.cy) / s.R;
+        const rr = dx * dx + dy * dy;
+        const cov = clampN(0.5 + (s.R - Math.sqrt(rr) * s.R) / 1.1, 0, 1);
+        if (cov <= 0) continue;
+        const nz = Math.sqrt(Math.max(0, 1 - Math.min(rr, 1)));
+        let c: [number, number, number];
+        if (!hero && si === 1) {
+          const rx = 2 * nz * dx;
+          const ry = 2 * nz * dy;
+          const rz = 2 * nz * nz - 1;
+          const env = prEnv(rx, ry, rz);
+          c = [env[0] * 0.95 * ex * gain[0], env[1] * 0.95 * ex * gain[1], env[2] * 0.95 * ex * gain[2]];
+        } else {
+          const ndl = Math.max(0, dx * PR_LV[0] + dy * PR_LV[1] + nz * PR_LV[2]);
+          const E = 0.22 + 0.78 * ndl;
+          const a = hero ? heroAlb[si] : [0.18, 0.18, 0.18];
+          c = [a[0] * E * ex * gain[0], a[1] * E * ex * gain[1], a[2] * E * ex * gain[2]];
+        }
+        rgb = [rgb[0] + (c[0] - rgb[0]) * cov, rgb[1] + (c[1] - rgb[1]) * cov, rgb[2] + (c[2] - rgb[2]) * cov];
+      }
+      const o = (y * PR_W + x) * 4;
+      let r8 = Math.round(prEnc(rgb[0]) * 255);
+      let g8 = Math.round(prEnc(rgb[1]) * 255);
+      let b8 = Math.round(prEnc(rgb[2]) * 255);
+      if (falseColor) {
+        const Y = 0.2126 * r8 + 0.7152 * g8 + 0.0722 * b8;
+        let fc: [number, number, number];
+        if (Y < 10) fc = [91, 33, 182];
+        else if (Y < 40) fc = [29, 78, 216];
+        else if (Y < 100) fc = [14, 116, 144];
+        else if (Y < 136) fc = [34, 197, 94];
+        else if (Y < 190) fc = [150, 150, 158];
+        else if (Y < 235) fc = [250, 204, 21];
+        else if (Y < 250) fc = [249, 115, 22];
+        else fc = [239, 68, 68];
+        if (Y >= 111 && Y <= 125 && ((x + y) >> 2) & 1) fc = [255, 255, 255];
+        r8 = fc[0];
+        g8 = fc[1];
+        b8 = fc[2];
+      }
+      out[o] = r8;
+      out[o + 1] = g8;
+      out[o + 2] = b8;
+      out[o + 3] = 255;
+    }
+  }
+  return out;
+};
+
+const PhotoReferenceLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, ev: params.ev ?? -0.8, temp: params.temp ?? 4400, xray, onReadout });
+  propsRef.current = { enabled, ev: params.ev ?? -0.8, temp: params.temp ?? 4400, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const mk = () => {
+      const c = document.createElement('canvas');
+      c.width = PR_W;
+      c.height = PR_H;
+      return c;
+    };
+    const refCv = mk();
+    const cgCv = mk();
+    const refCtx = refCv.getContext('2d');
+    const cgCtx = cgCv.getContext('2d');
+    let sig = '';
+    let frame = 0;
+    let rafId = 0;
+
+    const loop = () => {
+      const { enabled: on, ev: evRaw, temp: tRaw, xray: xOn, onReadout: report } = propsRef.current;
+      const ev = clampN(evRaw, -2, 2);
+      const temp = clampN(tRaw, 3200, 8500);
+      const gain = prGain(temp);
+      const s2 = `${ev.toFixed(3)}|${temp}|${on}|${xOn}`;
+      if (s2 !== sig && refCtx && cgCtx) {
+        sig = s2;
+        refCtx.putImageData(new ImageData(prRender(0, [1, 1, 1], !on, xOn), PR_W, PR_H), 0, 0);
+        cgCtx.putImageData(new ImageData(prRender(ev, gain, !on, xOn), PR_W, PR_H), 0, 0);
+      }
+
+      // --- calibration measurements (same math the render uses) ---
+      const ex = Math.pow(2, ev);
+      const greyLin = [0.18 * ex * gain[0], 0.18 * ex * gain[1], 0.18 * ex * gain[2]];
+      const greyY = prEnc(0.18 * ex) * 255;
+      const greyRGB = greyLin.map((l) => prEnc(l) * 255);
+      const chromeY = prEnc(0.95 * ex) * 255;
+      const lumErr = Math.abs(greyY - 117.7) / 117.7;
+      const chromaErr = Math.max(...greyRGB.map((v) => Math.abs(v / Math.max(1, greyY) - 1)));
+      const chromeErr = Math.abs(chromeY - 249.3) / 249.3;
+      const worst = Math.max(lumErr, chromaErr, chromeErr);
+      const matched = lumErr <= 0.02 && chromaErr <= 0.02 && chromeErr <= 0.02;
+      const matchPct = 100 * clampN(1 - worst / 0.35, 0, 1);
+
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      const pad = 18;
+      const top = 92;
+      const gap = 14;
+      const pw = (w - pad * 2 - gap) / 2;
+      const availH = h - top - 52 - 118;
+      const imgH = Math.min((pw - 2) / 1.5, Math.max(80, availH - 20));
+      const imgW = imgH * 1.5;
+      const ph = 20 + imgH;
+      const accent = matched ? '#34d399' : '#f59e0b';
+
+      const panels = [
+        { x: pad, cv: refCv, title: `REFERENCE PHOTO · ${PR_REF_K}K · 0.0 EV${on ? '' : ' · NO GREY CARD SHOT'}`, ref: true },
+        { x: pad + pw + gap, cv: cgCv, title: `CG RENDER · ${Math.round(temp)}K · ${ev >= 0 ? '+' : ''}${ev.toFixed(2)} EV`, ref: false },
+      ];
+      panels.forEach((p) => {
+        labPanel(ctx, p.x, top, pw, ph);
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, p.title, pw - 20), p.x + 10, top + 14, p.ref ? '#c9c7d0' : on ? accent : '#f43f5e', L_LABEL);
+        const ix = p.x + (pw - imgW) / 2;
+        const iy = top + 20;
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(p.cv, ix, iy, imgW, imgH);
+        ctx.strokeStyle = '#282834';
+        ctx.strokeRect(ix + 0.5, iy + 0.5, imgW - 1, imgH - 1);
+        if (on) {
+          const k = imgW / PR_W;
+          const ring = (cx: number, cy: number) => {
+            ctx.strokeStyle = p.ref ? '#22d3ee' : accent;
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(ix + cx * k - 6, iy + cy * k - 6, 12, 12);
+          };
+          ring(PR_GREY.cx + PR_GREY.R * PR_LV[0], PR_GREY.cy + PR_GREY.R * PR_LV[1]);
+          const hl = Math.hypot(PR_LV[0], PR_LV[1], PR_LV[2] + 1);
+          ring(PR_CHR.cx + (PR_CHR.R * PR_LV[0]) / hl, PR_CHR.cy + (PR_CHR.R * PR_LV[1]) / hl);
+          labText(ctx, '18% GREY', ix + PR_GREY.cx * k, iy + (PR_GREY.cy + PR_GREY.R + 11) * k, '#9896a0', '700 8px "Silkscreen", monospace', 'center');
+          labText(ctx, 'CHROME', ix + PR_CHR.cx * k, iy + (PR_CHR.cy + PR_CHR.R + 11) * k, '#9896a0', '700 8px "Silkscreen", monospace', 'center');
+          labText(ctx, 'COLOR CHART', ix + (PR_CH0.x + 40) * k, iy + (PR_CH0.y + 2 * PR_CH0.ph + PR_CH0.gap + 15) * k, '#9896a0', '700 8px "Silkscreen", monospace', 'center');
+        }
+        if (xOn) {
+          ctx.fillStyle = 'rgba(9,9,12,0.78)';
+          ctx.fillRect(ix, iy + imgH - 16, imgW, 16);
+          labText(ctx, 'FALSE COLOR · GREEN = 18% MID-GREY · WHITE ZEBRA = 118 ±6', ix + 6, iy + imgH - 5, '#22d3ee', '700 8px "Silkscreen", monospace');
+        }
+      });
+
+      // --- readout table ---
+      const ty = top + ph + 10;
+      const th = Math.max(86, h - 52 - ty);
+      labPanel(ctx, pad, ty, w - pad * 2, th);
+      if (on) {
+        const c1 = pad + 12;
+        const cols = [c1, c1 + 190, c1 + 280, c1 + 370];
+        labText(ctx, 'CALIBRATION TARGET', cols[0], ty + 16, '#9896a0', '700 8px "Silkscreen", monospace');
+        labText(ctx, 'REF', cols[1], ty + 16, '#22d3ee', '700 8px "Silkscreen", monospace');
+        labText(ctx, 'CG', cols[2], ty + 16, '#9896a0', '700 8px "Silkscreen", monospace');
+        labText(ctx, 'Δ', cols[3], ty + 16, '#9896a0', '700 8px "Silkscreen", monospace');
+        const rows: Array<[string, string, string, string, boolean]> = [
+          ['18% MID-GREY (sRGB)', `${PR_GREY_REF}`, `${Math.round(greyY)}`, `${(((greyY - 117.7) / 117.7) * 100).toFixed(1)}%`, lumErr <= 0.02],
+          ['CHROME SPECULAR PEAK', `${PR_CHROME_REF}`, `${Math.round(chromeY)}`, `${(((chromeY - 249.3) / 249.3) * 100).toFixed(1)}%`, chromeErr <= 0.02],
+          ['GREY BALANCE R·G·B', '118·118·118', greyRGB.map((v) => Math.round(v)).join('·'), `${(chromaErr * 100).toFixed(1)}%`, chromaErr <= 0.02],
+        ];
+        rows.forEach((r, i) => {
+          const y = ty + 36 + i * 17;
+          const col = r[4] ? '#34d399' : '#f59e0b';
+          labText(ctx, r[0], cols[0], y, '#c9c7d0', L_SMALL);
+          labText(ctx, r[1], cols[1], y, '#22d3ee', L_SMALL);
+          labText(ctx, r[2], cols[2], y, col, L_SMALL);
+          labText(ctx, r[3], cols[3], y, col, L_SMALL);
+        });
+        const bx = Math.max(cols[3] + 80, w - pad - 190);
+        ctx.fillStyle = matched ? '#0f2a1f' : '#2a1d0a';
+        ctx.fillRect(bx, ty + 10, w - pad - bx - 10, 36);
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(bx + 0.5, ty + 10.5, w - pad - bx - 11, 35);
+        labText(ctx, matched ? 'MATCHED ±2%' : 'DRIFT', bx + (w - pad - bx - 10) / 2, ty + 33, accent, '700 14px "Chakra Petch", sans-serif', 'center');
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, matched ? 'CG now reproduces the photographed grey, chrome and white balance.' : 'Dial CG Exposure and Key Light Color Temp until every Δ turns green.', w - pad * 2 - 24), cols[0], ty + th - 10, '#9896a0', L_SMALL);
+      } else {
+        labText(ctx, 'READOUTS HIDDEN · EYEBALLED LIGHTING', pad + 12, ty + 18, '#f43f5e', L_LABEL);
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, 'No grey ball, chrome ball or color chart was shot — there is nothing to measure against.', w - pad * 2 - 24), pad + 12, ty + 40, '#c9c7d0', L_SMALL);
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, 'Is the CG matched? Your eye adapts to the CG panel alone, so a wrong exposure and tint feel "fine".', w - pad * 2 - 24), pad + 12, ty + 58, '#9896a0', L_SMALL);
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, 'Switch Calibrated Reference Match ON to see the numbers.', w - pad * 2 - 24), pad + 12, ty + 76, '#6b6b76', L_SMALL);
+      }
+
+      // --- telemetry ---
+      const sY = h - 40;
+      const colW = (w - 36 - 2 * 14) / 3;
+      statRow(ctx, 18, sY, colW, 'EXPOSURE Δ', `${ev >= 0 ? '+' : ''}${ev.toFixed(2)} EV`, on ? (lumErr <= 0.02 ? '#34d399' : '#f59e0b') : '#7a7a86');
+      statRow(ctx, 18 + (colW + 14), sY, colW, 'GREY BALL MATCH', on ? `${matchPct.toFixed(0)}%` : 'UNKNOWN', on ? (matched ? '#34d399' : '#f59e0b') : '#7a7a86', on ? matchPct / 100 : undefined);
+      statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'CALIBRATION', on ? (matched ? 'MATCHED' : 'DRIFT') : 'UNVERIFIED', on ? (matched ? '#34d399' : '#f45b7a') : '#f45b7a');
+
+      drawLabHeader(
+        ctx,
+        'SCENE · PHOTO REFERENCE VS CG RENDER',
+        on ? 'CALIBRATED REFERENCE MATCH · MEASURE, DON’T GUESS' : 'EYEBALLED LIGHTING · NO REFERENCE TARGETS',
+        on ? 'Match 18% grey to sRGB 118 and chrome to 249, then white balance falls into place.' : 'The CG looks plausible on its own — but it is mis-exposed and tinted warm.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          on
+            ? `Calibrated · exposure ${ev >= 0 ? '+' : ''}${ev.toFixed(2)} EV · grey ${Math.round(greyY)}/118 · match ${matchPct.toFixed(0)}% · ${matched ? 'MATCHED' : 'DRIFT'}`
+            : `Eyeballed · exposure ${ev >= 0 ? '+' : ''}${ev.toFixed(2)} EV · ${Math.round(temp)}K · no readouts · UNVERIFIED`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 41: LOOK DEVELOPMENT (turntable asset under multiple PBR lighting rigs)
+   ============================================================================ */
+// A real per-pixel ray-traced armored crate (analytic ray/box slabs, hard
+// shadow rays onto the floor) spins under four validation rigs. Shading is
+// albedo x (ambient + sum of light color x intensity x N.L) + Blinn-Phong
+// specular, then exposure and a hard clip, sRGB-encoded. PBR validation checks
+// the base albedo against the physically measured range: charcoal ~30 sRGB up
+// to fresh snow ~240 sRGB (no real surface reflects <3% or >87% diffusely).
+const LD_N = 150;
+const LD_MIN = 30;
+const LD_MAX = 240;
+const LD_RIGS = [
+  {
+    id: 'STUDIO',
+    note: '3-POINT NEUTRAL',
+    color: '#e2e8f0',
+    lights: [
+      { d: [-0.5, 0.8, 0.6], c: [1, 0.98, 0.94], i: 1.0 },
+      { d: [0.7, 0.3, 0.7], c: [0.85, 0.92, 1], i: 0.3 },
+    ],
+    amb: [0.12, 0.12, 0.13],
+    exp: 1.0,
+    bg: [0.16, 0.16, 0.18],
+  },
+  {
+    id: 'HARSH NOON',
+    note: 'HARD SUN · 2.4× KEY',
+    color: '#fbbf24',
+    lights: [{ d: [0.3, 0.95, 0.15], c: [1, 0.95, 0.85], i: 2.4 }],
+    amb: [0.14, 0.18, 0.28],
+    exp: 1.0,
+    bg: [0.25, 0.4, 0.75],
+  },
+  {
+    id: 'MOONLIGHT',
+    note: 'NIGHT · AUTO-EXPOSED +3.4×',
+    color: '#818cf8',
+    lights: [{ d: [-0.45, 0.55, 0.7], c: [0.55, 0.65, 1], i: 0.2 }],
+    amb: [0.012, 0.018, 0.04],
+    exp: 3.4,
+    bg: [0.004, 0.007, 0.02],
+  },
+  {
+    id: 'NEON ALLEY',
+    note: 'MAGENTA + CYAN SIGNS',
+    color: '#e879f9',
+    lights: [
+      { d: [-0.85, 0.2, 0.5], c: [1, 0.1, 0.65], i: 1.1 },
+      { d: [0.85, 0.25, 0.45], c: [0.1, 0.8, 1], i: 1.0 },
+    ],
+    amb: [0.02, 0.01, 0.03],
+    exp: 1.3,
+    bg: [0.03, 0.01, 0.05],
+  },
+].map((r) => ({
+  ...r,
+  lights: r.lights.map((l) => {
+    const n = Math.hypot(l.d[0], l.d[1], l.d[2]);
+    return { ...l, d: [l.d[0] / n, l.d[1] / n, l.d[2] / n] };
+  }),
+}));
+const LD_BO = new Float64Array(3);
+const LD_BD = new Float64Array(3);
+let ldAxis = 0;
+let ldSign = 1;
+// ray vs unit AABB (half 0.5) in box-local space; returns t or Infinity
+const ldBoxT = (): number => {
+  let tmin = -Infinity;
+  let tmax = Infinity;
+  let ax = 0;
+  let sg = 1;
+  for (let i = 0; i < 3; i++) {
+    const o = LD_BO[i];
+    const dd = LD_BD[i];
+    if (Math.abs(dd) < 1e-9) {
+      if (o < -0.5 || o > 0.5) return Infinity;
+      continue;
+    }
+    let t0 = (-0.5 - o) / dd;
+    let t1 = (0.5 - o) / dd;
+    let s = -1;
+    if (t0 > t1) {
+      const tmp = t0;
+      t0 = t1;
+      t1 = tmp;
+      s = 1;
+    }
+    if (t0 > tmin) {
+      tmin = t0;
+      ax = i;
+      sg = s;
+    }
+    if (t1 < tmax) tmax = t1;
+    if (tmin > tmax) return Infinity;
+  }
+  if (tmax < 0) return Infinity;
+  ldAxis = ax;
+  ldSign = sg;
+  return tmin > 0 ? tmin : Infinity;
+};
+const ldByte = (l: number) => Math.round(prEnc(l) * 255);
+
+const LookDevLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, albedo: params.albedo ?? 235, xray, onReadout });
+  propsRef.current = { enabled, albedo: params.albedo ?? 235, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const off = document.createElement('canvas');
+    off.width = LD_N;
+    off.height = LD_N;
+    const offCtx = off.getContext('2d');
+    if (!offCtx) return;
+    const img = offCtx.createImageData(LD_N, LD_N);
+    const px = img.data;
+
+    let rig = 0;
+    let theta = 0.6;
+    const rigBtns = LD_RIGS.map(() => ({ x: 0, y: 0, w: 0, h: 0 }));
+    const onDown = (e: PointerEvent) => {
+      if (!propsRef.current.enabled) return;
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      rigBtns.forEach((b, i) => {
+        if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) rig = i;
+      });
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    // camera
+    const eye = [0, 1.25, 3.3];
+    const tgt = [0, 0.42, 0];
+    const fw = [tgt[0] - eye[0], tgt[1] - eye[1], tgt[2] - eye[2]];
+    const fl = Math.hypot(fw[0], fw[1], fw[2]);
+    fw[0] /= fl;
+    fw[1] /= fl;
+    fw[2] /= fl;
+    const rt = [1, 0, 0];
+    const up = [rt[1] * fw[2] - rt[2] * fw[1], rt[2] * fw[0] - rt[0] * fw[2], rt[0] * fw[1] - rt[1] * fw[0]];
+    const TAN = 0.4;
+    const SRGB_TRIM = prDec(90 / 255);
+    const SRGB_RIVET = prDec(150 / 255);
+
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+    const hist = new Array(32).fill(0);
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { enabled: on, albedo: aRaw, xray: xOn, onReadout: report } = propsRef.current;
+      const albedo = clampN(Math.round(aRaw), 10, 255);
+      const R = on ? LD_RIGS[rig] : LD_RIGS[0];
+      theta += dt * 0.7;
+      const ct = Math.cos(theta);
+      const st = Math.sin(theta);
+      const valid = albedo >= LD_MIN && albedo <= LD_MAX;
+      hist.fill(0);
+      let boxPx = 0;
+      let clipPx = 0;
+      let badPx = 0;
+
+      for (let j = 0; j < LD_N; j++) {
+        for (let i = 0; i < LD_N; i++) {
+          const u = ((i + 0.5) / LD_N) * 2 - 1;
+          const v = 1 - ((j + 0.5) / LD_N) * 2;
+          let dx = fw[0] + rt[0] * u * TAN + up[0] * v * TAN;
+          let dy = fw[1] + rt[1] * u * TAN + up[1] * v * TAN;
+          let dz = fw[2] + rt[2] * u * TAN + up[2] * v * TAN;
+          const dl = Math.hypot(dx, dy, dz);
+          dx /= dl;
+          dy /= dl;
+          dz /= dl;
+          // world -> box local (rotate by -theta about Y, box center (0,.5,0))
+          const wx = eye[0];
+          const wy = eye[1] - 0.5;
+          const wz = eye[2];
+          LD_BO[0] = ct * wx - st * wz;
+          LD_BO[1] = wy;
+          LD_BO[2] = st * wx + ct * wz;
+          LD_BD[0] = ct * dx - st * dz;
+          LD_BD[1] = dy;
+          LD_BD[2] = st * dx + ct * dz;
+          const t = ldBoxT();
+          let r = 0;
+          let g = 0;
+          let b = 0;
+          let overlay = 0; // 1 = too dark (blue), 2 = too bright (red)
+          if (t < Infinity) {
+            const ax = ldAxis;
+            const sg = ldSign;
+            const lp = [LD_BO[0] + LD_BD[0] * t, LD_BO[1] + LD_BD[1] * t, LD_BO[2] + LD_BD[2] * t];
+            const fu = ax === 0 ? lp[2] + 0.5 : lp[0] + 0.5;
+            const fv = ax === 1 ? lp[2] + 0.5 : lp[1] + 0.5;
+            // local normal -> world
+            const nl = [0, 0, 0];
+            nl[ax] = sg;
+            const nx = ct * nl[0] + st * nl[2];
+            const ny = nl[1];
+            const nz = -st * nl[0] + ct * nl[2];
+            // procedural armored-crate texture
+            const border = Math.min(fu, fv, 1 - fu, 1 - fv);
+            const diag = Math.abs(fu - fv) < 0.035 || Math.abs(fu + fv - 1) < 0.035;
+            const rivet = Math.hypot(fu - 0.17, fv - 0.17) < 0.04 || Math.hypot(fu - 0.83, fv - 0.17) < 0.04 || Math.hypot(fu - 0.17, fv - 0.83) < 0.04 || Math.hypot(fu - 0.83, fv - 0.83) < 0.04;
+            let alb: number;
+            let metal = false;
+            let ao = 1;
+            if (rivet) {
+              alb = SRGB_RIVET;
+              metal = true;
+            } else if (border < 0.1 || diag) {
+              alb = SRGB_TRIM;
+              metal = true;
+              ao = 0.9;
+            } else {
+              const tex = albedo + (hash01(Math.floor(fu * 48) * 37.1 + Math.floor(fv * 48) * 91.7 + (ax * 2 + (sg > 0 ? 1 : 0)) * 13.3) - 0.5) * 3;
+              alb = prDec(clampN(tex, 0, 255) / 255);
+              ao = 0.78 + 0.22 * prSmooth(0.1, 0.24, border);
+              if (tex < LD_MIN) overlay = 1;
+              else if (tex > LD_MAX) overlay = 2;
+            }
+            const hx = eye[0] - (eye[0] + dx * t);
+            const hy = eye[1] - (eye[1] + dy * t);
+            const hz = eye[2] - (eye[2] + dz * t);
+            const hn = Math.hypot(hx, hy, hz);
+            const vx = hx / hn;
+            const vy = hy / hn;
+            const vz = hz / hn;
+            let cr = R.amb[0] * (metal ? 0.5 * alb : alb);
+            let cg = R.amb[1] * (metal ? 0.5 * alb : alb);
+            let cb = R.amb[2] * (metal ? 0.5 * alb : alb);
+            for (const lt of R.lights) {
+              const ndl = Math.max(0, nx * lt.d[0] + ny * lt.d[1] + nz * lt.d[2]);
+              const diff = metal ? 0.08 * alb : alb;
+              cr += diff * lt.c[0] * lt.i * ndl;
+              cg += diff * lt.c[1] * lt.i * ndl;
+              cb += diff * lt.c[2] * lt.i * ndl;
+              const hvx = lt.d[0] + vx;
+              const hvy = lt.d[1] + vy;
+              const hvz = lt.d[2] + vz;
+              const hl2 = Math.hypot(hvx, hvy, hvz) || 1;
+              const ndh = Math.max(0, (nx * hvx + ny * hvy + nz * hvz) / hl2);
+              const spec = Math.pow(ndh, metal ? 30 : 18) * (metal ? 0.9 * alb : 0.04) * lt.i * (ndl > 0 ? 1 : 0);
+              cr += spec * lt.c[0];
+              cg += spec * lt.c[1];
+              cb += spec * lt.c[2];
+            }
+            r = cr * ao * R.exp;
+            g = cg * ao * R.exp;
+            b = cb * ao * R.exp;
+            boxPx++;
+            const rb = ldByte(r);
+            const gb = ldByte(g);
+            const bb = ldByte(b);
+            hist[Math.min(31, Math.floor((0.2126 * rb + 0.7152 * gb + 0.0722 * bb) / 8))]++;
+            if (r >= 0.985 || g >= 0.985 || b >= 0.985) clipPx++;
+            if (overlay) badPx++;
+          } else if (dy < -1e-4) {
+            const tf = -eye[1] / dy;
+            const fx = eye[0] + dx * tf;
+            const fz = eye[2] + dz * tf;
+            let lit = [R.amb[0], R.amb[1], R.amb[2]];
+            for (const lt of R.lights) {
+              // hard shadow ray from the floor point toward the light
+              const sx = fx;
+              const sy = 0.002 - 0.5;
+              const sz = fz;
+              LD_BO[0] = ct * sx - st * sz;
+              LD_BO[1] = sy;
+              LD_BO[2] = st * sx + ct * sz;
+              LD_BD[0] = ct * lt.d[0] - st * lt.d[2];
+              LD_BD[1] = lt.d[1];
+              LD_BD[2] = st * lt.d[0] + ct * lt.d[2];
+              const shadow = ldBoxT() < Infinity ? 0 : 1;
+              const k = lt.d[1] * lt.i * shadow;
+              lit = [lit[0] + lt.c[0] * k, lit[1] + lt.c[1] * k, lit[2] + lt.c[2] * k];
+            }
+            const fa = 0.16;
+            const fog = Math.exp(-0.09 * tf);
+            r = (fa * lit[0] * fog + R.bg[0] * (1 - fog)) * R.exp;
+            g = (fa * lit[1] * fog + R.bg[1] * (1 - fog)) * R.exp;
+            b = (fa * lit[2] * fog + R.bg[2] * (1 - fog)) * R.exp;
+          } else {
+            r = R.bg[0] * R.exp;
+            g = R.bg[1] * R.exp;
+            b = R.bg[2] * R.exp;
+          }
+          const o = (j * LD_N + i) * 4;
+          let rb = ldByte(r);
+          let gb = ldByte(g);
+          let bb = ldByte(b);
+          if (xOn && overlay) {
+            const oc = overlay === 1 ? [40, 90, 255] : [255, 50, 60];
+            rb = Math.round(rb * 0.35 + oc[0] * 0.65);
+            gb = Math.round(gb * 0.35 + oc[1] * 0.65);
+            bb = Math.round(bb * 0.35 + oc[2] * 0.65);
+          }
+          px[o] = rb;
+          px[o + 1] = gb;
+          px[o + 2] = bb;
+          px[o + 3] = 255;
+        }
+      }
+      offCtx.putImageData(img, 0, 0);
+
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      const pad = 18;
+      const top = 92;
+      const S = Math.max(160, Math.min(h - top - 56, w * 0.56));
+      labPanel(ctx, pad, top, S, S);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(off, pad + 1, top + 1, S - 2, S - 2);
+      labText(ctx, `HERO ASSET · ARMORED CRATE · ${R.id}`, pad + 10, top + 16, '#ffffff', L_LABEL);
+      if (!on) labText(ctx, 'LOCKED · SINGLE STUDIO LIGHT · NO PBR CHECK', pad + 10, top + S - 10, '#f43f5e', L_LABEL);
+      else if (xOn) labText(ctx, 'X-RAY · BLUE <30 TOO DARK · RED >240 TOO BRIGHT', pad + 10, top + S - 10, '#22d3ee', L_LABEL);
+
+      // --- right column ---
+      const rx = pad + S + 16;
+      const rw = Math.max(150, w - pad - rx);
+      let y = top;
+      labText(ctx, on ? 'LIGHTING VALIDATION RIGS' : 'LIGHTING RIG (LOCKED)', rx, y + 9, '#9896a0', L_LABEL);
+      y += 16;
+      LD_RIGS.forEach((rg, i) => {
+        const b = rigBtns[i];
+        b.x = rx;
+        b.y = y;
+        b.w = rw;
+        b.h = 34;
+        const active = on ? rig === i : i === 0;
+        const locked = !on && i !== 0;
+        ctx.fillStyle = active ? '#2a1219' : '#101015';
+        ctx.fillRect(b.x, b.y, b.w, b.h);
+        ctx.strokeStyle = locked ? '#1e1e26' : active ? '#f43f5e' : '#34343f';
+        ctx.lineWidth = active ? 1.5 : 1;
+        ctx.strokeRect(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1);
+        ctx.fillStyle = locked ? '#2a2a33' : rg.color;
+        ctx.fillRect(b.x + 8, b.y + 9, 6, 16);
+        ctx.font = L_SMALL;
+        labText(ctx, rg.id + (locked ? ' · LOCKED' : ''), b.x + 22, b.y + 15, locked ? '#4a4a56' : '#ffffff', '700 10px "Silkscreen", monospace');
+        labText(ctx, labFit(ctx, rg.note, b.w - 30), b.x + 22, b.y + 28, locked ? '#34343f' : '#9896a0', '500 9px "JetBrains Mono", monospace');
+        y += 40;
+      });
+
+      // albedo gauge
+      y += 4;
+      labText(ctx, 'BASE ALBEDO (sRGB)', rx, y + 9, '#9896a0', L_LABEL);
+      labText(ctx, `${albedo}`, rx + rw, y + 11, on ? (valid ? '#34d399' : '#f45b7a') : '#c9c7d0', '700 14px "JetBrains Mono", monospace', 'right');
+      y += 18;
+      const gx = (a: number) => rx + (clampN(a, 10, 255) - 10) / 245 * rw;
+      ctx.fillStyle = '#14141b';
+      ctx.fillRect(rx, y, rw, 12);
+      if (on) {
+        ctx.fillStyle = 'rgba(52,211,153,0.35)';
+        ctx.fillRect(gx(LD_MIN), y, gx(LD_MAX) - gx(LD_MIN), 12);
+        ctx.fillStyle = 'rgba(40,90,255,0.45)';
+        ctx.fillRect(rx, y, gx(LD_MIN) - rx, 12);
+        ctx.fillStyle = 'rgba(255,50,60,0.45)';
+        ctx.fillRect(gx(LD_MAX), y, rx + rw - gx(LD_MAX), 12);
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(gx(albedo) - 1.5, y - 3, 3, 18);
+      ctx.strokeStyle = '#282834';
+      ctx.strokeRect(rx + 0.5, y + 0.5, rw - 1, 11);
+      y += 26;
+      ctx.font = L_SMALL;
+      labText(ctx, labFit(ctx, on ? `VALID RANGE ${LD_MIN}–${LD_MAX} · CHARCOAL → SNOW` : 'NOT VALIDATED — any value accepted', rw), rx, y, on ? '#9896a0' : '#7a3a48', L_SMALL);
+      y += 16;
+
+      // x-ray histogram
+      if (xOn && y + 60 < h - 52) {
+        const hh = Math.min(64, h - 52 - y - 16);
+        labText(ctx, `${R.id} OUTPUT LUMA HISTOGRAM`, rx, y + 8, '#22d3ee', '700 8px "Silkscreen", monospace');
+        labPanel(ctx, rx, y + 14, rw, hh);
+        const mx = Math.max(1, ...hist);
+        const bwid = (rw - 6) / 32;
+        for (let k = 0; k < 32; k++) {
+          const bh = (hist[k] / mx) * (hh - 8);
+          ctx.fillStyle = k >= 31 ? '#f45b7a' : '#22d3ee';
+          ctx.fillRect(rx + 3 + k * bwid, y + 14 + hh - 3 - bh, Math.max(1, bwid - 1), bh);
+        }
+        const clipPct = boxPx ? (clipPx / boxPx) * 100 : 0;
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, `CLIPPED ${clipPct.toFixed(0)}% · OUT-OF-RANGE TEXELS ${boxPx ? ((badPx / boxPx) * 100).toFixed(0) : 0}%`, rw), rx, y + 14 + hh + 12, clipPct > 5 ? '#f45b7a' : '#9896a0', L_SMALL);
+      }
+
+      // --- telemetry ---
+      const sY = h - 40;
+      const colW = (w - 36 - 2 * 14) / 3;
+      const status = !on ? 'UNCHECKED' : valid ? 'VALID' : albedo < LD_MIN ? 'OUT OF RANGE · TOO DARK' : 'OUT OF RANGE · TOO BRIGHT';
+      const stCol = !on ? '#7a7a86' : valid ? '#34d399' : '#f45b7a';
+      statRow(ctx, 18, sY, colW, 'ACTIVE RIG', R.id, '#c9c7d0');
+      statRow(ctx, 18 + (colW + 14), sY, colW, 'ALBEDO sRGB', `${albedo}`, on ? (valid ? '#34d399' : '#f45b7a') : '#c9c7d0');
+      statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'PBR CHECK', status, stCol);
+
+      drawLabHeader(
+        ctx,
+        'SCENE · LOOK-DEV TURNTABLE',
+        on ? 'MULTI-RIG PBR LOOK-DEV · VALIDATE BEFORE IT SHIPS' : 'SINGLE-LIGHT GUESS · LOOKS FINE IN STUDIO',
+        on ? 'Cycle all four rigs and let the albedo range check catch broken materials.' : 'One flattering studio light hides what noon, moonlight and neon will expose.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(`${on ? 'Multi-rig' : 'Single light'} · rig ${R.id} · albedo ${albedo} sRGB · PBR ${on ? (valid ? 'VALID' : 'OUT OF RANGE') : 'UNCHECKED'}`);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 42: PLAYTESTING (observed cohort, path traces, completion funnel)
+   ============================================================================ */
+// A seeded cohort of 24 playtesters (8 Novice / 10 Casual / 6 Veteran) walks a
+// 5-room level. Every random draw is pre-rolled per player so dragging the
+// Onboarding Clarity slider changes outcomes monotonically on the SAME cohort.
+// Room 2 hides its switch: each 5s search attempt succeeds with
+// p = 0.01 + clarity x 0.5 x (0.4 + 0.8 x insight); players quit past their
+// patience. Without observation the developer's own sense of clarity is a
+// curse of knowledge — real perceived clarity is only ~16% of what they think.
+const PT_ROOMS = ['R1 TUTORIAL', 'R2 VAULT DOOR', 'R3 HALLWAY', 'R4 ARENA', 'R5 BOSS'];
+const PT_BASE = [20, 26, 30, 32, 44];
+const PT_QUIT = [0.03, 0, 0.02, 0.035, 0.06];
+const PT_STEP = 5;
+const PT_SPEED = 10; // game seconds per real second
+const PT_TYPES = [
+  { name: 'Novice', color: '#fbbf24', speed: 0.72, insight: 0.3, patience: 35, quit: 2.0, n: 8 },
+  { name: 'Casual', color: '#38bdf8', speed: 1.0, insight: 0.6, patience: 45, quit: 1.0, n: 10 },
+  { name: 'Veteran', color: '#a78bfa', speed: 1.3, insight: 0.9, patience: 60, quit: 0.3, n: 6 },
+];
+const PT_N = 24;
+const PT_BLIND = 0.16;
+
+interface PtRun {
+  idx: number;
+  type: number;
+  reached: number; // rooms entered
+  enter: number[];
+  exit: number[];
+  quitRoom: number; // -1 = cleared the boss
+  quitFrac: number;
+  dwell: number; // R2 search time before moving on
+  tEnd: number;
+}
+
+const ptRng = (seed: number) => {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+const ptSim = (seed: number, clarity: number): PtRun[] => {
+  const rnd = ptRng(seed);
+  const runs: PtRun[] = [];
+  let idx = 0;
+  PT_TYPES.forEach((ty, ti) => {
+    for (let n = 0; n < ty.n; n++, idx++) {
+      const uMove = [rnd(), rnd(), rnd(), rnd(), rnd()];
+      const uQuit = [rnd(), rnd(), rnd(), rnd(), rnd()];
+      const uFind = Array.from({ length: 16 }, () => rnd());
+      const pFind = clampN(0.01 + clarity * 0.5 * (0.4 + 0.8 * ty.insight), 0, 0.95);
+      const run: PtRun = { idx, type: ti, reached: 0, enter: [], exit: [], quitRoom: -1, quitFrac: 0.6, dwell: 0, tEnd: 0 };
+      let t = idx * 0.45;
+      for (let r = 0; r < 5; r++) {
+        run.enter[r] = t;
+        run.reached = r + 1;
+        const move = (PT_BASE[r] / ty.speed) * (0.85 + 0.3 * uMove[r]);
+        if (r === 1) {
+          let found = -1;
+          for (let k = 1; k * PT_STEP <= ty.patience; k++) {
+            if (uFind[k - 1] < pFind) {
+              found = k;
+              break;
+            }
+          }
+          if (found < 0) {
+            run.exit[r] = t + ty.patience;
+            run.dwell = ty.patience;
+            run.quitRoom = r;
+            t = run.exit[r];
+            break;
+          }
+          run.dwell = found * PT_STEP;
+          t += run.dwell + move;
+        } else {
+          const qc = PT_QUIT[r] * ty.quit * (1 - 0.5 * clarity);
+          if (uQuit[r] < qc) {
+            run.exit[r] = t + move * run.quitFrac;
+            run.quitRoom = r;
+            t = run.exit[r];
+            break;
+          }
+          t += move;
+        }
+        run.exit[r] = t;
+      }
+      run.tEnd = t;
+      runs.push(run);
+    }
+  });
+  return runs;
+};
+
+const ptDevRun = (): PtRun => {
+  const enter: number[] = [];
+  const exit: number[] = [];
+  let t = 0;
+  for (let r = 0; r < 5; r++) {
+    enter[r] = t;
+    t += PT_BASE[r] / 1.8;
+    exit[r] = t;
+  }
+  return { idx: 30, type: 2, reached: 5, enter, exit, quitRoom: -1, quitFrac: 1, dwell: 0, tEnd: t };
+};
+
+type PtMode = 'wait' | 'move' | 'search' | 'stuck' | 'done';
+const ptPos = (r: PtRun, t: number): { x: number; y: number; mode: PtMode; room: number } => {
+  const lane = 0.14 + 0.72 * ((r.idx * 0.6180339) % 1);
+  if (t < r.enter[0]) return { x: 0.05, y: lane, mode: 'wait', room: 0 };
+  let i = 0;
+  while (i < r.reached - 1 && t >= r.exit[i]) i++;
+  const e = r.enter[i];
+  const x1 = r.exit[i];
+  const last = i === r.reached - 1;
+  const quitHere = last && r.quitRoom === i;
+  const wander = (tt: number) => ({
+    x: i + 0.5 + 0.3 * Math.sin(tt * 0.9 + r.idx * 1.7) * Math.cos(tt * 0.31 + r.idx),
+    y: 0.5 + 0.38 * Math.sin(tt * 0.7 + r.idx * 2.3),
+  });
+  if (i === 1 && (t - e < r.dwell || quitHere)) {
+    const p = wander(Math.min(t, x1));
+    const stuck = quitHere && t >= x1;
+    return { x: p.x, y: p.y, mode: stuck ? 'stuck' : 'search', room: i };
+  }
+  if (i === 1) {
+    const q = clampN((t - e - r.dwell) / Math.max(0.001, x1 - e - r.dwell), 0, 1);
+    const p0 = wander(e + r.dwell);
+    const x = p0.x + (i + 0.94 - p0.x) * q;
+    const y = p0.y + (lane - p0.y) * q;
+    if (last && t >= x1) return { x: i + 0.94, y: lane, mode: 'done', room: i };
+    return { x, y, mode: 'move', room: i };
+  }
+  const span = Math.max(0.001, x1 - e);
+  const q = clampN((t - e) / span, 0, 1);
+  const frac = quitHere ? r.quitFrac * q : q;
+  const x = i + 0.06 + 0.88 * frac;
+  const y = lane + 0.05 * Math.sin(t * 1.3 + r.idx);
+  if (last && t >= x1) return { x, y, mode: quitHere ? 'stuck' : 'done', room: i };
+  return { x, y, mode: 'move', room: i };
+};
+
+const PlaytestingLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, clarity: params.clarity ?? 85, xray, onReadout });
+  propsRef.current = { enabled, clarity: params.clarity ?? 85, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dev = ptDevRun();
+    let seed = 10;
+    let runs: PtRun[] = [];
+    let sigKey = '';
+    let simEnd = 0;
+    let runT = 0;
+    let running = true;
+    const resim = (key: string, clarityEff: number) => {
+      sigKey = key;
+      runs = ptSim(seed, clarityEff);
+      simEnd = Math.max(...runs.map((r) => r.tEnd), dev.tEnd) + 2;
+    };
+
+    const btn = { x: 0, y: 0, w: 0, h: 0 };
+    const onDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      if (mx >= btn.x && mx <= btn.x + btn.w && my >= btn.y && my <= btn.y + btn.h) {
+        seed += 1;
+        sigKey = '';
+        runT = 0;
+        running = true;
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const heat = new Float32Array(100 * 14);
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { enabled: on, clarity: cRaw, xray: xOn, onReadout: report } = propsRef.current;
+      const clarity = clampN(cRaw, 0, 100) / 100;
+      const clarityEff = on ? clarity : clarity * PT_BLIND;
+      const key = `${seed}|${clarity.toFixed(3)}|${on}`;
+      if (key !== sigKey) {
+        const wasDone = !running;
+        resim(key, clarityEff);
+        if (wasDone) runT = simEnd; // finished cohort: re-show final outcome instantly
+      }
+      if (running) {
+        runT += dt * PT_SPEED;
+        if (runT >= simEnd) {
+          runT = simEnd;
+          running = false;
+        }
+      }
+
+      // --- derived stats at runT ---
+      const entered = [0, 0, 0, 0, 0];
+      const cleared = [0, 0, 0, 0, 0];
+      const dwellSum = [0, 0, 0, 0, 0];
+      const dwellN = [0, 0, 0, 0, 0];
+      let completed = 0;
+      let clearTimeSum = 0;
+      runs.forEach((r) => {
+        for (let k = 0; k < r.reached; k++) {
+          if (r.enter[k] <= runT) {
+            entered[k]++;
+            dwellSum[k] += Math.min(runT, r.exit[k]) - r.enter[k];
+            dwellN[k]++;
+            const ok = k < r.reached - 1 || r.quitRoom < 0;
+            if (ok && r.exit[k] <= runT) cleared[k]++;
+          }
+        }
+        if (r.quitRoom < 0 && r.tEnd <= runT) {
+          completed++;
+          clearTimeSum += r.tEnd - r.enter[0];
+        }
+      });
+      const finalDrop = [0, 0, 0, 0, 0];
+      runs.forEach((r) => {
+        if (r.quitRoom >= 0 && r.exit[r.quitRoom] <= runT) finalDrop[r.quitRoom]++;
+      });
+      let choke = 0;
+      for (let k = 1; k < 5; k++) if (finalDrop[k] > finalDrop[choke]) choke = k;
+      const anyDrop = finalDrop.some((v) => v > 0);
+      const stalledPct = (finalDrop[1] / PT_N) * 100;
+      const compPct = (completed / PT_N) * 100;
+      const avgClear = completed ? clearTimeSum / completed : 0;
+      const devDone = runT >= dev.tEnd;
+
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- layout ---
+      const pad = 18;
+      const top = 96;
+      const gap = 14;
+      const rw = (w - pad * 2 - gap * 4) / 5;
+      const rh = clampN(h * 0.32, 140, 220);
+      const sx = (x: number) => pad + Math.floor(x) * (rw + gap) + (x - Math.floor(x)) * rw;
+      const sy = (y: number) => top + 24 + clampN(y, 0.02, 0.98) * (rh - 32);
+      const showCohort = on || xOn;
+
+      // --- rooms ---
+      for (let i = 0; i < 5; i++) {
+        const rx = pad + i * (rw + gap);
+        labPanel(ctx, rx, top, rw, rh);
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, PT_ROOMS[i], rw - 16), rx + 8, top + 14, i === 1 && (xOn || on) && anyDrop ? '#f45b7a' : '#9896a0', L_LABEL);
+        if (i < 4) {
+          ctx.fillStyle = '#282834';
+          ctx.fillRect(rx + rw, top + rh / 2 - 6, gap, 12);
+        }
+        // room furniture
+        ctx.strokeStyle = '#1e1e26';
+        ctx.lineWidth = 1;
+        if (i === 1) {
+          ctx.fillStyle = '#181820';
+          ctx.fillRect(rx + rw * 0.72, top + 24, rw * 0.22, rh - 40);
+          ctx.strokeStyle = '#34343f';
+          ctx.strokeRect(rx + rw * 0.72 + 0.5, top + 24.5, rw * 0.22, rh - 40);
+          if (xOn || !on) {
+            ctx.fillStyle = '#f59e0b';
+            ctx.fillRect(rx + rw * 0.12, top + rh - 26, 8, 8);
+            if (xOn) labText(ctx, 'HIDDEN SWITCH', rx + rw * 0.12 + 12, top + rh - 19, '#f59e0b', '700 8px "Silkscreen", monospace');
+          }
+        } else if (i === 4) {
+          ctx.strokeStyle = '#4a1a25';
+          ctx.beginPath();
+          ctx.arc(rx + rw * 0.55, top + rh / 2 + 6, Math.min(rw, rh) * 0.28, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        // signpost indicator driven by clarity
+        const cl = on ? clarity : clarity * PT_BLIND;
+        if (i === 1) {
+          ctx.fillStyle = `rgba(52,211,153,${0.15 + 0.7 * cl})`;
+          ctx.fillRect(rx + rw - 20, top + 6, 12, 8);
+        }
+      }
+
+      // --- heat clusters (x-ray) ---
+      if (xOn) {
+        heat.fill(0);
+        runs.forEach((r) => {
+          for (let tt = r.enter[0]; tt <= Math.min(runT, r.tEnd); tt += 1) {
+            const p = ptPos(r, tt);
+            const gx = Math.floor((p.x / 5) * 100);
+            const gy = Math.floor(clampN(p.y, 0, 0.999) * 14);
+            for (let ddx = -2; ddx <= 2; ddx++) {
+              for (let ddy = -1; ddy <= 1; ddy++) {
+                const cx = gx + ddx;
+                const cy = gy + ddy;
+                if (cx < 0 || cx >= 100 || cy < 0 || cy >= 14) continue;
+                heat[cy * 100 + cx] += 1 / (1 + Math.abs(ddx) + Math.abs(ddy) * 1.5);
+              }
+            }
+          }
+        });
+        let hmax = 1;
+        for (let k = 0; k < heat.length; k++) if (heat[k] > hmax) hmax = heat[k];
+        for (let cy = 0; cy < 14; cy++) {
+          for (let cx = 0; cx < 100; cx++) {
+            const v = heat[cy * 100 + cx] / hmax;
+            if (v < 0.06) continue;
+            const wx = (cx / 100) * 5;
+            const x0 = sx(wx);
+            const cw = Math.max(2, (rw + gap) / 20 + 0.5);
+            ctx.fillStyle = `rgba(${v > 0.6 ? 255 : 245},${Math.round(190 - 150 * v)},${v > 0.6 ? 40 : 60},${Math.min(0.75, v * 0.9)})`;
+            ctx.fillRect(x0, sy(cy / 14), cw, (rh - 32) / 14 + 0.5);
+          }
+        }
+      }
+
+      // --- path traces + players ---
+      const drawDots = (list: PtRun[], ghost: boolean) => {
+        list.forEach((r) => {
+          const ty = PT_TYPES[r.type];
+          if (on && !ghost) {
+            ctx.strokeStyle = ty.color;
+            ctx.globalAlpha = 0.22;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            for (let k = 8; k >= 0; k--) {
+              const p = ptPos(r, runT - k * 0.9);
+              if (k === 8) ctx.moveTo(sx(p.x), sy(p.y));
+              else ctx.lineTo(sx(p.x), sy(p.y));
+            }
+            ctx.stroke();
+            ctx.globalAlpha = 1;
+          }
+          const p = ptPos(r, runT);
+          const px2 = sx(p.x);
+          const py2 = sy(p.y);
+          ctx.globalAlpha = ghost ? 0.5 : 1;
+          if (p.mode === 'stuck' || p.mode === 'search') {
+            const pulse = 3 + 2 * Math.sin(runT * 2 + r.idx);
+            ctx.strokeStyle = '#f45b7a';
+            ctx.lineWidth = 1;
+            if (on || ghost) ctx.strokeRect(px2 - pulse - 1, py2 - pulse - 1, pulse * 2 + 2, pulse * 2 + 2);
+          }
+          ctx.fillStyle = ty.color;
+          ctx.fillRect(px2 - 3, py2 - 3, 6, 6);
+          ctx.globalAlpha = 1;
+        });
+      };
+      if (on) {
+        drawDots(runs, false);
+      } else {
+        if (xOn) drawDots(runs, true);
+        drawDots([dev], false);
+        // dev dot is white
+        const dp = ptPos(dev, runT);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(sx(dp.x) - 4, sy(dp.y) - 4, 8, 8);
+      }
+
+      // --- skulls + frustration spikes + per-room completion bars ---
+      if (on || xOn) {
+        runs.forEach((r) => {
+          if (r.quitRoom < 0 || r.exit[r.quitRoom] > runT) return;
+          if (!xOn) return;
+          const p = ptPos(r, runT);
+          const x = sx(p.x);
+          const y = sy(p.y) - 11;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(x - 4, y, 8, 6);
+          ctx.fillRect(x - 3, y + 6, 6, 3);
+          ctx.fillStyle = '#09090c';
+          ctx.fillRect(x - 3, y + 2, 2, 2);
+          ctx.fillRect(x + 1, y + 2, 2, 2);
+        });
+        for (let i = 0; i < 5; i++) {
+          const rx = pad + i * (rw + gap);
+          const avg = dwellN[i] ? dwellSum[i] / dwellN[i] : 0;
+          const expect = PT_BASE[i] / 1.0;
+          const spike = clampN((avg / expect - 1) / 2.5, 0, 1);
+          ctx.fillStyle = '#14141b';
+          ctx.fillRect(rx + 8, top + rh - 8, rw - 16, 4);
+          ctx.fillStyle = spike > 0.4 ? '#f45b7a' : '#34d399';
+          ctx.fillRect(rx + 8, top + rh - 8, (rw - 16) * Math.max(0.04, spike), 4);
+          if (xOn) {
+            const pct = (cleared[i] / PT_N) * 100;
+            labBar(ctx, rx + 8, top + rh + 6, rw - 16, 8, pct / 100, pct < 75 ? '#f45b7a' : '#34d399');
+            labText(ctx, `${Math.round(pct)}% CLEARED`, rx + rw / 2, top + rh + 24, '#9896a0', '700 8px "Silkscreen", monospace', 'center');
+          }
+        }
+      }
+
+      // --- run button + legend ---
+      const by = top + rh + (xOn ? 32 : 10);
+      Object.assign(btn, { x: pad, y: by, w: 150, h: 28 });
+      ctx.fillStyle = running ? '#2a1219' : '#131318';
+      ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
+      ctx.strokeStyle = '#f43f5e';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(btn.x, btn.y, btn.w, btn.h);
+      labText(ctx, running ? 'RUNNING…' : 'RUN COHORT', btn.x + btn.w / 2, btn.y + 18, '#ffffff', '700 11px "Silkscreen", monospace', 'center');
+      let lx = pad + 170;
+      PT_TYPES.forEach((ty) => {
+        ctx.fillStyle = ty.color;
+        ctx.fillRect(lx, by + 11, 7, 7);
+        labText(ctx, `${ty.name.toUpperCase()} ×${ty.n}`, lx + 12, by + 18, '#c9c7d0', '700 8px "Silkscreen", monospace');
+        lx += 96;
+      });
+      if (!on) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(lx, by + 10, 8, 8);
+        labText(ctx, 'DEV (KNOWS THE SECRET)', lx + 13, by + 18, '#c9c7d0', '700 8px "Silkscreen", monospace');
+      }
+
+      // --- funnel / dev verdict panel ---
+      const fy = by + 38;
+      const fh = Math.max(70, h - 52 - fy);
+      labPanel(ctx, pad, fy, w - pad * 2, fh);
+      if (on) {
+        labText(ctx, 'COMPLETION FUNNEL · PLAYERS ENTERING EACH ROOM', pad + 10, fy + 15, '#34d399', L_LABEL);
+        const bw2 = (w - pad * 2 - 20 - 4 * 8) / 5;
+        const barMax = Math.max(14, fh - 44);
+        for (let i = 0; i < 5; i++) {
+          const x = pad + 10 + i * (bw2 + 8);
+          const pct = (entered[i] / PT_N) * 100;
+          const bh = (pct / 100) * barMax;
+          ctx.fillStyle = '#14141b';
+          ctx.fillRect(x, fy + 24, bw2, barMax);
+          ctx.fillStyle = i === choke && anyDrop && finalDrop[choke] > 2 ? '#f45b7a' : '#34d399';
+          ctx.fillRect(x, fy + 24 + barMax - bh, bw2, bh);
+          labText(ctx, `R${i + 1}: ${Math.round(pct)}%`, x + bw2 / 2, fy + 24 + barMax + 12, '#ffffff', '700 10px "JetBrains Mono", monospace', 'center');
+        }
+      } else {
+        labText(ctx, 'DEVELOPER BLINDSPOT · NO PLAYTEST TELEMETRY', pad + 10, fy + 15, '#f43f5e', L_LABEL);
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, devDone ? `DEV VERDICT: EASY — cleared in ${Math.round(dev.tEnd)}s, I know where the switch is. Ship it.` : 'Dev is walking the level…', w - pad * 2 - 20), pad + 10, fy + 38, devDone ? '#34d399' : '#9896a0', L_SMALL);
+        ctx.font = L_SMALL;
+        labText(ctx, labFit(ctx, 'Real players: unobserved. Nobody is watching the other 24 people who will hit Room 2.', w - pad * 2 - 20), pad + 10, fy + 56, '#7a3a48', L_SMALL);
+        if (xOn && runT >= simEnd - 0.5) {
+          ctx.font = L_SMALL;
+          labText(ctx, labFit(ctx, `X-RAY TRUTH: ${stalledPct.toFixed(0)}% of real players stall in Room 2 (clarity players perceive: ${Math.round(clarityEff * 100)}%).`, w - pad * 2 - 20), pad + 10, fy + 74, '#f45b7a', L_SMALL);
+        }
+      }
+
+      // --- telemetry ---
+      const sY = h - 40;
+      const colW = (w - 36 - 2 * 14) / 3;
+      if (on) {
+        statRow(ctx, 18, sY, colW, 'COMPLETION RATE', `${compPct.toFixed(0)}%`, compPct >= 85 ? '#34d399' : '#f59e0b', compPct / 100);
+        statRow(ctx, 18 + (colW + 14), sY, colW, 'BIGGEST CHOKE POINT', anyDrop ? PT_ROOMS[choke] : 'NONE YET', anyDrop && finalDrop[choke] > 2 ? '#f45b7a' : '#c9c7d0');
+        statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'AVG CLEAR TIME', completed ? `${avgClear.toFixed(0)}s` : '—', '#c9c7d0');
+      } else {
+        statRow(ctx, 18, sY, colW, 'COMPLETION RATE', 'UNKNOWN', '#7a7a86');
+        statRow(ctx, 18 + (colW + 14), sY, colW, 'BIGGEST CHOKE POINT', 'UNKNOWN', '#7a7a86');
+        statRow(ctx, 18 + 2 * (colW + 14), sY, colW, 'AVG CLEAR TIME', devDone ? `${Math.round(dev.tEnd)}s (DEV ONLY)` : '—', '#c9c7d0');
+      }
+
+      drawLabHeader(
+        ctx,
+        'SCENE · 5-ROOM LEVEL · 24 PLAYTESTERS',
+        on ? 'OBSERVED PLAYTEST COHORT · WATCH WHERE PEOPLE STALL' : 'DEVELOPER BLINDSPOT · IT’S EASY FOR ME',
+        on ? 'Path traces, dwell spikes and a live funnel expose the Room 2 choke point.' : 'The one person who knows the secret is the worst possible tester.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          on
+            ? `Observed · completion ${compPct.toFixed(0)}% · choke ${anyDrop ? PT_ROOMS[choke].split(' ')[0] : 'none yet'} · avg clear ${completed ? avgClear.toFixed(0) + 's' : '—'}`
+            : `Unobserved · completion unknown · choke unknown · dev clear ${devDone ? Math.round(dev.tEnd) + 's' : '—'}`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
 export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
   switch (props.conceptId) {
     case 'percentile-frame-times-p99-1-lows':
@@ -13460,6 +15094,14 @@ export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
       return <RegisterPressureLab {...props} />;
     case 'crash-reporting':
       return <CrashReportLab {...props} />;
+    case 'blind-review':
+      return <BlindReviewLab {...props} />;
+    case 'reference-matching-photo-targets':
+      return <PhotoReferenceLab {...props} />;
+    case 'look-development':
+      return <LookDevLab {...props} />;
+    case 'playtesting':
+      return <PlaytestingLab {...props} />;
     default:
       return <CullingLab {...props} />;
   }

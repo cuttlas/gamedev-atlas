@@ -1,5 +1,30 @@
 import {
   AIM,
+  HAP_DUMMY_X,
+  HAP_FLOOR_Y,
+  HAP_LEDGE,
+  HAP_SPRING,
+  HAP_ZONES,
+  MC_DECKS,
+  MC_FINISH_X,
+  MC_FLOOR_Y,
+  MC_MUD,
+  MC_MUD_MULT,
+  MC_PADS,
+  MC_START_X,
+  META_GATE,
+  META_MAGNET_R,
+  META_RUN_SECONDS,
+  META_THRESHOLDS,
+  META_UPGRADES,
+  META_VAULT,
+  RM_BONE,
+  RM_FLOOR_Y,
+  RM_REST_HIP,
+  RM_WORLD_W,
+  mcMedals,
+  solveLeg,
+  type Rect,
   CHOICE_BUILDS,
   CHOICE_EXIT_X,
   CHOICE_SHRINES,
@@ -2285,6 +2310,898 @@ function drawWave9Hud(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
   }
 }
 
+// ───────────────────────── Wave 10 scene furniture ─────────────────────────
+
+const W10_MONO = '700 9px "JetBrains Mono", monospace';
+
+function w10Rule(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, color: string, width = 1) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.stroke();
+}
+
+// ── Root Motion ──
+
+/** Floor ruler: crisp 10 / 50 / 100 px ticks so a foot sliding even a few pixels is unmistakable. */
+function drawRootMotionBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot, viewW: number) {
+  const rm = world.rootMotion;
+  if (!rm) return;
+  const x0 = Math.max(0, Math.floor((world.camera.x - 20) / 10) * 10);
+  const x1 = Math.min(RM_WORLD_W, world.camera.x + viewW + 20);
+  // Ruler band: alternating 20 px tiles
+  for (let x = x0; x < x1; x += 20) {
+    ctx.fillStyle = (x / 20) % 2 === 0 ? 'rgba(255,255,255,0.075)' : 'rgba(255,255,255,0.02)';
+    ctx.fillRect(x, RM_FLOOR_Y + 8, 20, 14);
+  }
+  for (let x = x0; x <= x1; x += 10) {
+    const major = x % 100 === 0;
+    const mid = x % 50 === 0;
+    const len = major ? 26 : mid ? 16 : 8;
+    w10Rule(ctx, x + 0.5, RM_FLOOR_Y + 8, x + 0.5, RM_FLOOR_Y + 8 + len, major ? '#FDE68A' : mid ? 'rgba(255,255,255,0.7)' : 'rgba(255,255,255,0.32)', major ? 2 : 1);
+    if (major) wave9Text(ctx, String(x), x, RM_FLOOR_Y + 52, 'rgba(253,230,138,0.85)', '700 10px "JetBrains Mono", monospace', 'center');
+  }
+  w10Rule(ctx, x0, RM_FLOOR_Y + 8.5, x1, RM_FLOOR_Y + 8.5, 'rgba(255,255,255,0.5)', 1);
+  wave9Text(ctx, 'px', x0 + 4, RM_FLOOR_Y + 70, 'rgba(255,255,255,0.35)', W10_MONO);
+  // Skid streak: the stance foot dragged away from where it touched down (only exists when the foot actually slides)
+  for (const pin of rm.pins) {
+    if (!pin.live || pin.drift < 2.5) continue;
+    const fx = rm.prevFootX;
+    w10Rule(ctx, pin.x, RM_FLOOR_Y + 4, fx, RM_FLOOR_Y + 4, '#FF3366', 4);
+  }
+}
+
+/** Hero with articulated 2-bone legs driven straight from the gait state (hip → knee → ankle by analytic IK). */
+function drawRootMotionHero(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const rm = world.rootMotion;
+  if (!rm) return;
+  const p = world.player;
+  const f = p.facing;
+  const cx = p.x + p.w / 2;
+  const gy = p.y + p.h + p.stepVisualY;
+  const air = !p.grounded;
+  const feet = [0, 1].map((i) => (air ? { x: cx + f * (i === 0 ? 9 : -6), y: gy - 8 - (i === 0 ? 3 : 0) } : { x: cx + f * rm.off[i], y: gy - rm.lift[i] }));
+  const reach = RM_BONE * 2 - 0.6;
+  const dxMax = Math.max(Math.abs(feet[0].x - cx), Math.abs(feet[1].x - cx));
+  const hipH = air ? RM_REST_HIP - 6 : Math.min(RM_REST_HIP, Math.sqrt(Math.max(36, reach * reach - dxMax * dxMax)));
+  const hip = { x: cx, y: gy - hipH };
+
+  if (p.grounded) {
+    ctx.fillStyle = 'rgba(7, 9, 20, 0.55)';
+    ctx.beginPath();
+    ctx.ellipse(cx, gy + 1, p.w * 0.7, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const bend = f;
+  const drawLeg = (i: 0 | 1, fill: string) => {
+    const sol = solveLeg({ x: hip.x + (i === 0 ? 3 : -3), y: hip.y }, feet[i], RM_BONE, RM_BONE, bend);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#070914';
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(sol.hip.x, sol.hip.y);
+    ctx.lineTo(sol.knee.x, sol.knee.y);
+    ctx.lineTo(sol.foot.x, sol.foot.y);
+    ctx.stroke();
+    ctx.strokeStyle = fill;
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    const bx = sol.foot.x - 4.5 + (f === 1 ? 1.5 : -1.5);
+    ctx.fillStyle = '#FF3366';
+    ctx.fillRect(bx, sol.foot.y - 3, 9, 4);
+    ctx.strokeStyle = '#070914';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(bx, sol.foot.y - 3, 9, 4);
+  };
+  drawLeg(1, '#B8AA96');
+  drawLeg(0, '#FAF6E8');
+
+  // Torso leans into a lunge
+  const lean = f * (0.05 + 0.26 * rm.lungeFlash + Math.min(0.08, Math.abs(p.vx) / 4000));
+  ctx.save();
+  ctx.translate(hip.x, hip.y);
+  ctx.rotate(lean);
+  const tailDir = -f;
+  const flutter = Math.sin(world.time * 18) * 3;
+  const ext = Math.min(10, Math.abs(p.vx) * 0.03) + rm.lungeFlash * 8;
+  ctx.fillStyle = '#FF3366';
+  ctx.strokeStyle = '#070914';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(tailDir * 8, -9);
+  ctx.lineTo(tailDir * (20 + ext), -11 + flutter);
+  ctx.lineTo(tailDir * (18 + ext), -3 + flutter);
+  ctx.lineTo(tailDir * 6, -3);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#FAF6E8';
+  ctx.strokeStyle = '#070914';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(-p.w / 2, -21, p.w, 24, 5);
+  ctx.fill();
+  ctx.stroke();
+  const eyeX = f === 1 ? 1 : -13;
+  ctx.fillStyle = '#0D1026';
+  ctx.fillRect(eyeX, -15, 12, 9);
+  ctx.fillStyle = '#00E5FF';
+  ctx.fillRect(eyeX + (f === 1 ? 6 : 2), -12, 4, 4);
+  ctx.fillStyle = '#FF3366';
+  ctx.fillRect(-p.w / 2 + 1, -5, p.w - 2, 5);
+  ctx.restore();
+}
+
+function drawRootMotionXray(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const rm = world.rootMotion;
+  if (!rm) return;
+  const p = world.player;
+  const gy = RM_FLOOR_Y;
+  // Ground-anchor pins: green = the foot stayed put, red = the foot slid
+  for (const pin of rm.pins) {
+    const bad = pin.drift > 1.5;
+    const col = bad ? '#FF3366' : '#34D399';
+    const a = Math.max(0.28, 1 - pin.age / 6);
+    ctx.globalAlpha = a;
+    w10Rule(ctx, pin.x, gy - 16, pin.x, gy + 24, col, 2);
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.moveTo(pin.x, gy + 2);
+    ctx.lineTo(pin.x + 5, gy - 5);
+    ctx.lineTo(pin.x, gy - 12);
+    ctx.lineTo(pin.x - 5, gy - 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    if (bad || pin.live) wave9Text(ctx, `${pin.drift.toFixed(1)}px`, pin.x, gy + 38, col, W10_MONO, 'center');
+    ctx.globalAlpha = 1;
+  }
+  // Feet: ring each foot, green when it is planted and locked
+  const cx = p.x + p.w / 2;
+  for (let i = 0; i < 2; i++) {
+    const fx = cx + p.facing * rm.off[i];
+    const fy = p.y + p.h - rm.lift[i];
+    const stanceFoot = p.grounded && rm.stance === i;
+    const slipping = stanceFoot && Math.abs(rm.slipRaw) > 4;
+    ctx.strokeStyle = !stanceFoot ? 'rgba(255,255,255,0.45)' : slipping ? '#FF3366' : '#34D399';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(fx, fy - 2, 8, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  // Screen-pinned curve panel
+  const w = 252;
+  const h = 112;
+  const x = world.camera.x + 14;
+  const y = world.camera.y + 84;
+  ctx.fillStyle = 'rgba(5, 5, 8, 0.9)';
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(x, y, w, h);
+  ctx.font = W10_MONO;
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.fillText('ROOT DISPLACEMENT CURVE', x + 8, y + 14);
+  const px = x + 8;
+  const py = y + 22;
+  const pw = w - 16;
+  const ph = 50;
+  ctx.fillStyle = '#101016';
+  ctx.fillRect(px, py, pw, ph);
+  const vmax = 720;
+  const yOf = (v: number) => py + ph - Math.max(0, Math.min(1, v / vmax)) * ph;
+  w10Rule(ctx, px, yOf(PLATFORMER_PHYSICS.moveSpeed), px + pw, yOf(PLATFORMER_PHYSICS.moveSpeed), 'rgba(255,255,255,0.15)', 1);
+  const n = rm.hist.length;
+  if (n > 2) {
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const sx = px + (i / 159) * pw;
+      const sy = yOf(Math.abs(rm.hist[i].root));
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.stroke();
+    ctx.strokeStyle = rm.slip > 1 ? '#FF3366' : '#34D399';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const sx = px + (i / 159) * pw;
+      const sy = yOf(Math.abs(rm.hist[i].foot));
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText('— root speed', x + 8, y + py - y + ph + 12);
+  ctx.fillStyle = rm.slip > 1 ? '#FF3366' : '#34D399';
+  ctx.fillText('— planted-foot world speed', x + 92, y + py - y + ph + 12);
+  ctx.font = '700 13px "JetBrains Mono", monospace';
+  ctx.fillText(`FOOT SLIP ${Math.round(rm.slip)} px/s`, x + 8, y + h - 10);
+  ctx.font = W10_MONO;
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.fillText(rm.on ? 'locked: Δroot = −Δfoot' : 'capsule ≠ animation', x + 150, y + h - 10);
+}
+
+// ── Haptics & Rumble ──
+
+function hapSurfaceColor(s: string): string {
+  return s === 'GRAVEL' ? '#C9A66B' : s === 'METAL' ? '#7DD3FC' : s === 'SPRING' ? '#F5B82E' : s === 'AIR' ? 'rgba(255,255,255,0.5)' : '#A5B4FC';
+}
+
+function drawHapticsBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const h = world.haptics;
+  if (!h) return;
+  const t = world.time;
+  for (const z of HAP_ZONES) {
+    const w = z.x1 - z.x0;
+    if (z.id === 'STONE') {
+      ctx.fillStyle = '#2A2A34';
+      ctx.fillRect(z.x0, HAP_FLOOR_Y, w, 18);
+      ctx.fillStyle = '#9CA3C7';
+      ctx.fillRect(z.x0, HAP_FLOOR_Y, w, 4);
+      for (let x = z.x0 + 56; x < z.x1; x += 56) w10Rule(ctx, x, HAP_FLOOR_Y + 4, x, HAP_FLOOR_Y + 18, 'rgba(255,255,255,0.12)', 1);
+    } else if (z.id === 'GRAVEL') {
+      ctx.fillStyle = '#3A3226';
+      ctx.fillRect(z.x0, HAP_FLOOR_Y, w, 18);
+      for (let x = z.x0; x < z.x1; x += 6) {
+        const r = Math.abs(Math.sin(x * 12.9898) * 43758.5453) % 1;
+        const r2 = Math.abs(Math.sin(x * 78.233) * 12345.678) % 1;
+        ctx.fillStyle = r > 0.66 ? '#C9A66B' : r > 0.33 ? '#8E7B5B' : '#B8B2A5';
+        ctx.fillRect(x, HAP_FLOOR_Y - 2 + r2 * 5, 3 + r * 3, 3 + r2 * 2);
+      }
+    } else if (z.id === 'METAL') {
+      ctx.fillStyle = 'rgba(5,5,7,0.95)';
+      ctx.fillRect(z.x0, HAP_FLOOR_Y + 18, w, 102);
+      ctx.fillStyle = '#4B5563';
+      ctx.fillRect(z.x0, HAP_FLOOR_Y, w, 14);
+      ctx.fillStyle = '#9CA3AF';
+      ctx.fillRect(z.x0, HAP_FLOOR_Y, w, 3);
+      for (let x = z.x0 + 12; x < z.x1; x += 24) {
+        ctx.fillStyle = '#1F2937';
+        ctx.fillRect(x - 1.5, HAP_FLOOR_Y + 6, 4, 4);
+      }
+      ctx.strokeStyle = '#6B7280';
+      ctx.lineWidth = 3;
+      for (let x = z.x0; x < z.x1 - 40; x += 80) {
+        ctx.beginPath();
+        ctx.moveTo(x, HAP_FLOOR_Y + 14);
+        ctx.lineTo(x + 40, HAP_FLOOR_Y + 60);
+        ctx.lineTo(x + 80, HAP_FLOOR_Y + 14);
+        ctx.stroke();
+      }
+      w10Rule(ctx, z.x0, HAP_FLOOR_Y + 60, z.x1, HAP_FLOOR_Y + 60, '#6B7280', 3);
+    }
+    wave9Text(
+      ctx,
+      z.id === 'STONE' ? 'SMOOTH STONE' : z.id === 'GRAVEL' ? 'CRUNCHY GRAVEL' : z.id === 'METAL' ? 'RESONANT METAL BRIDGE' : 'SPRING PAD',
+      (z.x0 + z.x1) / 2,
+      HAP_FLOOR_Y + 40 + (z.id === 'METAL' ? 36 : 0),
+      hapSurfaceColor(z.id),
+      '700 10px "Silkscreen", monospace',
+      'center'
+    );
+  }
+  // Spring pad
+  const sp = HAP_SPRING;
+  ctx.fillStyle = '#1B1B22';
+  ctx.fillRect(sp.x - 4, sp.y + sp.h - 2, sp.w + 8, 4);
+  ctx.strokeStyle = '#F5B82E';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  for (let i = 0; i <= 8; i++) {
+    const x = sp.x + 6 + (i / 8) * (sp.w - 12);
+    const y = sp.y + (i % 2 === 0 ? 1 : sp.h - 1);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+  ctx.fillStyle = '#F59E0B';
+  ctx.fillRect(sp.x, sp.y - 4, sp.w, 5);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(sp.x, sp.y - 4, sp.w, 5);
+  // Ledge label
+  wave9Text(ctx, 'DROP ▾ HARD LANDING', HAP_LEDGE.x + HAP_LEDGE.w / 2, HAP_LEDGE.y - 12, 'rgba(255,255,255,0.5)', '700 9px "Silkscreen", monospace', 'center');
+  wave9Text(ctx, 'METAL TARGET ▸ STRIKE', HAP_DUMMY_X + 18, HAP_FLOOR_Y - 84, '#7DD3FC', '700 9px "Silkscreen", monospace', 'center');
+  // Impact ring at the feet
+  if (h.eventFlash > 0.05) {
+    const p = world.player;
+    const r = (1 - h.eventFlash) * 34 + 6;
+    ctx.strokeStyle = h.on ? `rgba(125, 211, 252, ${h.eventFlash * 0.8})` : `rgba(156, 163, 175, ${h.eventFlash * 0.7})`;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.ellipse(p.x + p.w / 2, p.y + p.h, r * 1.6, r * 0.4, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  void t;
+}
+
+/** Screen-pinned dual-motor controller: both grips vibrate live at their own frequency. */
+function drawHapticsController(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const h = world.haptics;
+  if (!h) return;
+  const t = world.time;
+  const w = 196;
+  const hh = 96;
+  const x = world.camera.x + world.viewW - w - 14;
+  const y = world.camera.y + 48;
+  const jx = Math.sin(t * 190) * h.low * 2.2 + Math.sin(t * 430) * h.high * 1.4;
+  const jy = Math.cos(t * 170) * h.low * 1.6 + Math.cos(t * 390) * h.high * 1.1;
+  ctx.save();
+  ctx.translate(jx, jy);
+  ctx.fillStyle = 'rgba(5, 5, 8, 0.92)';
+  ctx.fillRect(x, y, w, hh);
+  ctx.strokeStyle = h.low + h.high > 0.05 ? (h.on ? '#7DD3FC' : '#9CA3AF') : 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(x, y, w, hh);
+  ctx.font = W10_MONO;
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillText('DUAL-MOTOR CONTROLLER', x + 8, y + 13);
+  const motor = (mx: number, label: string, level: number, color: string, freq: number) => {
+    const ox = Math.sin(t * freq) * level * 2.4;
+    const oy = Math.cos(t * freq * 0.93) * level * 1.8;
+    const bw = 76;
+    const bh = 58;
+    const bx = mx + ox;
+    const by = y + 24 + oy;
+    ctx.fillStyle = '#12121A';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.28 + 0.6 * level;
+    ctx.fillRect(bx, by + bh - bh * level, bw, bh * level);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx, by, bw, bh);
+    // Rotating eccentric mass (low) / pulsing coil (high)
+    ctx.beginPath();
+    ctx.arc(bx + bw / 2, by + 28, 11 + level * 3, 0, Math.PI * 2);
+    ctx.stroke();
+    const a = t * (freq / 7);
+    w10Rule(ctx, bx + bw / 2, by + 28, bx + bw / 2 + Math.cos(a) * 10, by + 28 + Math.sin(a) * 10, color, 3);
+    ctx.fillStyle = color;
+    ctx.font = W10_MONO;
+    ctx.fillText(label, bx + 5, by + 12);
+    ctx.fillText(`${Math.round(level * 100)}%`, bx + bw - 30, by + bh - 6);
+  };
+  motor(x + 10, 'LOW 40Hz', h.low, '#F5B82E', 190);
+  motor(x + w - 86, 'HIGH 220Hz', h.high, '#38D9E8', 430);
+  ctx.fillStyle = h.on ? '#7DD3FC' : 'rgba(255,255,255,0.4)';
+  ctx.font = '700 8px "Silkscreen", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(h.on ? 'HAPTICS' : 'FLAT', x + w / 2, y + 48);
+  ctx.fillText(h.on ? 'ON' : 'BUZZ', x + w / 2, y + 60);
+  ctx.textAlign = 'left';
+  ctx.restore();
+}
+
+function drawHapticsXray(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const h = world.haptics;
+  if (!h) return;
+  const w = 300;
+  const hh = 118;
+  const x = world.camera.x + 14;
+  const y = world.camera.y + 84;
+  ctx.fillStyle = 'rgba(5, 5, 8, 0.92)';
+  ctx.fillRect(x, y, w, hh);
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(x, y, w, hh);
+  ctx.font = W10_MONO;
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.fillText('MOTOR ENVELOPE SCOPE', x + 8, y + 14);
+  // Active-surface tag
+  const tag = `SURFACE · ${h.surface}`;
+  const tw = tag.length * 6.2 + 12;
+  ctx.fillStyle = hapSurfaceColor(h.surface);
+  ctx.fillRect(x + w - tw - 8, y + 5, tw, 14);
+  ctx.fillStyle = INK;
+  ctx.fillText(tag, x + w - tw - 2, y + 15);
+  const px = x + 8;
+  const pw = w - 16;
+  const trace = (key: 'low' | 'high', py: number, ph: number, color: string, label: string) => {
+    ctx.fillStyle = '#101016';
+    ctx.fillRect(px, py, pw, ph);
+    w10Rule(ctx, px, py + ph, px + pw, py + ph, 'rgba(255,255,255,0.18)', 1);
+    const n = h.hist.length;
+    if (n > 1) {
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.28;
+      ctx.beginPath();
+      ctx.moveTo(px, py + ph);
+      for (let i = 0; i < n; i++) ctx.lineTo(px + (i / 239) * pw, py + ph - h.hist[i][key] * (ph - 2));
+      ctx.lineTo(px + ((n - 1) / 239) * pw, py + ph);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const sx = px + (i / 239) * pw;
+        const sy = py + ph - h.hist[i][key] * (ph - 2);
+        if (i === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.stroke();
+    }
+    ctx.fillStyle = color;
+    ctx.fillText(label, px + 4, py + 10);
+  };
+  trace('low', y + 24, 38, '#F5B82E', 'LEFT LOW');
+  trace('high', y + 66, 38, '#38D9E8', 'RIGHT HIGH');
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillText(`LAST EVENT · ${h.lastEvent}`, x + 8, y + hh - 5);
+}
+
+// ── Mastery Curve ──
+
+function mcArc(a: Vec2, b: Vec2, lift: number, steps = 14): Vec2[] {
+  const pts: Vec2[] = [];
+  const top = Math.min(a.y, b.y) - lift;
+  for (let i = 1; i <= steps; i++) {
+    const u = i / steps;
+    // Quadratic Bézier through a control point at the apex height midway
+    const cxp = (a.x + b.x) / 2;
+    const x = (1 - u) * (1 - u) * a.x + 2 * (1 - u) * u * cxp + u * u * b.x;
+    const y = (1 - u) * (1 - u) * a.y + 2 * (1 - u) * u * (2 * top - (a.y + b.y) / 2) + u * u * b.y;
+    pts.push({ x, y });
+  }
+  return pts;
+}
+
+/** The optimal speedrun line (feet height): ground → deck A1 → A2 → sky deck → drop → pad → deck B1 → B2 → drop → finish. */
+function masteryLine(): Vec2[] {
+  const g = MC_FLOOR_Y;
+  const d = 330;
+  const s = 240;
+  const pts: Vec2[] = [{ x: MC_START_X, y: g }, { x: 430, y: g }];
+  pts.push(...mcArc({ x: 430, y: g }, { x: 515, y: d }, 36));
+  pts.push({ x: 600, y: d });
+  pts.push(...mcArc({ x: 600, y: d }, { x: 705, y: d }, 34));
+  pts.push({ x: 790, y: d });
+  pts.push(...mcArc({ x: 790, y: d }, { x: 812, y: s }, 34));
+  pts.push({ x: 880, y: s });
+  pts.push(...mcArc({ x: 880, y: s }, { x: 1010, y: g }, 24));
+  pts.push({ x: 1290, y: g });
+  pts.push(...mcArc({ x: 1290, y: g }, { x: 1360, y: d }, 40));
+  pts.push({ x: 1450, y: d });
+  pts.push(...mcArc({ x: 1450, y: d }, { x: 1555, y: d }, 34));
+  pts.push({ x: 1720, y: d });
+  pts.push(...mcArc({ x: 1720, y: d }, { x: 1830, y: g }, 20));
+  pts.push({ x: MC_FINISH_X, y: g });
+  return pts;
+}
+
+function drawDeckSlab(ctx: CanvasRenderingContext2D, r: Rect, open: boolean, t: number) {
+  if (open) {
+    ctx.fillStyle = '#25252E';
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.fillStyle = '#F59E0B';
+    ctx.fillRect(r.x, r.y, r.w, 5);
+    ctx.fillStyle = '#FDE68A';
+    ctx.fillRect(r.x + 2, r.y + 1, r.w - 4, 2);
+    ctx.strokeStyle = '#050507';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(r.x, r.y, r.w, r.h);
+  } else {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(r.x, r.y, r.w, r.h);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(255, 51, 102, 0.1)';
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.strokeStyle = 'rgba(255, 51, 102, 0.45)';
+    ctx.lineWidth = 2;
+    for (let x = r.x - r.h; x < r.x + r.w + r.h; x += 12) {
+      ctx.beginPath();
+      ctx.moveTo(x, r.y + r.h);
+      ctx.lineTo(x + r.h, r.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.setLineDash([6, 5]);
+    ctx.strokeStyle = 'rgba(255, 51, 102, 0.75)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(r.x, r.y, r.w, r.h);
+    ctx.setLineDash([]);
+    void t;
+  }
+}
+
+function drawMasteryBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const m = world.mastery;
+  if (!m) return;
+  const t = world.time;
+  const on = m.on;
+  // Sludge
+  for (const z of MC_MUD) {
+    ctx.fillStyle = '#3B2B1A';
+    ctx.fillRect(z.x0, MC_FLOOR_Y, z.x1 - z.x0, 16);
+    ctx.fillStyle = '#7A5A33';
+    ctx.fillRect(z.x0, MC_FLOOR_Y, z.x1 - z.x0, 4);
+    for (let x = z.x0 + 10; x < z.x1 - 6; x += 22) {
+      const bob = Math.sin(t * 3 + x * 0.1) * 2;
+      ctx.fillStyle = 'rgba(160, 120, 70, 0.8)';
+      ctx.beginPath();
+      ctx.arc(x, MC_FLOOR_Y + 8 + bob, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    wave9Text(ctx, `SLUDGE ×${MC_MUD_MULT.toFixed(2)}`, (z.x0 + z.x1) / 2, MC_FLOOR_Y + 42, '#C79A5C', '700 10px "Silkscreen", monospace', 'center');
+  }
+  // Decks (open when ON, sealed when OFF)
+  for (const d of MC_DECKS) drawDeckSlab(ctx, d, on, t);
+  wave9Text(ctx, on ? 'SKILL SHORTCUT ▸' : 'SEALED — NO SHORTCUT', MC_DECKS[0].x + 56, MC_DECKS[0].y - 16, on ? '#FDE68A' : '#FF6B8A', '700 9px "Silkscreen", monospace', 'center');
+  wave9Text(ctx, on ? 'SKILL SHORTCUT ▸' : 'SEALED', MC_DECKS[3].x + 56, MC_DECKS[3].y - 16, on ? '#FDE68A' : '#FF6B8A', '700 9px "Silkscreen", monospace', 'center');
+  wave9Text(ctx, on ? 'SKY DECK' : 'SEALED', MC_DECKS[2].x + 56, MC_DECKS[2].y - 16, on ? '#FDE68A' : '#FF6B8A', '700 9px "Silkscreen", monospace', 'center');
+  // Boost pads
+  const mult = 1 + 0.8 * m.reward;
+  for (const pad of MC_PADS) {
+    if (!on && pad.tier !== 'ground') continue; // sealed decks hold their pads
+    ctx.fillStyle = on ? '#2A1A08' : '#1A1A20';
+    ctx.fillRect(pad.x, pad.y, pad.w, pad.h);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pad.x, pad.y - 2, pad.w, pad.h + 2);
+    ctx.clip();
+    ctx.fillStyle = on ? (pad.tier === 'ground' ? '#E85D3F' : '#F59E0B') : '#4B5563';
+    const shift = on ? (t * 90) % 26 : 0;
+    for (let x = pad.x - 26 + shift; x < pad.x + pad.w; x += 26) {
+      ctx.beginPath();
+      ctx.moveTo(x, pad.y + pad.h);
+      ctx.lineTo(x + 8, pad.y + pad.h);
+      ctx.lineTo(x + 16, pad.y + pad.h / 2);
+      ctx.lineTo(x + 8, pad.y);
+      ctx.lineTo(x, pad.y);
+      ctx.lineTo(x + 8, pad.y + pad.h / 2);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+    wave9Text(ctx, on ? `BOOST ×${mult.toFixed(1)}` : 'PAD ×1.0 (NORMALIZED)', pad.x + pad.w / 2, pad.y - 10, on ? '#FDE68A' : 'rgba(255,255,255,0.4)', '700 9px "Silkscreen", monospace', 'center');
+  }
+  // Start / finish lines
+  const flag = (x: number, label: string, col: string, checker: boolean) => {
+    ctx.fillStyle = '#E5E7EB';
+    ctx.fillRect(x, MC_FLOOR_Y - 96, 3, 96);
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 4; c++) {
+        ctx.fillStyle = checker ? ((r + c) % 2 === 0 ? '#FAF6E8' : '#070914') : col;
+        ctx.fillRect(x + 3 + c * 9, MC_FLOOR_Y - 96 + r * 9, 9, 9);
+      }
+    }
+    wave9Text(ctx, label, x + 20, MC_FLOOR_Y - 106, col === '#34D399' ? '#34D399' : '#FAF6E8', '700 10px "Silkscreen", monospace', 'center');
+  };
+  flag(MC_START_X, 'START', '#34D399', false);
+  flag(MC_FINISH_X, 'FINISH', '#FAF6E8', true);
+  // Medal popup
+  if (m.phase === 'finished') {
+    const col = m.medal === 'GOLD' ? '#FDE68A' : m.medal === 'SILVER' ? '#E5E7EB' : m.medal === 'BRONZE' ? '#D6894F' : '#9CA3AF';
+    const bx = world.camera.x + world.viewW / 2 - 130;
+    const by = world.camera.y + 150;
+    ctx.fillStyle = 'rgba(5, 5, 8, 0.92)';
+    ctx.fillRect(bx, by, 260, 70);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx, by, 260, 70);
+    wave9Text(ctx, `${m.medal === 'NONE' ? 'FINISHED' : m.medal + ' MEDAL'}`, bx + 130, by + 28, col, '700 18px "Chakra Petch", sans-serif', 'center');
+    wave9Text(ctx, `${(m.last ?? 0).toFixed(2)} s${m.usedDeck ? ' · shortcut used' : ' · ground route'}`, bx + 130, by + 52, 'rgba(255,255,255,0.8)', '700 11px "JetBrains Mono", monospace', 'center');
+  }
+}
+
+function drawMasteryXray(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const m = world.mastery;
+  if (!m) return;
+  // Baseline (safe ground) route
+  ctx.setLineDash([8, 7]);
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(MC_START_X, MC_FLOOR_Y - 14);
+  ctx.lineTo(MC_FINISH_X, MC_FLOOR_Y - 14);
+  ctx.stroke();
+  // Optimal racing line (dashed gold, hovering above the baseline)
+  if (m.on) {
+    const pts = masteryLine();
+    ctx.strokeStyle = '#FDE68A';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    pts.forEach((q, i) => {
+      if (i === 0) ctx.moveTo(q.x, q.y - 34);
+      else ctx.lineTo(q.x, q.y - 34);
+    });
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  wave9Text(ctx, 'BASELINE ROUTE', MC_START_X + 140, MC_FLOOR_Y - 22, 'rgba(255,255,255,0.7)', W10_MONO);
+  if (m.on) wave9Text(ctx, 'OPTIMAL LINE', 1000, 352, '#FDE68A', W10_MONO);
+  // Pace panel (screen-pinned)
+  const w = 232;
+  const h = 86;
+  const x = world.camera.x + 14;
+  const y = world.camera.y + 84;
+  ctx.fillStyle = 'rgba(5, 5, 8, 0.92)';
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(x, y, w, h);
+  ctx.font = W10_MONO;
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.fillText(m.paceVsBest ? 'PACE DELTA vs BEST SPLIT' : 'PACE DELTA vs GOLD PACE', x + 8, y + 14);
+  const pace = m.pace;
+  ctx.font = '700 22px "JetBrains Mono", monospace';
+  ctx.fillStyle = pace === null ? 'rgba(255,255,255,0.4)' : pace <= 0 ? '#34D399' : '#FF6B8A';
+  ctx.fillText(pace === null ? '— —' : `${pace <= 0 ? '−' : '+'}${Math.abs(pace).toFixed(2)} s`, x + 8, y + 42);
+  const bx = x + 8;
+  const bw = w - 16;
+  ctx.fillStyle = '#101016';
+  ctx.fillRect(bx, y + 52, bw, 10);
+  w10Rule(ctx, bx + bw / 2, y + 50, bx + bw / 2, y + 64, '#FFFFFF', 1.5);
+  if (pace !== null) {
+    const f = Math.max(-1, Math.min(1, pace / 1.5));
+    ctx.fillStyle = f <= 0 ? '#34D399' : '#FF6B8A';
+    ctx.fillRect(f <= 0 ? bx + bw / 2 + f * (bw / 2) : bx + bw / 2, y + 52, Math.abs(f) * (bw / 2), 10);
+  }
+  ctx.font = W10_MONO;
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.fillText(m.on ? 'ceiling OPEN: shortcuts + boost pads' : 'ceiling CLOSED: everyone ≈ 8.5 s', x + 8, y + h - 8);
+}
+
+// ── Meta Loop ──
+
+function drawMetaBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const m = world.meta;
+  if (!m) return;
+  const t = world.time;
+  // Gate
+  const g = META_GATE;
+  ctx.fillStyle = '#2B2530';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.5;
+  ctx.fillRect(g.x - 8, g.y - 10, 10, g.h + 10);
+  ctx.strokeRect(g.x - 8, g.y - 10, 10, g.h + 10);
+  ctx.fillRect(g.x + g.w - 2, g.y - 10, 10, g.h + 10);
+  ctx.strokeRect(g.x + g.w - 2, g.y - 10, 10, g.h + 10);
+  ctx.fillRect(g.x - 8, g.y - 18, g.w + 18, 10);
+  ctx.strokeRect(g.x - 8, g.y - 18, g.w + 18, 10);
+  const glow = ctx.createRadialGradient(g.x + g.w / 2, g.y + g.h / 2, 4, g.x + g.w / 2, g.y + g.h / 2, 60);
+  glow.addColorStop(0, `rgba(253, 230, 138, ${0.55 + 0.2 * Math.sin(t * 5)})`);
+  glow.addColorStop(1, 'rgba(245, 158, 11, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(g.x - 40, g.y - 20, g.w + 80, g.h + 40);
+  ctx.strokeStyle = '#FDE68A';
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 3; i++) {
+    const a = t * 2 + i * 2.1;
+    ctx.beginPath();
+    ctx.ellipse(g.x + g.w / 2, g.y + g.h / 2, 12 + i * 5, 34 + i * 6, a * 0.2, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  wave9Text(ctx, 'EXTRACTION GATE', g.x + g.w / 2, g.y - 26, '#FDE68A', '700 10px "Silkscreen", monospace', 'center');
+  // Vault + tier labels
+  const locked = m.activeTier < 3;
+  wave9Text(ctx, locked ? 'HIGH VAULT · TIER 3 REACH' : 'HIGH VAULT · OPEN', META_VAULT.x + META_VAULT.w / 2, META_VAULT.y - 56, locked ? '#FF8A6B' : '#FDE68A', '700 9px "Silkscreen", monospace', 'center');
+  wave9Text(ctx, m.activeTier >= 1 ? 'T1 JUMP SHARDS' : 'T1 · NEEDS +20% JUMP', 1210, 205, m.activeTier >= 1 ? '#38D9E8' : 'rgba(255,255,255,0.4)', '700 9px "Silkscreen", monospace', 'center');
+  // Shards
+  for (const sh of m.shards) {
+    if (sh.taken) continue;
+    const pulse = 0.5 + 0.5 * Math.sin(t * 5 + sh.id);
+    const col = sh.kind === 'vault' ? '#FDE68A' : sh.kind === 'jump' ? '#38D9E8' : '#F59E0B';
+    const rad = glowRadius(sh.kind);
+    const gl = ctx.createRadialGradient(sh.x, sh.y, 1, sh.x, sh.y, rad);
+    gl.addColorStop(0, col + 'CC');
+    gl.addColorStop(1, col + '00');
+    ctx.fillStyle = gl;
+    ctx.fillRect(sh.x - rad, sh.y - rad, rad * 2, rad * 2);
+    const r = 9 + pulse * 2;
+    ctx.fillStyle = col;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(sh.x, sh.y - r);
+    ctx.lineTo(sh.x + r * 0.7, sh.y);
+    ctx.lineTo(sh.x, sh.y + r);
+    ctx.lineTo(sh.x - r * 0.7, sh.y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fillRect(sh.x - 1, sh.y - r + 3, 2, 5);
+  }
+  // Magnet field
+  if (m.activeTier >= 2) {
+    const p = world.player;
+    ctx.strokeStyle = 'rgba(56, 217, 232, 0.28)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 6]);
+    ctx.beginPath();
+    ctx.arc(p.x + p.w / 2, p.y + p.h / 2, META_MAGNET_R, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  // Banking popup
+  if (m.phase === 'banking') {
+    const bx = world.camera.x + world.viewW / 2 - 170;
+    const by = world.camera.y + 130;
+    const col = m.on ? '#FDE68A' : '#9CA3AF';
+    ctx.fillStyle = 'rgba(5, 5, 8, 0.93)';
+    ctx.fillRect(bx, by, 340, 98);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx, by, 340, 98);
+    wave9Text(ctx, m.lastExtracted ? 'EXTRACTED' : 'TIME UP', bx + 170, by + 26, col, '700 18px "Chakra Petch", sans-serif', 'center');
+    wave9Text(
+      ctx,
+      m.on ? `+${m.lastBank} META-SHARDS BANKED  ·  TOTAL ${m.meta}` : `RUN WIPED — 0 BANKED (${m.runShards} collected, all lost)`,
+      bx + 170,
+      by + 50,
+      m.on ? '#F59E0B' : '#FF6B8A',
+      '700 11px "JetBrains Mono", monospace',
+      'center'
+    );
+    wave9Text(
+      ctx,
+      m.on ? (m.newTier ? `UNLOCKED · ${META_UPGRADES[m.newTier]}` : `next unlock at ${META_THRESHOLDS[Math.min(2, m.tier)]} banked`) : 'next run starts from zero again',
+      bx + 170,
+      by + 72,
+      m.on && m.newTier ? '#34D399' : 'rgba(255,255,255,0.6)',
+      '700 11px "JetBrains Mono", monospace',
+      'center'
+    );
+    wave9Text(ctx, `RUN ${m.run + 1} ▸`, bx + 170, by + 90, 'rgba(255,255,255,0.45)', W10_MONO, 'center');
+  }
+}
+
+function glowRadius(kind: string): number {
+  return kind === 'vault' ? 22 : 18;
+}
+
+function drawMetaXray(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const m = world.meta;
+  if (!m) return;
+  const cx = world.camera.x + 106;
+  const cy = world.camera.y + 190;
+  const R = 90;
+  ctx.fillStyle = 'rgba(5, 5, 8, 0.9)';
+  ctx.fillRect(cx - 98, cy - 100, 196, 206);
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(cx - 98, cy - 100, 196, 206);
+  ctx.font = W10_MONO;
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.fillText('CORE RUN ⊂ META PROGRESSION', cx - 90, cy - 86);
+  // Outer loop = meta progression (arc = banked progress toward the next threshold)
+  ctx.strokeStyle = m.on ? 'rgba(245, 158, 11, 0.35)' : 'rgba(255,255,255,0.12)';
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.arc(cx, cy + 6, R - 8, 0, Math.PI * 2);
+  ctx.stroke();
+  const nextT = META_THRESHOLDS[Math.min(2, m.tier)];
+  const prevT = m.tier === 0 ? 0 : META_THRESHOLDS[m.tier - 1];
+  const f = m.tier >= 3 ? 1 : Math.max(0, Math.min(1, (m.meta - prevT) / (nextT - prevT)));
+  if (m.on && f > 0) {
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.arc(cx, cy + 6, R - 8, -Math.PI / 2, -Math.PI / 2 + f * Math.PI * 2);
+    ctx.stroke();
+  }
+  // Inner loop = the 10 s core run (arc = time left)
+  ctx.strokeStyle = 'rgba(56, 217, 232, 0.25)';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.arc(cx, cy + 6, R - 42, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = '#38D9E8';
+  ctx.beginPath();
+  ctx.arc(cx, cy + 6, R - 42, -Math.PI / 2, -Math.PI / 2 + (m.timer / META_RUN_SECONDS) * Math.PI * 2);
+  ctx.stroke();
+  wave9Text(ctx, `RUN ${m.run}`, cx, cy + 2, '#38D9E8', '700 12px "JetBrains Mono", monospace', 'center');
+  wave9Text(ctx, `${m.timer.toFixed(1)}s`, cx, cy + 18, 'rgba(255,255,255,0.7)', '700 10px "JetBrains Mono", monospace', 'center');
+  // Upgrade nodes on the outer loop
+  for (let i = 0; i < 4; i++) {
+    const a = -Math.PI / 2 + (i / 4) * Math.PI * 2 + 0.0;
+    const nx = cx + Math.cos(a) * (R - 8);
+    const ny = cy + 6 + Math.sin(a) * (R - 8);
+    const lit = m.on && m.tier >= i;
+    ctx.fillStyle = lit ? '#FDE68A' : '#1B1B22';
+    ctx.strokeStyle = lit ? '#F59E0B' : 'rgba(255,255,255,0.3)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(nx, ny, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    wave9Text(ctx, `R${i + 1}`, nx, ny + 3, lit ? INK : 'rgba(255,255,255,0.45)', '700 8px "JetBrains Mono", monospace', 'center');
+  }
+  // Core-run → bank arrow
+  if (m.phase === 'banking') {
+    wave9Text(ctx, m.on ? `▸ +${m.lastBank} BANKED` : '▸ WIPED', cx, cy + 40, m.on ? '#F59E0B' : '#FF6B8A', '700 10px "JetBrains Mono", monospace', 'center');
+  }
+  ctx.font = W10_MONO;
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.fillText(m.on ? `meta ${m.meta} · tier ${m.tier}/3` : 'no meta loop: runs never connect', cx - 90, cy + 98);
+}
+
+function drawWave10Hud(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const w = 168;
+  const x = world.camera.x + world.viewW - w - 14;
+  const y = world.camera.y + 14;
+  ctx.textAlign = 'left';
+  ctx.font = '700 11px "JetBrains Mono", monospace';
+  const rm = world.rootMotion;
+  if (rm) {
+    const slipping = rm.slip > 2;
+    hudPanel(ctx, x, y, w, 26, slipping ? '#FF3366' : rm.on ? '#34D399' : 'rgba(255,255,255,0.22)');
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('FOOT SLIP', x + 10, y + 17);
+    ctx.fillStyle = slipping ? '#FF3366' : '#34D399';
+    ctx.fillText(`${Math.round(rm.slip)} px/s`, x + 84, y + 17);
+    hudPanel(ctx, x, y + 34, w, 26, rm.on ? '#E85D3F' : 'rgba(255,255,255,0.22)');
+    ctx.fillStyle = rm.on ? '#FF8A6B' : 'rgba(255,255,255,0.7)';
+    ctx.fillText(rm.on ? 'ROOT MOTION' : 'ICE SKATE', x + 10, y + 51);
+  }
+  const hp = world.haptics;
+  if (hp) {
+    hudPanel(ctx, x, y, w, 26, hp.on ? '#7DD3FC' : 'rgba(255,255,255,0.22)');
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('SURFACE', x + 10, y + 17);
+    ctx.fillStyle = hapSurfaceColor(hp.surface);
+    ctx.fillText(hp.surface, x + 84, y + 17);
+    drawHapticsController(ctx, world);
+  }
+  const mc = world.mastery;
+  if (mc) {
+    const medals = mcMedals(mc.on ? mc.reward : 1);
+    hudPanel(ctx, x, y, w, 26, mc.phase === 'running' ? '#F59E0B' : 'rgba(255,255,255,0.22)');
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('TIME', x + 10, y + 17);
+    ctx.fillStyle = mc.phase === 'running' ? '#FDE68A' : 'rgba(255,255,255,0.88)';
+    ctx.fillText(`${mc.t.toFixed(2)} s`, x + 62, y + 17);
+    hudPanel(ctx, x, y + 34, w, 62);
+    const rows: [string, number, string][] = [
+      ['GOLD', medals.gold, '#FDE68A'],
+      ['SILVER', medals.silver, '#E5E7EB'],
+      ['BRONZE', medals.bronze, '#D6894F'],
+    ];
+    rows.forEach(([name, tm, col], i) => {
+      const dead = mc.phase === 'running' && mc.t > tm;
+      const got = mc.phase === 'finished' && mc.medal === name;
+      ctx.fillStyle = dead ? 'rgba(255,255,255,0.22)' : col;
+      ctx.fillRect(x + 10, y + 44 + i * 16, 8, 8);
+      ctx.fillStyle = got ? '#FFFFFF' : dead ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.75)';
+      ctx.fillText(`${name}  ≤ ${tm.toFixed(1)}s${got ? '  ✓' : ''}`, x + 26, y + 52 + i * 16);
+    });
+  }
+  const mt = world.meta;
+  if (mt) {
+    hudPanel(ctx, x, y, w, 26, mt.phase === 'running' ? (mt.timer < 3 ? '#FF3366' : '#F59E0B') : 'rgba(255,255,255,0.22)');
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText(`RUN ${mt.run}`, x + 10, y + 17);
+    ctx.fillStyle = mt.timer < 3 && mt.phase === 'running' ? '#FF3366' : '#FDE68A';
+    ctx.fillText(`${mt.timer.toFixed(1)}s`, x + 66, y + 17);
+    ctx.fillStyle = '#F59E0B';
+    ctx.fillText(`◆${mt.runShards}`, x + 120, y + 17);
+    hudPanel(ctx, x, y + 34, w, 82);
+    const labels = ['R1  BASE', 'R2  +20% JUMP', 'R3  +25% SPD·MAG', 'R4  HIGH VAULT'];
+    labels.forEach((l, i) => {
+      const lit = mt.activeTier >= i;
+      ctx.fillStyle = lit ? '#FDE68A' : 'rgba(255,255,255,0.18)';
+      ctx.fillRect(x + 10, y + 44 + i * 18, 8, 8);
+      ctx.fillStyle = lit ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.35)';
+      ctx.fillText(l, x + 26, y + 52 + i * 18);
+    });
+  }
+}
+
+
 export interface RenderOptions {
   width: number;
   height: number;
@@ -2604,6 +3521,10 @@ export function renderPlatformer(
   if (world.dojo) drawDojoBase(ctx, world);
   if (world.emerge) drawEmergenceBase(ctx, scene, world);
   if (world.choice) drawChoiceBase(ctx, scene, world);
+  if (world.rootMotion) drawRootMotionBase(ctx, world, viewWorldW);
+  if (world.haptics) drawHapticsBase(ctx, world);
+  if (world.mastery) drawMasteryBase(ctx, world);
+  if (world.meta) drawMetaBase(ctx, world);
   if (world.coins.length > 0) drawCoins(ctx, world, sterile);
   if (world.flow) drawFlowBase(ctx, world);
 
@@ -2654,6 +3575,12 @@ export function renderPlatformer(
       on ? (st.dyL ?? 0) : 0,
       on ? (st.dyR ?? 0) : 0
     );
+    ctx.restore();
+    heroDone = true;
+  }
+  if (!heroDone && world.rootMotion) {
+    ctx.save();
+    drawRootMotionHero(ctx, world);
     ctx.restore();
     heroDone = true;
   }
@@ -2750,6 +3677,7 @@ export function renderPlatformer(
   if (world.loot) drawLootBase(ctx, world);
   drawWave8Hud(ctx, world);
   drawWave9Hud(ctx, world);
+  drawWave10Hud(ctx, world);
 
   // Always-on world-space concept layers (popups, signifiers, beams) — independent of X-Ray
   for (const rt of sim.runtimes.values()) {
@@ -2762,6 +3690,11 @@ export function renderPlatformer(
 
   // Per-concept X-Ray overlays
   if (xray) {
+    // Wave 10 scenes draw their X-Ray from the shared world state so the OFF baseline is inspectable too
+    if (world.rootMotion) drawRootMotionXray(ctx, world);
+    if (world.haptics) drawHapticsXray(ctx, world);
+    if (world.mastery) drawMasteryXray(ctx, world);
+    if (world.meta) drawMetaXray(ctx, world);
     for (const rt of sim.runtimes.values()) {
       if (!rt.enabled || !rt.module.renderXray) continue;
       if (soloId && rt.module.id !== soloId) continue;

@@ -1206,6 +1206,122 @@ export const BUILT_UINET_CONCEPTS: UiNetConceptModule[] = [
         'Prevent starvation in the engine task scheduler: compute effectivePri = basePri + waitTime × agingRate for every queued job, pick the highest effective priority, expose max wait time per priority class as a metric, and alert when any queued task exceeds a latency threshold.',
     },
   },
+  {
+    id: 'information-scent',
+    shortName: 'Info Scent',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'clarity',
+        label: 'Scent Clarity',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 100,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: every menu card is called System A, Group 2 or Misc — you click blind, open the wrong group, back out and try the next, burning 5–8 clicks per setting. ON: the labels and keyword previews point straight at the target and you land it in exactly 2 clicks with zero backtracking.',
+      whyItWorks:
+        'Information foraging theory says people follow "information scent": the proximal cues (labels, previews, counts, breadcrumbs) they use to estimate how likely a link leads to what they want. When scent is strong, the forager commits to the right branch; when it is weak, every link looks equally probable, so they sample at random and pay the cost of each wrong turn. Good scent reduces the expected number of wrong branches from (n−1)/2 toward zero.',
+      tryThis:
+        'Click NEXT TASK with Scent Clarity at 100% and watch yourself hit 2 clicks. Toggle Information Scent OFF and repeat — count the backtracks. Drag Scent Clarity to ~50% to see labels without previews. Enable X-Ray for the scent score on each card, the numbered visit order, and the optimal vs actual click path.',
+      examples: ['Destiny 2 director menus', 'Skyrim and Fallout pause menus', 'Steam settings pages', 'Overwatch options tabs'],
+      promptTip:
+        'Improve information scent in the settings menu: use descriptive semantic category names instead of generic ones, surface 3–4 preview keywords of the most-used items under each category, show item counts, add breadcrumbs, and add a search box — then measure clicks-to-target and backtracks in playtests.',
+    },
+  },
+  {
+    id: 'recognition-over-recall',
+    shortName: 'Recognition',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'hints',
+        label: 'Hint Scaffolding',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 100,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: a blank command box demands an exact code like WS1+IC2+FT1 from memory — you stall, guess, mistype or open the manual. ON: a visual recipe grid with icons, ingredients and live HAVE / NEED badges lets you spot the item and click once. Crafting drops from many seconds to about one or two.',
+      whyItWorks:
+        'Recall must retrieve an item from long-term memory with no cue, which is slow, error-prone and limited by working memory (about 4±1 chunks). Recognition only compares what is on screen against what you already know, which is a fast perceptual match with far lower cognitive load. Interfaces should make options, state and requirements visible rather than forcing players to remember them.',
+      tryThis:
+        'Craft a few orders with Hint Scaffolding at 100%, then toggle the concept OFF and try again — peeking at the manual costs time and counts as an error. Drag Hint Scaffolding down to see names only, then icons, then ingredients, then HAVE / NEED badges appear. Enable X-Ray to compare average time, errors and working-memory load per mode.',
+      examples: ['Minecraft recipe book', 'Diablo / Path of Exile crafting benches', 'Skyrim alchemy menu', 'Command palettes and context menus'],
+      promptTip:
+        'Replace memorised command entry with recognition: show a browsable recipe grid with icons and names, display each recipe\'s required ingredients with live have/need counts, disable unavailable options with a reason, and let the player craft with a single click.',
+    },
+  },
+  {
+    id: 'wayfinding',
+    shortName: 'Wayfinding',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'cues',
+        label: 'Environmental Cues',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 100,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: every corridor is the same flat grey, so you wander, loop back past the same corner and have no idea which way the exit is. ON: coloured district trims, tall landmark statues, floor chevrons and a warm golden glow around the exit tell you where you are and which way to go without any minimap.',
+      whyItWorks:
+        'Lynch\'s five elements of legible space — paths, edges, districts, nodes and landmarks — let people build a cognitive map. Distinct districts give identity to regions, landmarks give fixed reference points visible from afar, and lighting and leading lines pull the eye toward goals. Without differentiation, places alias and players lose orientation; with it, they navigate subconsciously.',
+      tryThis:
+        'Walk with WASD / Arrows (or click to auto-walk) and try to reach the exit with Environmental Cues at 0%. Raise the slider to layer trims, chevrons, landmarks and the beacon one at a time. Enable X-Ray for sightlines, landmark visibility radii and your breadcrumb trail, plus a directness score.',
+      examples: ['Dark Souls and Elden Ring level design', 'Half-Life 2 lambda markers and lighting', 'Dishonored vertical landmarks', 'Journey\'s distant mountain'],
+      promptTip:
+        'Improve level wayfinding without a minimap: give each district its own colour palette and material, place unique tall landmarks visible from multiple corridors, light the objective warmer than its surroundings, and add floor leading lines toward critical paths — then track path directness in playtests.',
+    },
+  },
+  {
+    id: 'idempotency',
+    shortName: 'Idempotency',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'rate',
+        label: 'Duplicate / Retry Rate',
+        min: 0,
+        max: 85,
+        step: 5,
+        defaultValue: 50,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: you click BUY SWORD once, the ACK is lost, the client retries, and the server charges you again — wallet drifts and flips to CORRUPTED. ON: every retry is recognised and answered with the cached receipt, so the wallet stays exactly right however flaky the link gets.',
+      whyItWorks:
+        'Networks are at-least-once: when an ACK is lost the client cannot tell whether the server ran the request, so it must retry. An operation is idempotent if running it N times has the same effect as running it once. Attaching a unique Idempotency-Key to each logical request lets the server record the key and its result, then replay that stored result for any repeat instead of executing again.',
+      tryThis:
+        'Hammer BUY SWORD and CLAIM DAILY at 50% retry rate with the concept OFF and watch Double-Charges climb and Wallet Integrity turn CORRUPTED. Toggle it ON, press RESET SHOP and repeat — duplicates are blocked and integrity stays EXACT. Enable X-Ray for the live Key Table (KEY → STATUS → CACHED RESULT) and cyan blocked vs red double-charge markers.',
+      examples: ['Stripe Idempotency-Key header', 'Steam and console store purchases', 'Daily login reward claims', 'Matchmaking and lobby join requests'],
+      promptTip:
+        'Make shop and reward endpoints idempotent: have the client generate a unique Idempotency-Key per user action and resend the same key on every retry; on the server store key → result (with a TTL) in the same transaction as the state change, and replay the stored response for repeated keys.',
+    },
+  },
 ];
 
 export const BUILT_UINET_MAP = new Map<string, UiNetConceptModule>(

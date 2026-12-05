@@ -5,11 +5,35 @@ import {
   EMG_FLOOR_Y,
   EMG_WIND0,
   EMG_WIND_FALLOFF,
+  HAP_HIGH_HZ,
+  HAP_LOW_HZ,
+  HAP_ZONES,
   HEFT_ANVIL,
   HEFT_FLOOR_Y,
   LOOT_BASE_ODDS,
+  MC_FINISH_X,
+  MC_START_X,
+  MC_BOOST_TAU,
+  META_FLOOR_Y,
+  META_RUN_SECONDS,
+  META_VAULT,
   RACE_START_X,
+  RM_A0,
+  RM_A_MAX,
+  RM_A_STOP,
+  RM_LUNGE_AMP,
+  RM_LUNGE_RATE,
+  RM_RATE0,
+  mcMedals,
   type AnvilState,
+  type HapSurface,
+  type HapticPulse,
+  type HapticsState,
+  type MasteryMedal,
+  type MasteryState,
+  type MetaShard,
+  type MetaState,
+  type RootMotionState,
   type ChoiceState,
   type DojoState,
   type EmergeEmber,
@@ -914,4 +938,409 @@ export function stepEmerge(e: EmergeState, dt: number, rng: () => number): Emerg
     }
   }
   return ev;
+}
+
+
+// ───────────────────────── Wave 10 ─────────────────────────
+
+// ── Root motion: a two-bone gait whose stance foot defines the root's velocity ──
+
+const RM_LIFT = 9;
+const frac = (x: number) => x - Math.floor(x);
+/** Stance foot offset curve (+1 at touchdown → −1 at lift-off). Slightly faster mid-stance, never zero speed. */
+const stanceShape = (u: number) => 0.7 * Math.cos(Math.PI * u) + 0.3 * (1 - 2 * u);
+const swingShape = (s: number) => s * s * (3 - 2 * s);
+
+export function rmBaseAmp(scale: number): number {
+  return Math.min(RM_A_MAX, RM_A0 * Math.max(0.3, scale));
+}
+
+export function createRootMotion(): RootMotionState {
+  return {
+    phase: 0,
+    seg: 0,
+    ampPrev: RM_A_STOP,
+    ampCur: RM_A_STOP,
+    ampNext: RM_A_STOP,
+    frozen: true,
+    segLunge: false,
+    lungeQueued: false,
+    prevAtk: 0,
+    off: [RM_A_STOP, -RM_A_STOP],
+    lift: [0, 0],
+    stance: 0,
+    grounded: false,
+    on: false,
+    scale: 1,
+    prevFootX: 0,
+    prevFootSeg: -1,
+    prevFacing: 1,
+    slip: 0,
+    slipRaw: 0,
+    rootSpeed: 0,
+    pins: [],
+    hist: [],
+    lunges: 0,
+    lungeFlash: 0,
+    stridePhase: 0,
+  };
+}
+
+/** Pose of one leg at `phase`: foot offset along the facing direction (px, + ahead of the root) and swing lift (px). */
+export function rmLegPose(rm: RootMotionState, leg: 0 | 1, phase: number): { off: number; lift: number; stance: boolean } {
+  const psi = frac(phase + (leg === 0 ? 0 : 0.5));
+  if (psi < 0.5) return { off: rm.ampCur * stanceShape(psi * 2), lift: 0, stance: true };
+  const s = (psi - 0.5) * 2;
+  return { off: -rm.ampPrev + (rm.ampNext + rm.ampPrev) * swingShape(s), lift: RM_LIFT * Math.sin(Math.PI * s), stance: false };
+}
+
+/**
+ * Advances the gait by `dphi` cycles and returns the root displacement (px, + forward along the facing direction)
+ * that keeps the stance foot exactly where it touched down: Δroot = −Δ(foot offset). Splits at half-cycle boundaries so
+ * every piece uses the amplitudes it was authored with.
+ */
+function rmAdvance(rm: RootMotionState, dphi: number, moving: boolean): number {
+  let rem = dphi;
+  let root = 0;
+  for (let guard = 0; rem > 1e-9 && !rm.frozen && guard < 6; guard++) {
+    const segEnd = (rm.seg + 1) / 2;
+    const room = segEnd - rm.phase;
+    const step = Math.min(rem, room);
+    const crossing = step >= room - 1e-12;
+    const leg = (rm.seg % 2 === 0 ? 0 : 1) as 0 | 1;
+    const o0 = rmLegPose(rm, leg, rm.phase).off;
+    const o1 = crossing ? -rm.ampCur : rmLegPose(rm, leg, rm.phase + step).off;
+    root += -(o1 - o0);
+    rem -= step;
+    if (!crossing) {
+      rm.phase += step;
+      continue;
+    }
+    rm.phase = segEnd;
+    rm.seg += 1;
+    rm.ampPrev = rm.ampCur;
+    if (rm.lungeQueued) {
+      rm.ampCur = Math.min(RM_A_MAX, RM_LUNGE_AMP * rmBaseAmp(rm.scale));
+      rm.segLunge = true;
+      rm.lungeQueued = false;
+      rm.lunges += 1;
+      rm.lungeFlash = 1;
+    } else {
+      rm.ampCur = rm.ampNext;
+      rm.segLunge = false;
+    }
+    if (!moving && rm.ampCur <= RM_A_STOP + 2 && rm.ampPrev <= RM_A_STOP + 2) rm.frozen = true;
+  }
+  return root;
+}
+
+/**
+ * Pre-move step. Advances the gait (when grounded) and returns the horizontal velocity for this tick:
+ * ON = the animation's own root displacement ÷ dt, OFF = the capsule's uniform `baseVx`.
+ */
+export function rmPre(
+  rm: RootMotionState,
+  o: { dt: number; grounded: boolean; facing: 1 | -1; moveDir: number; attack: number; on: boolean; scale: number; baseVx: number }
+): number {
+  const { dt } = o;
+  rm.on = o.on;
+  rm.scale = o.scale;
+  rm.grounded = o.grounded;
+  rm.lungeFlash = Math.max(0, rm.lungeFlash - dt * 3);
+  if (o.attack > 0 && rm.prevAtk <= 0) rm.lungeQueued = true;
+  rm.prevAtk = o.attack;
+  const baseA = rmBaseAmp(o.scale);
+  const moving = o.moveDir !== 0 || rm.lungeQueued || rm.segLunge;
+  const target = rm.lungeQueued ? Math.min(RM_A_MAX, RM_LUNGE_AMP * baseA) : o.moveDir !== 0 ? baseA : RM_A_STOP;
+  rm.ampNext += (target - rm.ampNext) * (1 - Math.exp(-28 * dt));
+  if (!o.grounded) {
+    rm.rootSpeed = 0;
+    return o.baseVx;
+  }
+  if (rm.frozen && moving) rm.frozen = false;
+  let rootRel = 0;
+  if (!rm.frozen) rootRel = rmAdvance(rm, RM_RATE0 * (rm.segLunge ? RM_LUNGE_RATE : 1) * dt, moving);
+  rm.rootSpeed = (o.facing * rootRel) / dt;
+  rm.stridePhase = frac(rm.phase);
+  return o.on ? rm.rootSpeed : o.baseVx;
+}
+
+/** Post-move step: refreshes the foot poses, drops ground-anchor pins on touchdown and measures foot slip. */
+export function rmPost(rm: RootMotionState, o: { dt: number; cx: number; facing: 1 | -1; grounded: boolean; vx: number }) {
+  const { dt } = o;
+  const a = rmLegPose(rm, 0, rm.phase);
+  const b = rmLegPose(rm, 1, rm.phase);
+  rm.off = [a.off, b.off];
+  rm.lift = [a.lift, b.lift];
+  rm.stance = (rm.seg % 2 === 0 ? 0 : 1) as 0 | 1;
+  rm.stridePhase = frac(rm.phase);
+  for (const p of rm.pins) p.age += dt;
+  while (rm.pins.length > 14) rm.pins.shift();
+  if (!o.grounded) {
+    rm.prevFootSeg = -1;
+    rm.slipRaw = 0;
+    rm.slip += (0 - rm.slip) * (1 - Math.exp(-10 * dt));
+    for (const p of rm.pins) p.live = false;
+  } else {
+    const fx = o.cx + o.facing * rm.off[rm.stance];
+    const fresh = rm.prevFootSeg !== rm.seg || rm.prevFacing !== o.facing;
+    if (fresh) {
+      for (const p of rm.pins) p.live = false;
+      rm.pins.push({ x: fx, leg: rm.stance, drift: 0, live: true, age: 0 });
+      rm.slipRaw = 0;
+    } else {
+      rm.slipRaw = (fx - rm.prevFootX) / dt;
+      const live = rm.pins[rm.pins.length - 1];
+      if (live && live.live) live.drift = Math.max(live.drift, Math.abs(fx - live.x));
+    }
+    rm.prevFootX = fx;
+    rm.prevFootSeg = rm.seg;
+    rm.slip += (Math.abs(rm.slipRaw) - rm.slip) * (1 - Math.exp(-12 * dt));
+    if (rm.slip < 0.05) rm.slip = 0;
+  }
+  rm.prevFacing = o.facing;
+  rm.hist.push({ root: o.vx, foot: rm.slipRaw });
+  while (rm.hist.length > 160) rm.hist.shift();
+}
+
+// ── Haptics: dual-motor envelopes ──
+
+export function createHaptics(): HapticsState {
+  return {
+    on: false,
+    gain: 1,
+    surface: 'STONE',
+    low: 0,
+    high: 0,
+    pulses: [],
+    hist: [],
+    stepDist: 0,
+    stepFoot: 0,
+    prevVy: 0,
+    prevAtk: 0,
+    events: 0,
+    lastEvent: '—',
+    eventFlash: 0,
+    lastVibrate: -1,
+  };
+}
+
+export function hapSurfaceAt(x: number, airborne: boolean): HapSurface {
+  if (airborne) return 'AIR';
+  for (const z of HAP_ZONES) if (x >= z.x0 && x < z.x1) return z.id;
+  return 'STONE';
+}
+
+export type HapticKind = 'step' | 'land' | 'strike' | 'whiff' | 'spring';
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
+/**
+ * Queues the haptic response for one gameplay event. ON: surface/impact-specific dual-motor envelopes
+ * (low motor = exponential thud, high motor = ticks / metallic beating decay), scaled by `h.gain`.
+ * OFF: the same flat rectangular buzz for every event, whatever happened.
+ */
+export function hapFire(h: HapticsState, kind: HapticKind, surface: HapSurface, strength: number, now: number, rng: () => number): { low: number; high: number } {
+  h.events += 1;
+  h.eventFlash = 1;
+  const pulses = h.pulses;
+  const mk = (p: Partial<HapticPulse> & { label: string }) => {
+    const g = h.on ? h.gain : 1;
+    const full: HapticPulse = {
+      t0: now,
+      delay: 0,
+      lowAmp: 0,
+      highAmp: 0,
+      lowTau: 0.05,
+      highTau: 0.05,
+      ring: 0,
+      flat: 0,
+      ...p,
+    };
+    full.lowAmp *= g;
+    full.highAmp *= g;
+    pulses.push(full);
+    h.lastEvent = p.label;
+  };
+  if (!h.on) {
+    mk({ label: 'FLAT BUZZ', lowAmp: 0.3, highAmp: 0.3, flat: 0.12 });
+    return { low: 0.3, high: 0.3 };
+  }
+  const s = clamp01(strength);
+  let low = 0;
+  let high = 0;
+  if (kind === 'step') {
+    if (surface === 'GRAVEL') {
+      for (const d of [0, 0.024, 0.052]) mk({ label: 'GRAVEL CRUNCH', delay: d + rng() * 0.008, highAmp: 0.5 + rng() * 0.3, highTau: 0.011, lowAmp: d === 0 ? 0.08 : 0, lowTau: 0.03 });
+      high = 0.65;
+      low = 0.08;
+    } else if (surface === 'METAL') {
+      mk({ label: 'METAL CLANK', lowAmp: 0.4, lowTau: 0.09, highAmp: 0.55, highTau: 0.17, ring: 26 });
+      low = 0.4;
+      high = 0.55;
+    } else {
+      mk({ label: 'STONE STEP', lowAmp: 0.22, lowTau: 0.045, highAmp: 0.06, highTau: 0.02 });
+      low = 0.22;
+      high = 0.06;
+    }
+  } else if (kind === 'land') {
+    const amp = 0.25 + 0.75 * s;
+    mk({ label: 'HARD LAND', lowAmp: amp, lowTau: 0.13 + 0.12 * s, highAmp: 0.12 + 0.2 * s, highTau: 0.05 });
+    if (surface === 'METAL') mk({ label: 'HARD LAND', highAmp: 0.4 + 0.4 * s, highTau: 0.2, ring: 26 });
+    if (surface === 'GRAVEL') for (const d of [0.02, 0.05, 0.085]) mk({ label: 'HARD LAND', delay: d, highAmp: 0.35 + 0.35 * s, highTau: 0.012 });
+    low = amp;
+    high = 0.3;
+  } else if (kind === 'strike') {
+    mk({ label: 'METAL STRIKE', lowAmp: 0.85, lowTau: 0.12, highAmp: 0.95, highTau: 0.26, ring: 31 });
+    low = 0.85;
+    high = 0.95;
+  } else if (kind === 'whiff') {
+    mk({ label: 'SWOOSH', highAmp: 0.18, highTau: 0.03, lowAmp: 0.04, lowTau: 0.03 });
+    high = 0.18;
+    low = 0.04;
+  } else {
+    mk({ label: 'SPRING LAUNCH', lowAmp: 0.7, lowTau: 0.14, highAmp: 0.45, highTau: 0.06 });
+    low = 0.7;
+    high = 0.45;
+  }
+  return { low: low * h.gain, high: high * h.gain };
+}
+
+/** Evaluates every pulse at `now`, writes the motor levels (0..1) and the oscilloscope history. */
+export function hapStep(h: HapticsState, now: number, dt: number) {
+  let low = 0;
+  let high = 0;
+  for (let i = h.pulses.length - 1; i >= 0; i--) {
+    const p = h.pulses[i];
+    const tt = now - p.t0 - p.delay;
+    if (tt < 0) continue;
+    if (p.flat > 0) {
+      if (tt < p.flat) {
+        low += p.lowAmp;
+        high += p.highAmp;
+      } else h.pulses.splice(i, 1);
+      continue;
+    }
+    if (tt > 7 * Math.max(p.lowTau, p.highTau)) {
+      h.pulses.splice(i, 1);
+      continue;
+    }
+    low += p.lowAmp * Math.exp(-tt / p.lowTau);
+    high += p.highAmp * Math.exp(-tt / p.highTau) * (p.ring > 0 ? 0.62 + 0.38 * Math.cos(2 * Math.PI * p.ring * tt) : 1);
+  }
+  h.low = clamp01(low);
+  h.high = clamp01(high);
+  h.eventFlash = Math.max(0, h.eventFlash - dt * 3);
+  h.hist.push({ low: h.low, high: h.high });
+  while (h.hist.length > 240) h.hist.shift();
+}
+
+/** Tactile audio resonance for the two motors: a 40 Hz triangle (low rumble) and a 220 Hz sine (high actuator). */
+export function playHapticBuzz(low: number, high: number, dur: number) {
+  const ctx = audioCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const mkOsc = (type: OscillatorType, hz: number, amp: number, len: number) => {
+    if (amp < 0.01) return;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = type;
+    osc.frequency.value = hz;
+    g.gain.setValueAtTime(Math.min(0.22, amp), now);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + len);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + len + 0.02);
+  };
+  mkOsc('triangle', HAP_LOW_HZ, 0.16 * low, dur * 1.2);
+  mkOsc('sine', HAP_HIGH_HZ, 0.05 * high, dur * 0.8);
+}
+
+/** Phone / gamepad vibration where the platform allows it (silently ignored elsewhere). */
+export function vibrateDevice(ms: number) {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(Math.max(8, Math.min(120, Math.round(ms))));
+  } catch {
+    /* unsupported or blocked: haptics are best-effort */
+  }
+}
+
+// ── Mastery curve ──
+
+export function createMastery(): MasteryState {
+  return {
+    on: false,
+    reward: 1,
+    phase: 'ready',
+    t: 0,
+    best: null,
+    last: null,
+    bestPath: null,
+    path: [],
+    pace: null,
+    paceVsBest: false,
+    medal: 'NONE',
+    bestMedal: 'NONE',
+    boost: 1,
+    onPad: false,
+    inMud: false,
+    resetTimer: 0,
+    runs: 0,
+    flash: 0,
+    deckTouches: 0,
+    usedDeck: false,
+  };
+}
+
+export function masteryMedalFor(t: number, reward: number): MasteryMedal {
+  const m = mcMedals(reward);
+  return t <= m.gold ? 'GOLD' : t <= m.silver ? 'SILVER' : t <= m.bronze ? 'BRONZE' : 'NONE';
+}
+
+/** Linear gold-pace reference time (s) at world x — the fallback pace target before any best split exists. */
+export function masteryParTime(x: number, reward: number): number {
+  const f = Math.max(0, Math.min(1, (x - MC_START_X) / (MC_FINISH_X - MC_START_X)));
+  return mcMedals(reward).gold * f;
+}
+
+/** Boost decay rate (1/s) of the lingering pad speed. */
+export const MC_BOOST_DECAY = 1 / MC_BOOST_TAU;
+
+// ── Meta loop ──
+
+export function metaShardLayout(): MetaShard[] {
+  const out: MetaShard[] = [];
+  let id = 1;
+  const add = (x: number, y: number, kind: MetaShard['kind']) => out.push({ id: id++, x, y, kind, taken: false });
+  for (const x of [300, 370, 440, 510, 580]) add(x, META_FLOOR_Y - 30, 'base');
+  add(690, 340, 'base');
+  add(730, 318, 'base');
+  add(770, 340, 'base');
+  for (const x of [940, 985, 1030]) add(x, 292, 'base');
+  for (const x of [1150, 1210, 1270]) add(x, 235, 'jump');
+  for (let i = 0; i < 6; i++) add(META_VAULT.x + 26 + i * 28, META_VAULT.y - 30, 'vault');
+  for (const x of [1710, 1750, 1790]) add(x, META_FLOOR_Y - 30, 'base');
+  return out;
+}
+
+export function createMeta(): MetaState {
+  return {
+    on: false,
+    gain: 1,
+    phase: 'ready',
+    run: 1,
+    timer: META_RUN_SECONDS,
+    shards: metaShardLayout(),
+    runShards: 0,
+    meta: 0,
+    tier: 0,
+    activeTier: 0,
+    lastBank: 0,
+    lastExtracted: false,
+    newTier: 0,
+    bankTimer: 0,
+    flash: 0,
+    ledger: [],
+  };
 }

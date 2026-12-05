@@ -1430,6 +1430,166 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'Build one tapered multi-segment blade BufferGeometry, create a single InstancedMesh with per-instance matrices and an InstancedBufferAttribute of random lean / tint / phase, and bend vertices in the vertex shader by pow(height, 2) with a travelling sine gust field and an orb-distance push; shade with root-to-tip AO and a translucent tip.',
     },
   },
+  {
+    id: 'brdf',
+    shortName: 'BRDF Model',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'roughness',
+        label: 'Roughness',
+        min: 0.05,
+        max: 0.95,
+        step: 0.05,
+        defaultValue: 0.35,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'metalness',
+        label: 'Metalness',
+        min: 0.0,
+        max: 1.0,
+        step: 0.05,
+        defaultValue: 0.2,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, raising Roughness smears a white halo across the sphere that stays just as bright — the surface seems to emit extra light. ON, the highlight spreads and dims in step, so a rough gold ball looks like soft satin and never glows beyond the light it receives.',
+      whyItWorks:
+        'A BRDF says how much light leaving in direction ω comes from light arriving from direction L. Cook-Torrance GGX evaluates D·F·G / (4·N·L·N·V): D (the GGX normal distribution) is normalised so a wider lobe has a proportionally lower peak, F is Schlick Fresnel and G is Smith shadowing. Together they keep ∫ f·cosθ dω ≤ 1 (energy conservation). Raw Blinn-Phong keeps a fixed peak while the lobe widens, so its total reflected energy grows past 1.',
+      tryThis:
+        'Drag Roughness from 0.05 to 0.95 with the model ON and watch the pink 3D lobe beside the sphere widen while its height collapses. Toggle OFF and push Roughness above 0.65: the lobe keeps its height, the energy readout flips to EXCEEDS and the sphere turns hazy. Turn X-Ray on for the L / N / R rays and the live ∫ f·cosθ number.',
+      examples: ['Unreal Engine 4/5 default shading', 'Disney Principled BSDF', 'Frostbite', 'Filament / glTF PBR'],
+      promptTip:
+        'Replace Phong with a Cook-Torrance microfacet BRDF: D_GGX(N·H, α=roughness²) · F_Schlick(V·H) · G_SmithSchlickGGX(N·L, N·V) / max(4·N·L·N·V, ε), multiply by N·L and the light radiance, and use kd = (1−F)(1−metalness) for diffuse so energy never exceeds the incoming light.',
+    },
+  },
+  {
+    id: 'reflection-probes-box-projection',
+    shortName: 'Box-Proj Probe',
+    category: 'reflections',
+    color: '#38BDF8',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'reflectivity',
+        label: 'Reflectivity',
+        min: 0.2,
+        max: 1.0,
+        step: 0.05,
+        defaultValue: 0.85,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'probeOffset',
+        label: 'Probe Offset X',
+        min: -2.5,
+        max: 2.5,
+        step: 0.1,
+        defaultValue: 0,
+        unit: 'm',
+        format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} m`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the cyan and amber light strips float in the floor as if they were infinitely far away — orbit and they slide off their walls. ON, every reflection stays glued to the real wall it came from, like a true mirror.',
+      whyItWorks:
+        'A cubemap probe is captured from one point and normally sampled by direction only, which assumes the environment is infinitely distant. Box projection intersects the reflected ray with the room’s AABB, then looks the cubemap up toward that hit point as seen from the probe centre: dir = (P + R·t) − probePos. That parallax correction makes the finite room line up with its own reflection.',
+      tryThis:
+        'Orbit with the projection OFF and watch the strip reflections swim across the floor, then toggle ON. Drag Probe Offset X to move the capture point off-centre: OFF the error grows, ON it stays at 0.00 m. X-Ray shows the room AABB, the probe sphere and the green ray/box hits (red = wrong wall point sampled).',
+      examples: ['Unity Reflection Probes (Box Projection)', 'Unreal Box Reflection Capture', 'Source Engine cubemaps', 'Quake-style baked room probes'],
+      promptTip:
+        'In the reflective shader, compute R = reflect(−V, N), intersect P + R·t with the probe’s AABB via the slab test (t = min(max(t1, t2))), then sample the cubemap with (P + R·t − probeCentre) instead of R. Bake the probe at runtime with CubeCamera and keep uBoxMin / uBoxMax / uProbePos as uniforms.',
+    },
+  },
+  {
+    id: 'lens-distortion',
+    shortName: 'Lens Distortion',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'k1',
+        label: 'Distortion k1',
+        min: -0.55,
+        max: 0.55,
+        step: 0.05,
+        defaultValue: -0.35,
+        unit: '',
+        format: (v) => `${v > 0 ? '+' : ''}${v.toFixed(2)}`,
+      },
+      {
+        id: 'zoom',
+        label: 'Overscan Zoom',
+        min: 0.85,
+        max: 1.25,
+        step: 0.05,
+        defaultValue: 1.05,
+        unit: '×',
+        format: (v) => `${v.toFixed(2)}×`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, every pillar and floor line runs perfectly straight to the corners. ON, a negative k1 bows them outward like a fisheye-ish wide-angle lens, while a positive k1 pinches them inward like a long telephoto.',
+      whyItWorks:
+        'Real lenses move image points radially. The Brown-Conrady model maps an ideal radius r to r′ = r·(1 + k1·r² + k2·r⁴): k1 < 0 shrinks the edges more than the centre (barrel), k1 > 0 stretches them (pincushion). The scene is rendered to a texture slightly wider than the screen, and a full-screen pass inverts the polynomial per pixel to find which source texel lands there; overscan zoom crops away the black corners barrel distortion would expose.',
+      tryThis:
+        'Slide k1 from −0.55 to +0.55 and watch the straight pillars bend both ways. With strong barrel, raise Overscan Zoom until the black corners disappear. Turn X-Ray on to lay a perfectly straight cyan grid over the render — the gap between the grid and the bent pillars is the corner bow.',
+      examples: ['GoPro / action-cam lens correction', 'Racing-game bonnet cams', 'Lightroom / Adobe lens profiles', 'VR headset pre-distortion'],
+      promptTip:
+        'Render the scene into a WebGLRenderTarget slightly larger than the viewport, then in a full-screen ShaderMaterial apply r′ = r(1 + k1·r² + k2·r⁴) (invert it by bisection on its monotonic range for the inverse lookup), expose k1 and an overscan zoom as uniforms, and clamp samples outside the target to black.',
+    },
+  },
+  {
+    id: 'alpha-testing-vs-alpha-blending',
+    shortName: 'Alpha Test vs Blend',
+    category: 'geometry',
+    color: '#A855F7',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'cutoff',
+        label: 'Alpha Cutoff',
+        min: 0.1,
+        max: 0.9,
+        step: 0.05,
+        defaultValue: 0.5,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'opacity',
+        label: 'Opacity / Feather',
+        min: 0.2,
+        max: 1.0,
+        step: 0.05,
+        defaultValue: 0.75,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, soft translucent panels look lovely until you orbit — then overlapping layers jump in front of and behind each other. ON, the same panels become razor-sharp cut-outs that stay rock solid from every angle and cast crisp lattice shadows.',
+      whyItWorks:
+        'Alpha blending (transparent: true, depthWrite: false) composites colour back-to-front, so the result depends on draw order; three.js only sorts whole objects, and intersecting panels have no correct order, so layers pop. Alpha testing discards fragments below a cutoff (alphaTest) and writes the rest as opaque pixels with depthWrite on, so the depth buffer resolves visibility for free — no sorting, and the shadow pass cuts the same holes.',
+      tryThis:
+        'Orbit around the star with Alpha Blend and watch the colours flip where panels cross, then toggle ON and orbit again. Drag Alpha Cutoff to eat into the leaf and lattice silhouette. X-Ray shows depth-buffer writes in green (ON) or additive overdraw from amber to red (OFF).',
+      examples: ['Foliage & grass cards (The Witcher 3)', 'Chain-link fences', 'Hair cards (alpha-to-coverage)', 'Particle sprites vs cut-out billboards'],
+      promptTip:
+        'For foliage, fences and lattice use cut-out materials: MeshStandardMaterial({ map, alphaTest: 0.5, transparent: false, depthWrite: true, side: DoubleSide }) so they depth-test and cast correct shadows; reserve transparent: true, depthWrite: false for genuinely translucent surfaces and sort or use OIT for them.',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

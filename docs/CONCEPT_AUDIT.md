@@ -56,6 +56,10 @@ Status legend:
 | 150 | `feedback-layering-sound-visual-haptic` | Feedback Layering | `Pending` | Added in Wave 9 |
 | 151 | `emergence` | Emergence | `Pending` | Added in Wave 9 |
 | 152 | `meaningful-choice` | Meaningful Choice | `Pending` | Added in Wave 9 |
+| 165 | `root-motion` | Root Motion | `Pending` | Added in Wave 10 |
+| 166 | `haptics-rumble` | Haptics & Rumble | `Pending` | Added in Wave 10 |
+| 167 | `mastery-curve` | Mastery Curve | `Pending` | Added in Wave 10 |
+| 168 | `meta-loop` | Meta Loop | `Pending` | Added in Wave 10 |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -100,6 +104,10 @@ Status legend:
 | 154 | `readable-text-at-distance-legibility` | 10-Foot UI Legibility | `Pending` | Added in Wave 9 |
 | 155 | `bandwidth-budget` | Bandwidth Budget | `Pending` | Added in Wave 9 |
 | 156 | `starvation` | Starvation | `Pending` | Added in Wave 9 |
+| 169 | `information-scent` | Information Scent | `Pending` | Added in Wave 10 |
+| 170 | `recognition-over-recall` | Recognition over Recall | `Pending` | Added in Wave 10 |
+| 171 | `wayfinding` | Wayfinding | `Pending` | Added in Wave 10 |
+| 172 | `idempotency` | Idempotency | `Pending` | Added in Wave 10 |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
@@ -142,6 +150,10 @@ Status legend:
 | 158 | `fft-ocean` | Spectral Ocean (FFT) | `Pending` | Added in Wave 9 |
 | 159 | `white-balance` | White Balance | `Pending` | Added in Wave 9 |
 | 160 | `grass-blades` | Instanced Grass Blades | `Pending` | Added in Wave 9 |
+| 173 | `brdf` | BRDF Model | `Pending` | Added in Wave 10 |
+| 174 | `reflection-probes-box-projection` | Reflection Probes (Box Projection) | `Pending` | Added in Wave 10 |
+| 175 | `lens-distortion` | Lens Distortion | `Pending` | Added in Wave 10 |
+| 176 | `alpha-testing-vs-alpha-blending` | Alpha Testing vs Blending | `Pending` | Added in Wave 10 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 
@@ -197,3 +209,7 @@ Status legend:
 | 162 | `shader-permutations` | Shader Permutations | `Pending` | Added in Wave 9 |
 | 163 | `register-pressure-occupancy` | Register Pressure & Occupancy | `Pending` | Added in Wave 9 |
 | 164 | `crash-reporting` | Crash Reporting | `Pending` | Added in Wave 9 |
+| 177 | `blind-review` | Blind Review | `Pending` | Added in Wave 10 (completes World 05!) |
+| 178 | `reference-matching-photo-targets` | Reference Matching & Photo Targets | `Pending` | Added in Wave 10 (completes World 05!) |
+| 179 | `look-development` | Look Development | `Pending` | Added in Wave 10 (completes World 05!) |
+| 180 | `playtesting` | Playtesting | `Pending` | Added in Wave 10 (completes World 05!) |

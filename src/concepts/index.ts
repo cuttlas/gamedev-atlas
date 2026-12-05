@@ -42,6 +42,10 @@ import { momentumPreservationConcept } from './momentumPreservation';
 import { feedbackLayeringConcept } from './feedbackLayering';
 import { emergenceConcept } from './emergence';
 import { meaningfulChoiceConcept } from './meaningfulChoice';
+import { rootMotionConcept } from './rootMotion';
+import { hapticsRumbleConcept } from './hapticsRumble';
+import { masteryCurveConcept } from './masteryCurve';
+import { metaLoopConcept } from './metaLoop';
 
 export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   coyoteTimeConcept,
@@ -87,6 +91,10 @@ export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   feedbackLayeringConcept,
   emergenceConcept,
   meaningfulChoiceConcept,
+  rootMotionConcept,
+  hapticsRumbleConcept,
+  masteryCurveConcept,
+  metaLoopConcept,
 ];
 
 export const BUILT_CONCEPT_MAP = new Map<string, PlatformerConceptModule<any>>(

@@ -1,4 +1,19 @@
 import {
+  HAP_DUMMY_X,
+  HAP_FLOOR_Y,
+  HAP_LEDGE,
+  HAP_SPRING,
+  HAP_WORLD_W,
+  MC_DECKS,
+  MC_FLOOR_Y,
+  MC_WORLD_W,
+  META_BLOCK,
+  META_FLOOR_Y,
+  META_MID_LEDGE,
+  META_VAULT,
+  META_WORLD_W,
+  RM_FLOOR_Y,
+  RM_WORLD_W,
   CHOICE_FLOOR_Y,
   CHOICE_WORLD_W,
   DOJO_FLOOR_Y,
@@ -126,6 +141,14 @@ export interface SceneDef {
   emergenceChamber?: boolean;
   /** Three loadout shrines and a split three-route chamber (Meaningful Choice). */
   choiceChamber?: boolean;
+  /** Stride-and-lunge runway with floor rulers (Root Motion). */
+  rootMotionRun?: boolean;
+  /** Multi-surface tactile arena (Haptics & Rumble). */
+  hapticsArena?: boolean;
+  /** Timed low-floor / high-ceiling speedrun course (Mastery Curve). */
+  masteryCourse?: boolean;
+  /** 10-second roguelite sprint & extraction chamber (Meta Loop). */
+  metaChamber?: boolean;
   /** Baseline gravity multiplier for the scene's OFF state (1 = normal; concepts' gravityMult pipelines run on top of it). */
   gravityBase?: number;
 }
@@ -1795,6 +1818,121 @@ export const SCENES_WAVE9: Record<string, SceneDef> = {
 };
 
 Object.assign(SCENES, SCENES_WAVE9);
+
+// ───────────────────────── Wave 10 scene geometry ─────────────────────────
+
+export const SCENES_WAVE10: Record<string, SceneDef> = {
+  'root-motion': {
+    id: 'root-motion',
+    worldWidth: RM_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 160,
+    spawnY: 360,
+    rootMotionRun: true,
+    moveBaseline: { groundAccel: Infinity, groundDecel: Infinity },
+    platforms: [
+      { x: 0, y: RM_FLOOR_Y, w: RM_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: RM_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · ROOT MOTION',
+        title: 'THE STRIDE RUNWAY',
+        hint: 'Run (A / D) and lunge (J / Z / Click) — watch the planted foot against the floor rulers',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'haptics-rumble': {
+    id: 'haptics-rumble',
+    worldWidth: HAP_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 120,
+    spawnY: 360,
+    hapticsArena: true,
+    platforms: [
+      { x: 0, y: HAP_FLOOR_Y, w: HAP_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: HAP_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+      { ...HAP_LEDGE, kind: 'ledge' },
+      { ...HAP_SPRING, kind: 'bounce' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · HAPTICS',
+        title: 'THE TACTILE ARENA',
+        hint: 'Walk stone → gravel → metal, drop off the ledge, strike the dummy, ride the spring — feel each surface',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => makeDummy(HAP_DUMMY_X, HAP_FLOOR_Y - 64),
+  },
+
+  'mastery-curve': {
+    id: 'mastery-curve',
+    worldWidth: MC_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 70,
+    spawnY: 360,
+    masteryCourse: true,
+    moveBaseline: { groundAccel: Infinity, groundDecel: Infinity },
+    platforms: [
+      { x: 0, y: MC_FLOOR_Y, w: MC_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: MC_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+      ...MC_DECKS.map((r): Platform => ({ ...r, kind: 'ledge', role: 'shortcut' })),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · MASTERY CURVE',
+        title: 'THE LOW-FLOOR SPEEDRUN',
+        hint: 'Run left to right — the ground is safe, the high decks and pads are for the skilled',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'meta-loop': {
+    id: 'meta-loop',
+    worldWidth: META_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 90,
+    spawnY: 360,
+    metaChamber: true,
+    moveBaseline: { groundAccel: Infinity, groundDecel: Infinity },
+    platforms: [
+      { x: 0, y: META_FLOOR_Y, w: META_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: META_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+      { ...META_BLOCK, kind: 'solid' },
+      { ...META_MID_LEDGE, kind: 'ledge' },
+      { ...META_VAULT, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · META LOOP',
+        title: 'THE 10-SECOND EXTRACTION',
+        hint: 'Grab shards and reach the gate before the clock runs out — what you bank carries to the next run',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+};
+
+Object.assign(SCENES, SCENES_WAVE10);
 
 export function getScene(sceneId: string): SceneDef {
   return SCENES[sceneId] ?? SCENES.sandbox;

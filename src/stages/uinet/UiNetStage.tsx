@@ -14394,6 +14394,2072 @@ const StarvationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 };
 
 /* ============================================================================
+   WAVE 10 SHARED (Information Scent, Recognition, Wayfinding, Idempotency)
+   ============================================================================ */
+interface W10Hit {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  id: string;
+  n: number;
+}
+const w10In = (h: W10Hit, px: number, py: number) => px >= h.x && px <= h.x + h.w && py >= h.y && py <= h.y + h.h;
+const w10Fit = (ctx: CanvasRenderingContext2D, s: string, maxW: number): string => {
+  if (maxW <= 0) return '';
+  if (ctx.measureText(s).width <= maxW) return s;
+  let t = s;
+  while (t.length > 1 && ctx.measureText(`${t}…`).width > maxW) t = t.slice(0, -1);
+  return `${t}…`;
+};
+const w10Box = (
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  fill: string,
+  stroke: string,
+  lw = 1
+) => {
+  ctx.fillStyle = fill;
+  ctx.fillRect(x, y, w, h);
+  if (lw > 0) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lw;
+    ctx.strokeRect(x + lw / 2, y + lw / 2, w - lw, h - lw);
+  }
+};
+const w10Shuffle = (n: number): number[] => {
+  const a = Array.from({ length: n }, (_, i) => i);
+  for (let i = n - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+const w10Rand = (seed: number) => {
+  let s = seed | 0;
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+/** Attach hover + click handling over a hit list that is rebuilt every frame. */
+const w10Pointer = (
+  canvas: HTMLCanvasElement,
+  getHits: () => W10Hit[],
+  onHover: (id: string, n: number) => void,
+  onClick: (id: string, n: number, x: number, y: number) => void
+) => {
+  const find = (e: PointerEvent) => {
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    const y = e.clientY - r.top;
+    const hs = getHits();
+    for (let i = hs.length - 1; i >= 0; i -= 1) if (w10In(hs[i], x, y)) return { hit: hs[i], x, y };
+    return { hit: null as W10Hit | null, x, y };
+  };
+  const onMove = (e: PointerEvent) => {
+    const { hit } = find(e);
+    canvas.style.cursor = hit ? 'pointer' : 'default';
+    onHover(hit ? hit.id : '', hit ? hit.n : -1);
+  };
+  const onDown = (e: PointerEvent) => {
+    const { hit, x, y } = find(e);
+    if (hit) onClick(hit.id, hit.n, x, y);
+  };
+  const onLeave = () => onHover('', -1);
+  canvas.style.touchAction = 'none';
+  canvas.addEventListener('pointermove', onMove);
+  canvas.addEventListener('pointerdown', onDown);
+  canvas.addEventListener('pointerleave', onLeave);
+  return () => {
+    canvas.removeEventListener('pointermove', onMove);
+    canvas.removeEventListener('pointerdown', onDown);
+    canvas.removeEventListener('pointerleave', onLeave);
+    canvas.style.cursor = 'default';
+  };
+};
+
+/* ============================================================================
+   LAB 40: INFORMATION SCENT (cryptic menu labels vs semantic labels + previews)
+   ============================================================================ */
+const ISC_CATS: { name: string; glyph: string; items: string[] }[] = [
+  { name: 'Controls', glyph: 'C', items: ['Invert Y-Axis', 'Mouse Sensitivity', 'Deadzone', 'Key Bindings', 'Aim Assist', 'Toggle Sprint'] },
+  { name: 'Accessibility', glyph: 'A', items: ['Color-Blind Mode', 'Subtitle Size', 'High Contrast HUD', 'Screen Reader', 'Motion Reduction', 'Hold-to-Tap'] },
+  { name: 'Audio', glyph: 'S', items: ['Voice Push-to-Talk', 'Master Volume', 'Music Mix', 'Mic Gain', 'Dialogue Boost', 'Spatial Audio'] },
+  { name: 'Video', glyph: 'V', items: ['Field of View', 'Resolution Scale', 'V-Sync', 'Frame Cap', 'Motion Blur', 'Brightness'] },
+  { name: 'Gameplay', glyph: 'G', items: ['Auto-Loot', 'Difficulty', 'Crosshair Style', 'Damage Numbers', 'Tutorial Hints', 'Camera Shake'] },
+  { name: 'Network', glyph: 'N', items: ['Region Select', 'Crossplay', 'Show Ping', 'NAT Type', 'Data Saver', 'Packet Loss Meter'] },
+];
+const ISC_CRYPTIC = ['System A', 'Group 2', 'Misc', 'Advanced', 'Set 5', 'Other'];
+const ISC_KEYWORDS = 4; // the first N items of each category are surfaced as preview keywords (and used as targets)
+
+const InformationScentLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const clarity = params.clarity ?? 100;
+  const propsRef = useRef({ enabled, clarity, xray, onReadout });
+  propsRef.current = { enabled, clarity, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    interface Task {
+      cat: number;
+      item: number;
+      start: number;
+      done: boolean;
+      doneAt: number;
+      clicks: number;
+      path: string[];
+      visited: number[];
+    }
+    const pickTask = (prev: Task | null, now: number): Task => {
+      let cat = 0;
+      let item = 0;
+      do {
+        cat = Math.floor(Math.random() * ISC_CATS.length);
+        item = Math.floor(Math.random() * ISC_KEYWORDS);
+      } while (prev && prev.cat === cat && prev.item === item);
+      return { cat, item, start: now, done: false, doneAt: 0, clicks: 0, path: [], visited: [] };
+    };
+    let task = pickTask(null, performance.now());
+    let crypticMap = w10Shuffle(ISC_CATS.length);
+    let openCat = -1;
+    let backtracks = 0;
+    let solved = 0;
+    let flash = { text: '', until: 0, col: '#f5b82e' };
+    let hits: W10Hit[] = [];
+    let hover = '';
+    let hoverN = -1;
+    let curTier = 2;
+
+    const catLabel = (i: number, tier: number) => (tier === 0 ? ISC_CRYPTIC[crypticMap[i]] : ISC_CATS[i].name);
+
+    const onClick = (id: string, n: number) => {
+      const now = performance.now();
+      if (id === 'next') {
+        task = pickTask(task, now);
+        crypticMap = w10Shuffle(ISC_CATS.length);
+        openCat = -1;
+        soundEngine.playKnobTick(0.5);
+        return;
+      }
+      if (task.done) return;
+      if (id === 'cat') {
+        task.clicks += 1;
+        if (openCat >= 0 && openCat !== n && openCat !== task.cat) {
+          backtracks += 1;
+          task.path.push('↩');
+        }
+        openCat = n;
+        task.path.push(catLabel(n, curTier));
+        task.visited.push(n);
+        soundEngine.playKnobTick(0.75);
+      } else if (id === 'back') {
+        if (openCat < 0) return;
+        task.clicks += 1;
+        if (openCat !== task.cat) backtracks += 1;
+        task.path.push('↩');
+        openCat = -1;
+        soundEngine.playKnobTick(0.4);
+      } else if (id === 'item') {
+        task.clicks += 1;
+        task.path.push(ISC_CATS[openCat]?.items[n] ?? '?');
+        if (openCat === task.cat && n === task.item) {
+          task.done = true;
+          task.doneAt = now;
+          solved += 1;
+          flash = { text: 'FOUND IT', until: now + 1400, col: '#34d399' };
+          soundEngine.playPresetSnap();
+        } else if (openCat === task.cat) {
+          backtracks += 1;
+          flash = { text: 'NOT THAT ONE', until: now + 700, col: '#f45b7a' };
+          soundEngine.playKnobTick(0.3);
+        } else {
+          flash = { text: 'NOT IN THIS GROUP', until: now + 700, col: '#f45b7a' };
+          soundEngine.playKnobTick(0.3);
+        }
+      }
+    };
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id, n) => {
+        hover = id;
+        hoverN = n;
+      },
+      onClick
+    );
+
+    let rafId = 0;
+    let frame = 0;
+    const loop = (now: number) => {
+      const { enabled: on, clarity: cl, xray: xOn, onReadout: report } = propsRef.current;
+      const c = on ? cl / 100 : 0;
+      const tier = c < 0.34 ? 0 : c < 0.67 ? 1 : 2;
+      curTier = tier;
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · INFORMATION SCENT',
+        'SETTINGS MENU SCAVENGER HUNT',
+        'Find the setting. Which category smells like the right one?'
+      );
+      hits = [];
+
+      const x0 = 14;
+      const W = w - 28;
+      const elapsed = ((task.done ? task.doneAt : now) - task.start) / 1000;
+
+      // ---- prompt bar
+      const pbY = 90;
+      const pbH = 40;
+      w10Box(ctx, x0, pbY, W, pbH, NET_PANEL, task.done ? '#34d399' : NET_LINE);
+      w7Text(ctx, 'FIND', x0 + 12, pbY + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      ctx.font = `700 17px ${W7_HEAD}`;
+      w7Text(ctx, `Find: ${ISC_CATS[task.cat].items[task.item]}`, x0 + 12, pbY + 34, `700 17px ${W7_HEAD}`, '#ffffff');
+      const btnW = 118;
+      const nbX = x0 + W - btnW - 8;
+      const pulse = task.done ? 0.55 + 0.45 * Math.sin(now / 160) : 0;
+      w10Box(ctx, nbX, pbY + 6, btnW, pbH - 12, hover === 'next' ? NET_PANEL_2 : NET_BG, NET_CYAN, 1 + (task.done ? 1 : 0));
+      if (task.done) {
+        ctx.fillStyle = `rgba(6,182,212,${0.12 * pulse})`;
+        ctx.fillRect(nbX, pbY + 6, btnW, pbH - 12);
+      }
+      w7Text(ctx, 'NEXT TASK ▶', nbX + btnW / 2, pbY + 25, `700 10px ${W7_PIX}`, NET_CYAN, 'center');
+      hits.push({ x: nbX, y: pbY + 6, w: btnW, h: pbH - 12, id: 'next', n: 0 });
+      const tCol = task.done ? '#34d399' : elapsed > 12 ? '#f45b7a' : elapsed > 6 ? '#f5b82e' : 'rgba(220,218,226,0.85)';
+      w7Text(ctx, `${elapsed.toFixed(1)}s`, nbX - 16, pbY + 26, `700 15px ${W7_MONO}`, tCol, 'right');
+      w7Text(ctx, 'TIMER', nbX - 16, pbY + 12, `600 8px ${W7_PIX}`, 'rgba(220,218,226,0.45)', 'right');
+
+      // ---- X-Ray path strip
+      let top = pbY + pbH + 10;
+      if (xOn) {
+        const sh = 40;
+        w10Box(ctx, x0, top, W, sh, NET_BG, 'rgba(6,182,212,0.5)');
+        ctx.font = `600 10px ${W7_MONO}`;
+        const optimal = `OPTIMAL  ${ISC_CATS[task.cat].name} › ${ISC_CATS[task.cat].items[task.item]}   (2 clicks, 0 backtracks)`;
+        w7Text(ctx, w10Fit(ctx, optimal, W - 20), x0 + 10, top + 15, `600 10px ${W7_MONO}`, NET_CYAN);
+        const actualBody = task.path.length ? task.path.join(' › ').replace(/› ↩ ›/g, '↩') : '— no clicks yet —';
+        ctx.font = `600 10px ${W7_MONO}`;
+        const wasted = Math.max(0, task.clicks - 2);
+        w7Text(
+          ctx,
+          w10Fit(ctx, `ACTUAL   ${actualBody}   (${task.clicks} clicks, +${wasted} wasted)`, W - 20),
+          x0 + 10,
+          top + 31,
+          `600 10px ${W7_MONO}`,
+          wasted > 0 ? '#f45b7a' : '#34d399'
+        );
+        top += sh + 10;
+      }
+      const bottom = h - 32;
+
+      // ---- scent weights (probability a forager would pick each card given only what is visible)
+      const wt = ISC_CATS.map((_, i) => (i === task.cat ? (tier === 0 ? 1 : tier === 1 ? 6 : 40) : 1));
+      const wsum = wt.reduce((a, b) => a + b, 0);
+
+      // ---- category cards (left)
+      const lw = Math.floor(W * 0.54);
+      const gap = 8;
+      const cw = (lw - gap) / 2;
+      const rowsN = 3;
+      const ch = Math.max(54, Math.min(100, (bottom - top - gap * (rowsN - 1)) / rowsN));
+      for (let i = 0; i < ISC_CATS.length; i += 1) {
+        const cx = x0 + (i % 2) * (cw + gap);
+        const cy = top + Math.floor(i / 2) * (ch + gap);
+        const isOpen = openCat === i;
+        const hov = hover === 'cat' && hoverN === i;
+        w10Box(ctx, cx, cy, cw, ch, hov ? NET_PANEL_2 : NET_PANEL, isOpen ? W7_TEAL : NET_LINE, isOpen ? 2 : 1);
+        hits.push({ x: cx, y: cy, w: cw, h: ch, id: 'cat', n: i });
+        const label = catLabel(i, tier);
+        const labelCol = tier === 0 ? 'rgba(220,218,226,0.7)' : '#ffffff';
+        // glyph tile (only with scent)
+        const tx = cx + 10;
+        if (tier >= 1) {
+          w10Box(ctx, tx, cy + 10, 26, 26, NET_BG, W7_TEAL);
+          w7Text(ctx, ISC_CATS[i].glyph, tx + 13, cy + 28, `700 14px ${W7_HEAD}`, W7_TEAL, 'center');
+        } else {
+          w10Box(ctx, tx, cy + 10, 26, 26, NET_BG, NET_LINE);
+          w7Text(ctx, '?', tx + 13, cy + 28, `700 14px ${W7_HEAD}`, 'rgba(220,218,226,0.3)', 'center');
+        }
+        w7Text(ctx, w10Fit(ctx, label, cw - 56), cx + 44, cy + 30, `700 15px ${W7_HEAD}`, labelCol);
+        if (tier >= 2) {
+          ctx.font = `500 10px ${W7_MONO}`;
+          const kws = ISC_CATS[i].items.slice(0, ISC_KEYWORDS).join(' · ');
+          w7Text(ctx, w10Fit(ctx, kws, cw - 20), cx + 10, cy + 52, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.72)');
+          w7Text(ctx, `${ISC_CATS[i].items.length} items`, cx + 10, cy + ch - 9, `600 9px ${W7_MONO}`, W7_TEAL);
+        } else if (tier === 1) {
+          w7Text(ctx, '···', cx + 10, cy + 52, `600 12px ${W7_MONO}`, 'rgba(220,218,226,0.35)');
+        } else {
+          w7Text(ctx, 'no preview', cx + 10, cy + 52, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.28)');
+        }
+        if (xOn) {
+          const sc = wt[i] / wsum;
+          const isT = i === task.cat;
+          const bw = cw - 20;
+          ctx.fillStyle = NET_BG;
+          ctx.fillRect(cx + 10, cy + ch - 18, bw - 62, 6);
+          ctx.fillStyle = isT ? '#34d399' : 'rgba(6,182,212,0.55)';
+          ctx.fillRect(cx + 10, cy + ch - 18, (bw - 62) * sc, 6);
+          w7Text(ctx, `SCENT ${Math.round(sc * 100)}%`, cx + cw - 10, cy + ch - 11, `700 9px ${W7_MONO}`, isT ? '#34d399' : NET_CYAN, 'right');
+          const vi = task.visited.indexOf(i);
+          if (vi >= 0) {
+            const order = task.visited.reduce((acc, v, k) => (v === i ? [...acc, k + 1] : acc), [] as number[]);
+            w7Text(ctx, `#${order.join(',')}`, cx + cw - 8, cy + 16, `700 10px ${W7_MONO}`, '#f5b82e', 'right');
+          }
+          if (isT) {
+            ctx.setLineDash([4, 3]);
+            ctx.strokeStyle = '#34d399';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(cx + 2, cy + 2, cw - 4, ch - 4);
+            ctx.setLineDash([]);
+            w7Text(ctx, 'OPTIMAL', cx + cw - 8, cy + 30, `700 8px ${W7_PIX}`, '#34d399', 'right');
+          }
+        }
+      }
+
+      // ---- detail panel (right)
+      const rx = x0 + lw + 12;
+      const rw = W - lw - 12;
+      const rh = ch * rowsN + gap * (rowsN - 1);
+      w10Box(ctx, rx, top, rw, rh, NET_PANEL, NET_LINE);
+      if (openCat < 0) {
+        w7Text(ctx, 'MENU', rx + 12, top + 20, `700 9px ${W7_PIX}`, NET_CYAN);
+        w7Text(ctx, 'Pick a category on the left.', rx + 12, top + 46, `600 13px ${W7_HEAD}`, 'rgba(220,218,226,0.75)');
+        w7Text(
+          ctx,
+          tier === 0 ? 'Labels give no hint — you must guess.' : 'Follow the scent of the labels and keywords.',
+          rx + 12,
+          top + 66,
+          `500 11px "Space Grotesk", sans-serif`,
+          'rgba(220,218,226,0.5)'
+        );
+      } else {
+        const hov = hover === 'back';
+        w10Box(ctx, rx + 8, top + 8, 62, 22, hov ? NET_PANEL_2 : NET_BG, NET_LINE);
+        w7Text(ctx, '◀ BACK', rx + 39, top + 23, `700 9px ${W7_PIX}`, 'rgba(220,218,226,0.85)', 'center');
+        hits.push({ x: rx + 8, y: top + 8, w: 62, h: 22, id: 'back', n: 0 });
+        const crumb =
+          tier >= 2
+            ? `Settings › ${ISC_CATS[openCat].name}${task.done ? ` › ${ISC_CATS[task.cat].items[task.item]}` : ''}`
+            : tier === 1
+              ? `Settings › ${ISC_CATS[openCat].name}`
+              : catLabel(openCat, 0);
+        ctx.font = `600 11px ${W7_MONO}`;
+        w7Text(ctx, w10Fit(ctx, crumb, rw - 90), rx + 80, top + 24, `600 11px ${W7_MONO}`, tier >= 2 ? W7_TEAL : 'rgba(220,218,226,0.7)');
+        const ih = Math.max(34, Math.min(54, (rh - 50 - gap * 2) / 3));
+        const iw = (rw - 24 - gap) / 2;
+        for (let k = 0; k < ISC_CATS[openCat].items.length; k += 1) {
+          const ix = rx + 8 + (k % 2) * (iw + gap);
+          const iy = top + 40 + Math.floor(k / 2) * (ih + gap);
+          const isTarget = openCat === task.cat && k === task.item;
+          const ihov = hover === 'item' && hoverN === k;
+          w10Box(
+            ctx,
+            ix,
+            iy,
+            iw,
+            ih,
+            ihov ? NET_PANEL_2 : NET_BG,
+            task.done && isTarget ? '#34d399' : xOn && isTarget ? 'rgba(52,211,153,0.6)' : NET_LINE,
+            task.done && isTarget ? 2 : 1
+          );
+          ctx.font = `600 12px "Space Grotesk", sans-serif`;
+          w7Text(ctx, w10Fit(ctx, ISC_CATS[openCat].items[k], iw - 16), ix + 8, iy + ih / 2 + 4, `600 12px "Space Grotesk", sans-serif`, '#ffffff');
+          hits.push({ x: ix, y: iy, w: iw, h: ih, id: 'item', n: k });
+        }
+      }
+      if (task.done) {
+        w7Text(
+          ctx,
+          `✓ FOUND IN ${task.clicks} CLICKS · ${elapsed.toFixed(1)}s · OPTIMAL 2`,
+          rx + rw / 2,
+          top + rh - 10,
+          `700 10px ${W7_MONO}`,
+          '#34d399',
+          'center'
+        );
+      } else if (flash.until > now) {
+        w7Text(ctx, flash.text, rx + rw / 2, top + rh - 10, `700 11px ${W7_PIX}`, flash.col, 'center');
+      }
+
+      // ---- telemetry
+      w7Text(
+        ctx,
+        `CLICKS ${task.clicks} / OPT 2   BACKTRACKS ${backtracks}   TASKS SOLVED ${solved}   SCENT ${tier === 0 ? 'NONE' : tier === 1 ? 'WEAK' : 'STRONG'}`,
+        18,
+        h - 14,
+        `600 12px ${W7_MONO}`,
+        'rgba(220,218,226,0.85)'
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`CLICKS ${task.clicks}/2 · BACKTRACKS ${backtracks} · SOLVED ${solved}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 41: RECOGNITION OVER RECALL (type a memorised code vs click a visible recipe)
+   ============================================================================ */
+type RorIcon = 'arrow' | 'firearrow' | 'flask' | 'bomb' | 'lantern';
+const ROR_ING: Record<string, { name: string; color: string }> = {
+  WS: { name: 'Wood Shaft', color: '#b08968' },
+  IC: { name: 'Ice Crystal', color: '#67e8f9' },
+  FT: { name: 'Feather', color: '#e5e7eb' },
+  RH: { name: 'Red Herb', color: '#f45b7a' },
+  SW: { name: 'Spring Water', color: '#38bdf8' },
+  GP: { name: 'Gunpowder', color: '#9ca3af' },
+  AD: { name: 'Ash Dust', color: '#a8a29e' },
+  MB: { name: 'Moon Bloom', color: '#c084fc' },
+  LO: { name: 'Lamp Oil', color: '#f5b82e' },
+};
+const ROR_ING_KEYS = Object.keys(ROR_ING);
+const ROR_RECIPES: { id: string; name: string; need: Record<string, number>; icon: RorIcon; color: string }[] = [
+  { id: 'frost', name: 'Frost Arrow', need: { WS: 1, IC: 2, FT: 1 }, icon: 'arrow', color: '#67e8f9' },
+  { id: 'elixir', name: 'Health Elixir', need: { RH: 2, SW: 1, MB: 1 }, icon: 'flask', color: '#f45b7a' },
+  { id: 'smoke', name: 'Smoke Bomb', need: { GP: 1, AD: 2, SW: 1 }, icon: 'bomb', color: '#a8a29e' },
+  { id: 'fire', name: 'Fire Arrow', need: { WS: 1, FT: 1, LO: 2 }, icon: 'firearrow', color: '#f5b82e' },
+  { id: 'mana', name: 'Mana Draught', need: { MB: 2, SW: 2, IC: 1 }, icon: 'flask', color: '#c084fc' },
+  { id: 'lantern', name: 'Ember Lantern', need: { LO: 1, AD: 1, GP: 1 }, icon: 'lantern', color: '#fb923c' },
+];
+const rorCode = (need: Record<string, number>) =>
+  Object.entries(need)
+    .map(([k, v]) => `${k}${v}`)
+    .join('+');
+
+const rorDrawIcon = (ctx: CanvasRenderingContext2D, kind: RorIcon, cx: number, cy: number, s: number, col: string) => {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.strokeStyle = col;
+  ctx.fillStyle = col;
+  ctx.lineWidth = 2;
+  if (kind === 'arrow' || kind === 'firearrow') {
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.5, s * 0.5);
+    ctx.lineTo(s * 0.4, -s * 0.4);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(s * 0.5, -s * 0.5);
+    ctx.lineTo(s * 0.12, -s * 0.38);
+    ctx.lineTo(s * 0.38, -s * 0.12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.5, s * 0.5);
+    ctx.lineTo(-s * 0.5, s * 0.2);
+    ctx.moveTo(-s * 0.5, s * 0.5);
+    ctx.lineTo(-s * 0.2, s * 0.5);
+    ctx.moveTo(-s * 0.32, s * 0.32);
+    ctx.lineTo(-s * 0.32, s * 0.08);
+    ctx.moveTo(-s * 0.32, s * 0.32);
+    ctx.lineTo(-s * 0.08, s * 0.32);
+    ctx.stroke();
+    if (kind === 'firearrow') {
+      ctx.fillStyle = '#fb923c';
+      ctx.beginPath();
+      ctx.moveTo(s * 0.55, -s * 0.55);
+      ctx.lineTo(s * 0.3, -s * 0.62);
+      ctx.lineTo(s * 0.45, -s * 0.78);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(s * 0.5, -s * 0.2, 3, 3);
+      ctx.fillRect(s * 0.2, -s * 0.56, 3, 3);
+    }
+  } else if (kind === 'flask') {
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.14, -s * 0.5);
+    ctx.lineTo(-s * 0.14, -s * 0.18);
+    ctx.lineTo(-s * 0.42, s * 0.42);
+    ctx.lineTo(s * 0.42, s * 0.42);
+    ctx.lineTo(s * 0.14, -s * 0.18);
+    ctx.lineTo(s * 0.14, -s * 0.5);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.globalAlpha = 0.55;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.3, s * 0.2);
+    ctx.lineTo(-s * 0.42, s * 0.42);
+    ctx.lineTo(s * 0.42, s * 0.42);
+    ctx.lineTo(s * 0.3, s * 0.2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillRect(-s * 0.2, -s * 0.56, s * 0.4, 3);
+  } else if (kind === 'bomb') {
+    ctx.beginPath();
+    ctx.arc(0, s * 0.12, s * 0.38, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 0.35;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.moveTo(s * 0.22, -s * 0.2);
+    ctx.quadraticCurveTo(s * 0.4, -s * 0.5, s * 0.1, -s * 0.55);
+    ctx.stroke();
+    ctx.fillStyle = '#f5b82e';
+    ctx.fillRect(s * 0.04, -s * 0.62, 6, 6);
+  } else {
+    ctx.strokeRect(-s * 0.26, -s * 0.2, s * 0.52, s * 0.62);
+    ctx.beginPath();
+    ctx.arc(0, -s * 0.2, s * 0.26, Math.PI, 0);
+    ctx.stroke();
+    ctx.fillRect(-s * 0.32, s * 0.42, s * 0.64, 3);
+    ctx.globalAlpha = 0.6;
+    ctx.fillStyle = '#f5b82e';
+    ctx.fillRect(-s * 0.14, -s * 0.02, s * 0.28, s * 0.32);
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+};
+
+const RecognitionLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scaf = params.hints ?? 100;
+  const propsRef = useRef({ enabled, scaf, xray, onReadout });
+  propsRef.current = { enabled, scaf, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    type Mode = 'recall' | 'recog';
+    const stats: Record<Mode, { n: number; t: number; err: number }> = {
+      recall: { n: 0, t: 0, err: 0 },
+      recog: { n: 0, t: 0, err: 0 },
+    };
+    let order = 0;
+    let orderStart = performance.now();
+    let penalty = 0;
+    let have: Record<string, number> = {};
+    let input = '';
+    let flash = { text: '', until: 0, col: '#f45b7a' };
+    let nextAt = 0;
+    let peekUntil = 0;
+    let hits: W10Hit[] = [];
+    let hover = '';
+    let hoverN = -1;
+    let curMode: Mode = 'recog';
+    let lastRecipe = -1;
+
+    const newOrder = (now: number) => {
+      let r = 0;
+      do {
+        r = Math.floor(Math.random() * ROR_RECIPES.length);
+      } while (r === lastRecipe);
+      lastRecipe = r;
+      order = r;
+      orderStart = now;
+      penalty = 0;
+      input = '';
+      nextAt = 0;
+      peekUntil = 0;
+      have = {};
+      ROR_ING_KEYS.forEach((k) => {
+        have[k] = Math.floor(Math.random() * 4);
+      });
+      Object.entries(ROR_RECIPES[r].need).forEach(([k, v]) => {
+        have[k] = Math.max(have[k], v + Math.floor(Math.random() * 2));
+      });
+    };
+    newOrder(performance.now());
+
+    const succeed = (now: number) => {
+      const el = (now - orderStart) / 1000 + penalty;
+      const s = stats[curMode];
+      s.n += 1;
+      s.t += el;
+      flash = { text: `CRAFTED ✓ ${ROR_RECIPES[order].name} · ${el.toFixed(1)}s`, until: now + 900, col: '#34d399' };
+      nextAt = now + 900;
+      soundEngine.playPresetSnap();
+    };
+    const fail = (now: number, text: string) => {
+      stats[curMode].err += 1;
+      flash = { text, until: now + 1100, col: '#f45b7a' };
+      soundEngine.playKnobTick(0.25);
+    };
+    const consume = (rid: number) => {
+      Object.entries(ROR_RECIPES[rid].need).forEach(([k, v]) => {
+        have[k] = Math.max(0, have[k] - v);
+      });
+    };
+
+    const submitCode = (now: number) => {
+      const code = input.toUpperCase().replace(/[\s-]/g, '+');
+      input = '';
+      if (!code) return;
+      const hit = ROR_RECIPES.findIndex((r) => rorCode(r.need) === code);
+      if (hit === order) succeed(now);
+      else if (hit >= 0) {
+        consume(hit);
+        fail(now, `WRONG ITEM CRAFTED: ${ROR_RECIPES[hit].name}`);
+      } else fail(now, `UNKNOWN CODE "${code}"`);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (curMode !== 'recall' || nextAt > 0) return;
+      if (e.code === 'Enter') {
+        e.preventDefault();
+        submitCode(performance.now());
+      } else if (e.code === 'Backspace') {
+        e.preventDefault();
+        input = input.slice(0, -1);
+      } else if (e.key.length === 1 && /[A-Za-z0-9+\-]/.test(e.key) && input.length < 24) {
+        e.preventDefault();
+        input += e.key.toUpperCase();
+        soundEngine.playKnobTick(0.55);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    const onClick = (id: string, n: number) => {
+      const now = performance.now();
+      if (nextAt > 0) return;
+      if (id === 'peek') {
+        peekUntil = now + 2000;
+        penalty += 6;
+        fail(now, 'MANUAL OPENED · +6s · RECALL FAILED');
+        flash.until = now + 2000;
+      } else if (id === 'craft') {
+        const rec = ROR_RECIPES[n];
+        const lacking = Object.entries(rec.need).some(([k, v]) => have[k] < v);
+        if (lacking) {
+          fail(now, `MISSING INGREDIENTS FOR ${rec.name.toUpperCase()}`);
+        } else if (n === order) {
+          succeed(now);
+        } else {
+          consume(n);
+          fail(now, `WRONG ITEM CRAFTED: ${rec.name}`);
+        }
+      }
+    };
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id, n) => {
+        hover = id;
+        hoverN = n;
+      },
+      onClick
+    );
+
+    let rafId = 0;
+    let frame = 0;
+    const loop = (now: number) => {
+      const { enabled: on, scaf: sc, xray: xOn, onReadout: report } = propsRef.current;
+      const hint = on ? sc / 100 : 0;
+      const mode: Mode = hint >= 0.2 ? 'recog' : 'recall';
+      if (mode !== curMode) {
+        curMode = mode;
+        input = '';
+      }
+      if (nextAt > 0 && now >= nextAt) newOrder(now);
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · RECOGNITION OVER RECALL',
+        'ABILITY CRAFTING STATION',
+        mode === 'recall' ? 'Recall the exact recipe code from memory.' : 'Scan the recipe book and click the match.'
+      );
+      hits = [];
+      const rec = ROR_RECIPES[order];
+      const x0 = 14;
+      const W = w - 28;
+      const elapsed = (now - orderStart) / 1000 + penalty;
+
+      // ---- order bar
+      const obY = 90;
+      const obH = 40;
+      w10Box(ctx, x0, obY, W, obH, NET_PANEL, nextAt > 0 ? '#34d399' : NET_LINE);
+      w7Text(ctx, 'ORDER', x0 + 12, obY + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      w7Text(ctx, `Craft: ${rec.name}`, x0 + 12, obY + 34, `700 17px ${W7_HEAD}`, '#ffffff');
+      w7Text(ctx, `${elapsed.toFixed(1)}s`, x0 + W - 12, obY + 28, `700 16px ${W7_MONO}`, elapsed > 12 ? '#f45b7a' : elapsed > 5 ? '#f5b82e' : 'rgba(220,218,226,0.85)', 'right');
+      const modeCol = mode === 'recall' ? '#f45b7a' : '#34d399';
+      w7Text(ctx, mode === 'recall' ? 'PURE RECALL' : 'RECOGNITION', x0 + W - 12, obY + 14, `700 8px ${W7_PIX}`, modeCol, 'right');
+
+      let top = obY + obH + 10;
+      // ---- X-Ray cognitive load strip
+      if (xOn) {
+        const sh = 62;
+        w10Box(ctx, x0, top, W, sh, NET_BG, 'rgba(6,182,212,0.5)');
+        const colW = (W - 20) / 2;
+        const drawLoad = (cx: number, m: Mode) => {
+          const act = mode === m;
+          const col = m === 'recall' ? '#f45b7a' : '#34d399';
+          ctx.globalAlpha = act ? 1 : 0.4;
+          w7Text(
+            ctx,
+            m === 'recall' ? 'RECALL: Memory Retrieval' : 'RECOGNITION: Visual Scan',
+            cx,
+            top + 16,
+            `700 11px ${W7_MONO}`,
+            col
+          );
+          const pips = m === 'recall' ? 7 : 1;
+          for (let i = 0; i < 7; i += 1) {
+            ctx.fillStyle = i < pips ? col : NET_PANEL_2;
+            ctx.fillRect(cx + i * 14, top + 24, 10, 8);
+          }
+          w7Text(ctx, 'working memory', cx + 7 * 14 + 4, top + 31, `500 8px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+          const s = stats[m];
+          const avg = s.n > 0 ? (s.t / s.n).toFixed(1) : '—';
+          w7Text(ctx, `AVG ${avg}s · ${s.err} ERR · ${s.n} CRAFTED`, cx, top + 50, `600 10px ${W7_MONO}`, 'rgba(220,218,226,0.85)');
+          ctx.globalAlpha = 1;
+        };
+        drawLoad(x0 + 10, 'recall');
+        drawLoad(x0 + 10 + colW, 'recog');
+        top += sh + 10;
+      }
+      const bottom = h - 32;
+
+      // ---- inventory column (right)
+      const invW = Math.min(170, Math.floor(W * 0.24));
+      const mainW = W - invW - 10;
+      const ix = x0 + mainW + 10;
+      w10Box(ctx, ix, top, invW, bottom - top, NET_PANEL, NET_LINE);
+      w7Text(ctx, 'INVENTORY', ix + 10, top + 18, `700 9px ${W7_PIX}`, NET_CYAN);
+      const rowH = Math.min(24, (bottom - top - 34) / ROR_ING_KEYS.length);
+      ROR_ING_KEYS.forEach((k, i) => {
+        const yy = top + 38 + i * rowH;
+        ctx.fillStyle = ROR_ING[k].color;
+        ctx.fillRect(ix + 10, yy - 8, 8, 8);
+        ctx.font = `500 11px "Space Grotesk", sans-serif`;
+        w7Text(ctx, w10Fit(ctx, ROR_ING[k].name, invW - 62), ix + 24, yy, `500 11px "Space Grotesk", sans-serif`, 'rgba(220,218,226,0.85)');
+        w7Text(ctx, `×${have[k]}`, ix + invW - 10, yy, `700 11px ${W7_MONO}`, have[k] === 0 ? 'rgba(220,218,226,0.3)' : '#ffffff', 'right');
+      });
+
+      if (mode === 'recall') {
+        // ---- bare command box
+        const bh = 56;
+        w10Box(ctx, x0, top, mainW, bh, NET_BG, nextAt > 0 ? '#34d399' : '#f45b7a', 2);
+        w7Text(ctx, '> CRAFT', x0 + 12, top + 22, `700 9px ${W7_PIX}`, '#f45b7a');
+        const caret = Math.floor(now / 450) % 2 === 0 ? '▌' : ' ';
+        ctx.font = `700 18px ${W7_MONO}`;
+        if (input.length === 0) {
+          w7Text(
+            ctx,
+            w10Fit(ctx, 'Type exact recipe code, e.g. AB1+CD2+EF1', mainW - 28),
+            x0 + 12,
+            top + 44,
+            `500 13px ${W7_MONO}`,
+            'rgba(220,218,226,0.28)'
+          );
+        } else {
+          w7Text(ctx, w10Fit(ctx, input + caret, mainW - 28), x0 + 12, top + 44, `700 18px ${W7_MONO}`, '#ffffff');
+        }
+        const hy = top + bh + 14;
+        w7Text(ctx, 'ENTER to submit · BACKSPACE to edit · no recipe book, no icons, no hints.', x0 + 4, hy, `500 11px "Space Grotesk", sans-serif`, 'rgba(220,218,226,0.55)');
+        // peek button
+        const pw = 190;
+        const pyy = hy + 14;
+        w10Box(ctx, x0, pyy, pw, 28, hover === 'peek' ? NET_PANEL_2 : NET_BG, NET_LINE);
+        w7Text(ctx, 'PEEK AT MANUAL  (+6s)', x0 + pw / 2, pyy + 18, `700 9px ${W7_PIX}`, 'rgba(220,218,226,0.7)', 'center');
+        hits.push({ x: x0, y: pyy, w: pw, h: 28, id: 'peek', n: 0 });
+        if (peekUntil > now) {
+          w10Box(ctx, x0 + pw + 12, pyy, Math.min(300, mainW - pw - 12), 28, NET_PANEL, '#f5b82e');
+          w7Text(ctx, `${rec.name}: ${rorCode(rec.need)}`, x0 + pw + 24, pyy + 18, `700 12px ${W7_MONO}`, '#f5b82e');
+        }
+        if (xOn) {
+          w7Text(
+            ctx,
+            `CODE LENGTH ${rorCode(rec.need).length} chars · ${Object.keys(rec.need).length} ingredient tokens to retrieve · 0 cues on screen`,
+            x0 + 4,
+            pyy + 50,
+            `500 10px ${W7_MONO}`,
+            '#f45b7a'
+          );
+        }
+      } else {
+        // ---- recipe grid
+        const cols = mainW > 560 ? 3 : 2;
+        const rowsN = Math.ceil(ROR_RECIPES.length / cols);
+        const gap = 8;
+        const cw = (mainW - gap * (cols - 1)) / cols;
+        const chh = Math.max(64, Math.min(150, (bottom - top - gap * (rowsN - 1)) / rowsN));
+        ROR_RECIPES.forEach((r, i) => {
+          const cx = x0 + (i % cols) * (cw + gap);
+          const cy = top + Math.floor(i / cols) * (chh + gap);
+          const hov = hover === 'craft' && hoverN === i;
+          const isOrder = i === order;
+          const canCraft = Object.entries(r.need).every(([k, v]) => have[k] >= v);
+          w10Box(ctx, cx, cy, cw, chh, hov ? NET_PANEL_2 : NET_PANEL, xOn && isOrder ? '#34d399' : NET_LINE, xOn && isOrder ? 2 : 1);
+          hits.push({ x: cx, y: cy, w: cw, h: chh, id: 'craft', n: i });
+          let textX = cx + 10;
+          if (hint >= 0.45) {
+            w10Box(ctx, cx + 8, cy + 8, 40, 40, NET_BG, NET_LINE);
+            rorDrawIcon(ctx, r.icon, cx + 28, cy + 28, 32, r.color);
+            textX = cx + 56;
+          }
+          ctx.font = `700 13px ${W7_HEAD}`;
+          w7Text(ctx, w10Fit(ctx, r.name, cx + cw - textX - 8), textX, cy + 24, `700 13px ${W7_HEAD}`, '#ffffff');
+          if (hint >= 0.9) {
+            w7Text(ctx, canCraft ? 'READY' : 'MISSING', textX, cy + 40, `700 8px ${W7_PIX}`, canCraft ? '#34d399' : '#f45b7a');
+          }
+          if (hint >= 0.7) {
+            const entries = Object.entries(r.need);
+            const lh = Math.min(17, (chh - 62) / entries.length);
+            entries.forEach(([k, v], j) => {
+              const yy = cy + 66 + j * lh;
+              ctx.fillStyle = ROR_ING[k].color;
+              ctx.fillRect(cx + 10, yy - 7, 7, 7);
+              ctx.font = `500 10px "Space Grotesk", sans-serif`;
+              if (hint >= 0.9) {
+                const ok = have[k] >= v;
+                w7Text(ctx, w10Fit(ctx, ROR_ING[k].name, cw - 100), cx + 22, yy, `500 10px "Space Grotesk", sans-serif`, 'rgba(220,218,226,0.85)');
+                w7Text(ctx, `${have[k]} / ${v}`, cx + cw - 10, yy, `700 10px ${W7_MONO}`, ok ? '#34d399' : '#f45b7a', 'right');
+              } else {
+                w7Text(ctx, w10Fit(ctx, `${ROR_ING[k].name} ×${v}`, cw - 34), cx + 22, yy, `500 10px "Space Grotesk", sans-serif`, 'rgba(220,218,226,0.85)');
+              }
+            });
+          }
+          if (hint >= 0.9 && chh >= 100) {
+            w7Text(ctx, 'HAVE / NEED', cx + cw - 10, cy + 40, `500 7px ${W7_MONO}`, 'rgba(220,218,226,0.4)', 'right');
+          }
+          if (xOn && isOrder) w7Text(ctx, 'TARGET', cx + cw - 8, cy + 16, `700 8px ${W7_PIX}`, '#34d399', 'right');
+        });
+        if (xOn) {
+          w7Text(
+            ctx,
+            `${ROR_RECIPES.length} candidates visible · 0 codes to memorise · ${hint >= 0.9 ? 'full' : hint >= 0.7 ? 'partial' : hint >= 0.45 ? 'icons only' : 'names only'} scaffolding`,
+            x0 + 4,
+            bottom + 12,
+            `500 10px ${W7_MONO}`,
+            '#34d399'
+          );
+        }
+      }
+
+      if (flash.until > now) {
+        w7Text(ctx, flash.text, x0 + mainW / 2, bottom - 4 - (mode === 'recog' && xOn ? 16 : 0), `700 12px ${W7_PIX}`, flash.col, 'center');
+      }
+
+      const cur = stats[mode];
+      const avg = cur.n > 0 ? cur.t / cur.n : 0;
+      w7Text(
+        ctx,
+        `AVG CRAFT TIME ${cur.n > 0 ? avg.toFixed(1) : '—'}s   ERRORS ${cur.err}   MODE ${mode === 'recall' ? 'RECALL' : 'RECOGNITION'}`,
+        18,
+        h - 14,
+        `600 12px ${W7_MONO}`,
+        mode === 'recall' ? '#f45b7a' : '#34d399'
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`${cur.n > 0 ? avg.toFixed(1) : '—'}s AVG · ${cur.err} ERR · ${mode === 'recall' ? 'RECALL' : 'RECOGNITION'}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', onKeyDown);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 42: WAYFINDING (identical corridors vs layered environmental cues)
+   ============================================================================ */
+const WFY_T = 56; // px per tile
+const WFY_CW = 11; // maze cells
+const WFY_CH = 8;
+const WFY_W = WFY_CW * 2 + 1;
+const WFY_H = WFY_CH * 2 + 1;
+const WFY_M_PER_TILE = 4;
+const WFY_VIS = 700; // px radius within which a tall landmark is readable
+const WFY_DISTRICTS = [
+  { name: 'AZURE', col: '#38bdf8' },
+  { name: 'MAGENTA', col: '#e879f9' },
+  { name: 'VERDANT', col: '#34d399' },
+  { name: 'EMBER', col: '#fb923c' },
+];
+const WFY_DIRS = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+];
+
+interface WfyMaze {
+  grid: Uint8Array; // 1 = wall
+  dist: Int16Array; // path distance (tiles) to exit, -1 for walls
+  start: { tx: number; ty: number };
+  exit: { tx: number; ty: number };
+  landmarks: { tx: number; ty: number; kind: number }[];
+}
+const wfyDistrict = (tx: number, ty: number) => (ty < WFY_H / 2 ? 0 : 2) + (tx < WFY_W / 2 ? 0 : 1);
+const wfyBfs = (grid: Uint8Array, sx: number, sy: number): Int16Array => {
+  const d = new Int16Array(WFY_W * WFY_H).fill(-1);
+  const q: number[] = [sy * WFY_W + sx];
+  d[sy * WFY_W + sx] = 0;
+  for (let qi = 0; qi < q.length; qi += 1) {
+    const cur = q[qi];
+    const cx = cur % WFY_W;
+    const cy = Math.floor(cur / WFY_W);
+    for (const [dx, dy] of WFY_DIRS) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || ny < 0 || nx >= WFY_W || ny >= WFY_H) continue;
+      const ni = ny * WFY_W + nx;
+      if (grid[ni] === 1 || d[ni] >= 0) continue;
+      d[ni] = d[cur] + 1;
+      q.push(ni);
+    }
+  }
+  return d;
+};
+const wfyGenerate = (seed: number): WfyMaze => {
+  const rnd = w10Rand(seed);
+  const grid = new Uint8Array(WFY_W * WFY_H).fill(1);
+  const seen = new Uint8Array(WFY_CW * WFY_CH);
+  const stack: number[] = [0];
+  seen[0] = 1;
+  grid[1 * WFY_W + 1] = 0;
+  while (stack.length) {
+    const cur = stack[stack.length - 1];
+    const cx = cur % WFY_CW;
+    const cy = Math.floor(cur / WFY_CW);
+    const opts: number[][] = [];
+    for (const [dx, dy] of WFY_DIRS) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx >= 0 && ny >= 0 && nx < WFY_CW && ny < WFY_CH && !seen[ny * WFY_CW + nx]) opts.push([nx, ny, dx, dy]);
+    }
+    if (!opts.length) {
+      stack.pop();
+      continue;
+    }
+    const [nx, ny, dx, dy] = opts[Math.floor(rnd() * opts.length)];
+    grid[(cy * 2 + 1 + dy) * WFY_W + (cx * 2 + 1 + dx)] = 0;
+    grid[(ny * 2 + 1) * WFY_W + (nx * 2 + 1)] = 0;
+    seen[ny * WFY_CW + nx] = 1;
+    stack.push(ny * WFY_CW + nx);
+  }
+  // braid: knock out some interior walls so the maze has loops (the "walk in circles" trap)
+  for (let ty = 1; ty < WFY_H - 1; ty += 1) {
+    for (let tx = 1; tx < WFY_W - 1; tx += 1) {
+      const wallBetween = (tx % 2 === 1) !== (ty % 2 === 1);
+      if (wallBetween && grid[ty * WFY_W + tx] === 1 && rnd() < 0.13) grid[ty * WFY_W + tx] = 0;
+    }
+  }
+  // start in a random cell, exit = farthest cell by path length
+  const sx = 1 + 2 * Math.floor(rnd() * WFY_CW);
+  const sy = 1 + 2 * Math.floor(rnd() * WFY_CH);
+  const fromStart = wfyBfs(grid, sx, sy);
+  let best = -1;
+  let ex = sx;
+  let ey = sy;
+  for (let cy = 0; cy < WFY_CH; cy += 1) {
+    for (let cx = 0; cx < WFY_CW; cx += 1) {
+      const tx = cx * 2 + 1;
+      const ty = cy * 2 + 1;
+      const dv = fromStart[ty * WFY_W + tx];
+      if (dv > best) {
+        best = dv;
+        ex = tx;
+        ey = ty;
+      }
+    }
+  }
+  const dist = wfyBfs(grid, ex, ey);
+  // one landmark per district: the junction cell closest to the district centre
+  const landmarks: WfyMaze['landmarks'] = [];
+  for (let d = 0; d < 4; d += 1) {
+    const cxT = (d % 2 === 0 ? 0.25 : 0.75) * WFY_W;
+    const cyT = (d < 2 ? 0.25 : 0.75) * WFY_H;
+    let bs = Infinity;
+    let bx = sx;
+    let by = sy;
+    for (let cy = 0; cy < WFY_CH; cy += 1) {
+      for (let cx = 0; cx < WFY_CW; cx += 1) {
+        const tx = cx * 2 + 1;
+        const ty = cy * 2 + 1;
+        if (wfyDistrict(tx, ty) !== d) continue;
+        if ((tx === sx && ty === sy) || (tx === ex && ty === ey)) continue;
+        let open = 0;
+        for (const [dx, dy] of WFY_DIRS) if (grid[(ty + dy) * WFY_W + tx + dx] === 0) open += 1;
+        const sc = Math.hypot(tx - cxT, ty - cyT) + (open >= 3 ? 0 : 3);
+        if (sc < bs) {
+          bs = sc;
+          bx = tx;
+          by = ty;
+        }
+      }
+    }
+    landmarks.push({ tx: bx, ty: by, kind: d });
+  }
+  return { grid, dist, start: { tx: sx, ty: sy }, exit: { tx: ex, ty: ey }, landmarks };
+};
+
+const WayfindingLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cues = params.cues ?? 100;
+  const propsRef = useRef({ enabled, cues, xray, onReadout });
+  propsRef.current = { enabled, cues, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const keys = attachNetKeys();
+    let seed = 1000 + Math.floor(Math.random() * 9000);
+    let maze = wfyGenerate(seed);
+    const pos = { x: 0, y: 0 };
+    const trail: { x: number; y: number }[] = [];
+    let route: { x: number; y: number }[] = [];
+    let marker: { x: number; y: number; t: number } | null = null;
+    let traveled = 0;
+    let pathLen = 0;
+    let exits = 0;
+    let banner = { text: '', until: 0 };
+    let lastDirX = 1;
+    let lastDirY = 0;
+    let vp = { x: 0, y: 84, w: 100, h: 100 };
+    let cam = { x: 0, y: 0 };
+
+    const tileCenter = (tx: number, ty: number) => ({ x: (tx + 0.5) * WFY_T, y: (ty + 0.5) * WFY_T });
+    const place = () => {
+      const c = tileCenter(maze.start.tx, maze.start.ty);
+      pos.x = c.x;
+      pos.y = c.y;
+      trail.length = 0;
+      trail.push({ x: c.x, y: c.y });
+      route = [];
+      traveled = 0;
+      pathLen = maze.dist[maze.start.ty * WFY_W + maze.start.tx] * WFY_T;
+    };
+    place();
+
+    const wallAt = (tx: number, ty: number) => tx < 0 || ty < 0 || tx >= WFY_W || ty >= WFY_H || maze.grid[ty * WFY_W + tx] === 1;
+    const R = 13;
+    const blocked = (px: number, py: number) => {
+      const x0 = Math.floor((px - R) / WFY_T);
+      const x1 = Math.floor((px + R) / WFY_T);
+      const y0 = Math.floor((py - R) / WFY_T);
+      const y1 = Math.floor((py + R) / WFY_T);
+      for (let ty = y0; ty <= y1; ty += 1) for (let tx = x0; tx <= x1; tx += 1) if (wallAt(tx, ty)) return true;
+      return false;
+    };
+
+    const pathTo = (gx: number, gy: number) => {
+      const sx = Math.floor(pos.x / WFY_T);
+      const sy = Math.floor(pos.y / WFY_T);
+      if (wallAt(gx, gy)) return [] as { x: number; y: number }[];
+      const prev = new Int32Array(WFY_W * WFY_H).fill(-2);
+      const q = [sy * WFY_W + sx];
+      prev[sy * WFY_W + sx] = -1;
+      for (let qi = 0; qi < q.length; qi += 1) {
+        const cur = q[qi];
+        if (cur === gy * WFY_W + gx) break;
+        const cx = cur % WFY_W;
+        const cy = Math.floor(cur / WFY_W);
+        for (const [dx, dy] of WFY_DIRS) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (wallAt(nx, ny)) continue;
+          const ni = ny * WFY_W + nx;
+          if (prev[ni] !== -2) continue;
+          prev[ni] = cur;
+          q.push(ni);
+        }
+      }
+      const out: { x: number; y: number }[] = [];
+      let cur = gy * WFY_W + gx;
+      if (prev[cur] === -2) return out;
+      while (cur !== -1 && cur !== sy * WFY_W + sx) {
+        out.push(tileCenter(cur % WFY_W, Math.floor(cur / WFY_W)));
+        cur = prev[cur];
+      }
+      return out.reverse();
+    };
+
+    const onDown = (e: PointerEvent) => {
+      const r = canvas.getBoundingClientRect();
+      const sx = e.clientX - r.left;
+      const sy = e.clientY - r.top;
+      if (sy < vp.y || sy > vp.y + vp.h) return;
+      const wx = sx - vp.x + cam.x;
+      const wy = sy - vp.y + cam.y;
+      const p = pathTo(Math.floor(wx / WFY_T), Math.floor(wy / WFY_T));
+      if (p.length) {
+        route = p;
+        marker = { x: wx, y: wy, t: performance.now() };
+        soundEngine.playKnobTick(0.6);
+      }
+    };
+    canvas.style.cursor = 'crosshair';
+    canvas.style.touchAction = 'none';
+    canvas.addEventListener('pointerdown', onDown);
+
+    const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+    let rafId = 0;
+    let frame = 0;
+    let last = performance.now();
+
+    const drawStatue = (kind: number, x: number, y: number, col: string, a: number) => {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.globalAlpha = a;
+      // ground shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.beginPath();
+      ctx.ellipse(6, 10, 20, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = NET_PANEL_2;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2;
+      ctx.fillRect(-18, 2, 36, 12);
+      ctx.strokeRect(-18, 2, 36, 12);
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      if (kind === 0) {
+        // obelisk
+        ctx.moveTo(-8, 2);
+        ctx.lineTo(-5, -34);
+        ctx.lineTo(0, -44);
+        ctx.lineTo(5, -34);
+        ctx.lineTo(8, 2);
+      } else if (kind === 1) {
+        // ring
+        ctx.arc(0, -18, 16, 0, Math.PI * 2);
+        ctx.arc(0, -18, 8, 0, Math.PI * 2, true);
+      } else if (kind === 2) {
+        // diamond crystal
+        ctx.moveTo(0, -46);
+        ctx.lineTo(14, -22);
+        ctx.lineTo(0, 0);
+        ctx.lineTo(-14, -22);
+      } else {
+        // flame tower
+        ctx.moveTo(-10, 2);
+        ctx.lineTo(-10, -22);
+        ctx.lineTo(-4, -22);
+        ctx.lineTo(0, -46);
+        ctx.lineTo(4, -22);
+        ctx.lineTo(10, -22);
+        ctx.lineTo(10, 2);
+      }
+      ctx.closePath();
+      ctx.fill('evenodd');
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    };
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { enabled: on, cues: cv, xray: xOn, onReadout: report } = propsRef.current;
+      const c = on ? cv / 100 : 0;
+      const aTrim = clamp(c / 0.3, 0, 1);
+      const aChev = clamp((c - 0.25) / 0.35, 0, 1);
+      const aLm = clamp((c - 0.4) / 0.3, 0, 1);
+      const aBeacon = clamp((c - 0.55) / 0.4, 0, 1);
+
+      // ---- movement
+      const ax = keys.axis();
+      let mx = ax.dx;
+      let my = ax.dy;
+      if (mx !== 0 || my !== 0) {
+        route = [];
+        const l = Math.hypot(mx, my);
+        mx /= l;
+        my /= l;
+      } else if (route.length) {
+        const tgt = route[0];
+        const dxr = tgt.x - pos.x;
+        const dyr = tgt.y - pos.y;
+        const d = Math.hypot(dxr, dyr);
+        if (d < 6) route.shift();
+        else {
+          mx = dxr / d;
+          my = dyr / d;
+        }
+      }
+      const speed = 210;
+      if (mx !== 0 || my !== 0) {
+        lastDirX = mx;
+        lastDirY = my;
+        const nx = pos.x + mx * speed * dt;
+        const ny = pos.y + my * speed * dt;
+        const ox = pos.x;
+        const oy = pos.y;
+        if (!blocked(nx, pos.y)) pos.x = nx;
+        if (!blocked(pos.x, ny)) pos.y = ny;
+        traveled += Math.hypot(pos.x - ox, pos.y - oy);
+        const lt = trail[trail.length - 1];
+        if (Math.hypot(pos.x - lt.x, pos.y - lt.y) > 10) {
+          trail.push({ x: pos.x, y: pos.y });
+          if (trail.length > 1800) trail.shift();
+        }
+      }
+
+      // ---- exit check
+      const exitC = tileCenter(maze.exit.tx, maze.exit.ty);
+      if (Math.hypot(pos.x - exitC.x, pos.y - exitC.y) < WFY_T * 0.5) {
+        exits += 1;
+        const direct = Math.round((Math.min(1, pathLen / Math.max(traveled, 1)) * 100));
+        banner = { text: `EXIT REACHED · ${direct}% DIRECT · NEW CITADEL`, until: now + 1800 };
+        soundEngine.playPresetSnap();
+        seed += 1;
+        maze = wfyGenerate(seed);
+        place();
+      }
+
+      // ---- canvas + viewport
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · WAYFINDING',
+        'CITADEL PLAZA — NO MINIMAP',
+        'Reach the Citadel Exit. WASD / Arrows to walk, or click to auto-walk.'
+      );
+      vp = { x: 0, y: 84, w, h: Math.max(60, h - 84 - 26) };
+      const WW = WFY_W * WFY_T;
+      const WH = WFY_H * WFY_T;
+      cam.x = WW <= vp.w ? (WW - vp.w) / 2 : clamp(pos.x - vp.w / 2, 0, WW - vp.w);
+      cam.y = WH <= vp.h ? (WH - vp.h) / 2 : clamp(pos.y - vp.h / 2, 0, WH - vp.h);
+      const sxOf = (x: number) => x - cam.x + vp.x;
+      const syOf = (y: number) => y - cam.y + vp.y;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(vp.x, vp.y, vp.w, vp.h);
+      ctx.clip();
+      ctx.fillStyle = '#0d0d11';
+      ctx.fillRect(vp.x, vp.y, vp.w, vp.h);
+
+      const tx0 = Math.max(0, Math.floor(cam.x / WFY_T));
+      const tx1 = Math.min(WFY_W - 1, Math.floor((cam.x + vp.w) / WFY_T));
+      const ty0 = Math.max(0, Math.floor(cam.y / WFY_T));
+      const ty1 = Math.min(WFY_H - 1, Math.floor((cam.y + vp.h) / WFY_T));
+      for (let ty = ty0; ty <= ty1; ty += 1) {
+        for (let tx = tx0; tx <= tx1; tx += 1) {
+          const px = sxOf(tx * WFY_T);
+          const py = syOf(ty * WFY_T);
+          const dcol = WFY_DISTRICTS[wfyDistrict(tx, ty)].col;
+          if (maze.grid[ty * WFY_W + tx] === 1) {
+            ctx.fillStyle = '#2d2d35';
+            ctx.fillRect(px, py, WFY_T, WFY_T);
+            ctx.fillStyle = '#3a3a44';
+            ctx.fillRect(px, py, WFY_T, 4);
+            if (aTrim > 0) {
+              ctx.globalAlpha = 0.85 * aTrim;
+              ctx.strokeStyle = dcol;
+              ctx.lineWidth = 3;
+              ctx.strokeRect(px + 4.5, py + 4.5, WFY_T - 9, WFY_T - 9);
+              ctx.fillStyle = dcol;
+              ctx.fillRect(px, py, WFY_T, 4);
+              ctx.globalAlpha = 1;
+            }
+          } else {
+            ctx.fillStyle = '#18181d';
+            ctx.fillRect(px, py, WFY_T, WFY_T);
+            if (aTrim > 0) {
+              ctx.globalAlpha = 0.11 * aTrim;
+              ctx.fillStyle = dcol;
+              ctx.fillRect(px, py, WFY_T, WFY_T);
+              ctx.globalAlpha = 1;
+            }
+            ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(px + 0.5, py + 0.5, WFY_T - 1, WFY_T - 1);
+          }
+        }
+      }
+
+      // ---- leading chevrons: follow the true downhill path from the player's tile
+      const ptx = Math.floor(pos.x / WFY_T);
+      const pty = Math.floor(pos.y / WFY_T);
+      const chevrons: { x: number; y: number; dx: number; dy: number }[] = [];
+      {
+        let cx = ptx;
+        let cy = pty;
+        for (let i = 0; i < 10; i += 1) {
+          const dcur = maze.dist[cy * WFY_W + cx];
+          if (dcur <= 0) break;
+          let bx = cx;
+          let by = cy;
+          for (const [dx, dy] of WFY_DIRS) {
+            const nx = cx + dx;
+            const ny = cy + dy;
+            if (wallAt(nx, ny)) continue;
+            if (maze.dist[ny * WFY_W + nx] === dcur - 1) {
+              bx = nx;
+              by = ny;
+              break;
+            }
+          }
+          chevrons.push({ x: (cx + 0.5) * WFY_T, y: (cy + 0.5) * WFY_T, dx: bx - cx, dy: by - cy });
+          cx = bx;
+          cy = by;
+        }
+      }
+      if (aChev > 0) {
+        chevrons.forEach((ch, i) => {
+          if (i === 0) return;
+          const a = aChev * (1 - i / 11) * 0.9;
+          ctx.save();
+          ctx.translate(sxOf(ch.x), syOf(ch.y));
+          ctx.rotate(Math.atan2(ch.dy, ch.dx));
+          ctx.strokeStyle = `rgba(245,184,46,${a})`;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(-7, -9);
+          ctx.lineTo(5, 0);
+          ctx.lineTo(-7, 9);
+          ctx.stroke();
+          ctx.restore();
+        });
+      }
+
+      // ---- exit archway
+      {
+        const ex = sxOf(exitC.x);
+        const ey = syOf(exitC.y);
+        const dEx = Math.hypot(pos.x - exitC.x, pos.y - exitC.y);
+        const nearA = clamp(1 - (dEx - WFY_T * 1.2) / (WFY_T * 2), 0, 1);
+        const a = Math.max(aBeacon > 0 ? 1 : 0, nearA);
+        if (a > 0) {
+          ctx.globalAlpha = a;
+          ctx.fillStyle = aBeacon > 0 ? 'rgba(245,184,46,0.35)' : 'rgba(220,218,226,0.14)';
+          ctx.fillRect(ex - 20, ey - 20, 40, 40);
+          ctx.strokeStyle = aBeacon > 0 ? '#f5b82e' : 'rgba(220,218,226,0.7)';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(ex - 18, ey + 20);
+          ctx.lineTo(ex - 18, ey - 4);
+          ctx.arc(ex, ey - 4, 18, Math.PI, 0);
+          ctx.lineTo(ex + 18, ey + 20);
+          ctx.stroke();
+          w7Text(ctx, 'EXIT', ex, ey + 14, `700 9px ${W7_PIX}`, aBeacon > 0 ? '#f5b82e' : 'rgba(220,218,226,0.8)', 'center');
+          ctx.globalAlpha = 1;
+        }
+      }
+
+      // ---- click marker
+      if (marker && now - marker.t < 900) {
+        const f = (now - marker.t) / 900;
+        ctx.strokeStyle = `rgba(20,184,166,${1 - f})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(sxOf(marker.x), syOf(marker.y), 6 + f * 14, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // ---- X-Ray: breadcrumb + sightlines (under the player)
+      if (xOn) {
+        // sightline fan
+        const rays = 96;
+        const maxR = 420;
+        ctx.beginPath();
+        for (let i = 0; i <= rays; i += 1) {
+          const ang = (i / rays) * Math.PI * 2;
+          const dx = Math.cos(ang);
+          const dy = Math.sin(ang);
+          let d = 0;
+          while (d < maxR && !blocked2(pos.x + dx * d, pos.y + dy * d)) d += 7;
+          const qx = sxOf(pos.x + dx * d);
+          const qy = syOf(pos.y + dy * d);
+          if (i === 0) ctx.moveTo(qx, qy);
+          else ctx.lineTo(qx, qy);
+        }
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(6,182,212,0.08)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(6,182,212,0.45)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        // breadcrumb
+        if (trail.length > 1) {
+          ctx.beginPath();
+          trail.forEach((p, i) => {
+            if (i === 0) ctx.moveTo(sxOf(p.x), syOf(p.y));
+            else ctx.lineTo(sxOf(p.x), syOf(p.y));
+          });
+          ctx.strokeStyle = 'rgba(245,184,46,0.85)';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      }
+
+      // ---- player
+      {
+        const px = sxOf(pos.x);
+        const py = syOf(pos.y);
+        ctx.fillStyle = 'rgba(0,0,0,0.4)';
+        ctx.fillRect(px - R + 2, py - R + 3, R * 2, R * 2);
+        ctx.fillStyle = W7_TEAL;
+        ctx.fillRect(px - R + 3, py - R + 3, R * 2 - 6, R * 2 - 6);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(px - R + 3, py - R + 3, R * 2 - 6, R * 2 - 6);
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + lastDirX * 14, py + lastDirY * 14);
+        ctx.stroke();
+      }
+
+      // ---- fog of darkness (only a pool of light around the player)
+      {
+        const px = sxOf(pos.x);
+        const py = syOf(pos.y);
+        const g = ctx.createRadialGradient(px, py, 90, px, py, 400);
+        g.addColorStop(0, 'rgba(9,9,12,0)');
+        g.addColorStop(1, 'rgba(9,9,12,0.93)');
+        ctx.fillStyle = g;
+        ctx.fillRect(vp.x, vp.y, vp.w, vp.h);
+      }
+
+      // ---- golden beacon pooling from the exit archway (punches through the fog)
+      if (aBeacon > 0) {
+        const ex = sxOf(exitC.x);
+        const ey = syOf(exitC.y);
+        const flick = 0.92 + 0.08 * Math.sin(now / 260);
+        const rad = 620 * aBeacon * flick;
+        ctx.globalCompositeOperation = 'lighter';
+        const g = ctx.createRadialGradient(ex, ey, 10, ex, ey, rad);
+        g.addColorStop(0, `rgba(245,184,46,${0.55 * aBeacon})`);
+        g.addColorStop(0.35, `rgba(245,150,40,${0.22 * aBeacon})`);
+        g.addColorStop(1, 'rgba(245,150,40,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(vp.x, vp.y, vp.w, vp.h);
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      // ---- landmarks (tall statues read over the walls)
+      let activeLm = 0;
+      if (aLm > 0) {
+        maze.landmarks.forEach((lm) => {
+          const lc = tileCenter(lm.tx, lm.ty);
+          const d = Math.hypot(pos.x - lc.x, pos.y - lc.y);
+          if (d > WFY_VIS) return;
+          const sx = sxOf(lc.x);
+          const sy = syOf(lc.y);
+          if (sx < vp.x - 40 || sx > vp.x + vp.w + 40 || sy < vp.y - 60 || sy > vp.y + vp.h + 40) return;
+          activeLm += 1;
+          drawStatue(lm.kind, sx, sy, WFY_DISTRICTS[lm.kind].col, aLm * (0.6 + 0.4 * (1 - d / WFY_VIS)));
+        });
+      }
+
+      // ---- X-Ray: landmark visibility cones + exit reach
+      if (xOn) {
+        maze.landmarks.forEach((lm) => {
+          const lc = tileCenter(lm.tx, lm.ty);
+          const d = Math.hypot(pos.x - lc.x, pos.y - lc.y);
+          const col = WFY_DISTRICTS[lm.kind].col;
+          const lx = sxOf(lc.x);
+          const ly = syOf(lc.y);
+          ctx.strokeStyle = col;
+          ctx.globalAlpha = 0.35;
+          ctx.setLineDash([5, 5]);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(lx, ly, WFY_VIS, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 1;
+          if (d <= WFY_VIS) {
+            const px = sxOf(pos.x);
+            const py = syOf(pos.y);
+            const ang = Math.atan2(ly - py, lx - px);
+            const spread = 0.12;
+            ctx.fillStyle = col;
+            ctx.globalAlpha = aLm > 0 ? 0.16 : 0.06;
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+            ctx.lineTo(px + Math.cos(ang - spread) * d, py + Math.sin(ang - spread) * d);
+            ctx.lineTo(px + Math.cos(ang + spread) * d, py + Math.sin(ang + spread) * d);
+            ctx.closePath();
+            ctx.fill();
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = col;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+            ctx.lineTo(lx, ly);
+            ctx.stroke();
+            w7Text(ctx, `${WFY_DISTRICTS[lm.kind].name} ${Math.round(d / WFY_T * WFY_M_PER_TILE)}m ${aLm > 0 ? 'VISIBLE' : 'NO STATUE'}`, lx, ly - 52, `700 9px ${W7_MONO}`, col, 'center');
+          }
+        });
+        if (aBeacon > 0) {
+          ctx.setLineDash([6, 4]);
+          ctx.strokeStyle = 'rgba(245,184,46,0.6)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(sxOf(exitC.x), syOf(exitC.y), 620 * aBeacon, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+      ctx.restore();
+
+      // ---- HUD (pinned)
+      if (banner.until > now) {
+        const bw = Math.min(vp.w - 40, 420);
+        w10Box(ctx, w / 2 - bw / 2, vp.y + 14, bw, 32, 'rgba(9,9,12,0.92)', '#f5b82e', 2);
+        w7Text(ctx, banner.text, w / 2, vp.y + 35, `700 11px ${W7_PIX}`, '#f5b82e', 'center');
+      }
+      const distM = Math.max(0, maze.dist[pty * WFY_W + ptx]) * WFY_M_PER_TILE;
+      const direct = Math.round(Math.min(1, pathLen / Math.max(traveled, 1)) * 100);
+      w7Text(
+        ctx,
+        `EXITS ${exits}   DISTANCE TO EXIT ${distM} m   LANDMARKS ${activeLm}${xOn ? `   DIRECTNESS ${direct}%` : ''}`,
+        18,
+        h - 8,
+        `600 12px ${W7_MONO}`,
+        'rgba(220,218,226,0.85)'
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`EXITS ${exits} · ${distM}m · LANDMARKS ${activeLm}`);
+      rafId = requestAnimationFrame(loop);
+    };
+
+    // sightline probe uses the live maze
+    const blocked2 = (px: number, py: number) => wallAt(Math.floor(px / WFY_T), Math.floor(py / WFY_T));
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      keys.detach();
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.style.cursor = 'default';
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 43: IDEMPOTENCY (retried requests double-charge vs request-key replay)
+   ============================================================================ */
+const IDM_ONE_WAY = 520; // ms a packet spends on the wire, each direction
+const IDM_TIMEOUT = 1350; // client retries if no ACK arrives within this
+const IDM_MAX_ATTEMPTS = 5;
+const IDM_START_GOLD = 500;
+
+const IdempotencyLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rate = params.rate ?? 50;
+  const propsRef = useRef({ enabled, rate, xray, onReadout });
+  propsRef.current = { enabled, rate, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    type Action = 'buy' | 'claim';
+    interface Receipt {
+      ok: boolean;
+      delta: number;
+      balance: number;
+      text: string;
+    }
+    interface Req {
+      id: number;
+      action: Action;
+      key: string;
+      sentAt: number;
+      attempts: number;
+      state: 'pending' | 'acked' | 'gaveup';
+      execs: number;
+      firstDelta: number;
+    }
+    interface Pkt {
+      kind: 'req' | 'ack';
+      reqId: number;
+      t0: number;
+      drop: boolean;
+      dropAt: number;
+      attempt: number;
+      handled: boolean;
+      receipt?: Receipt;
+      replay: boolean;
+    }
+    interface KeyRow {
+      key: string;
+      action: Action;
+      result: string;
+      hits: number;
+      lastHit: number;
+    }
+    interface LedgerRow {
+      t: number;
+      text: string;
+      kind: 'ok' | 'dupe' | 'blocked' | 'reject';
+    }
+    interface Burst {
+      t: number;
+      frac: number;
+      lane: 0 | 1;
+      text: string;
+      col: string;
+    }
+
+    let serverWallet = IDM_START_GOLD;
+    let expected = IDM_START_GOLD;
+    let clientWallet = IDM_START_GOLD;
+    let swordsServer = 0;
+    let swordsClient = 0;
+    let nextId = 1;
+    const reqs = new Map<number, Req>();
+    let pkts: Pkt[] = [];
+    const keyTable: KeyRow[] = [];
+    const ledger: LedgerRow[] = [];
+    let bursts: Burst[] = [];
+    let blockedCount = 0;
+    let doubleCharges = 0;
+    let toast = { text: '', until: 0, col: '#34d399' };
+    let hits: W10Hit[] = [];
+    let hover = '';
+    let modeOn = true;
+    let rateNow = 0.5;
+    let laneGeom = { x0: 0, x1: 0, y0: 0, y1: 0 };
+
+    const hex4 = () => Math.floor(Math.random() * 0xffff).toString(16).padStart(4, '0');
+    const label = (a: Action) => (a === 'buy' ? 'BUY SWORD' : 'CLAIM DAILY');
+    const pushLedger = (text: string, kind: LedgerRow['kind'], now: number) => {
+      ledger.unshift({ t: now, text, kind });
+      if (ledger.length > 40) ledger.pop();
+    };
+
+    const sendReq = (rq: Req, now: number) => {
+      rq.sentAt = now;
+      rq.attempts += 1;
+      const dropped = Math.random() < rateNow * 0.3;
+      pkts.push({
+        kind: 'req',
+        reqId: rq.id,
+        t0: now,
+        drop: dropped,
+        dropAt: 0.35 + Math.random() * 0.3,
+        attempt: rq.attempts - 1,
+        handled: false,
+        replay: false,
+      });
+    };
+    const sendAck = (rq: Req, receipt: Receipt, now: number, replay: boolean) => {
+      pkts.push({
+        kind: 'ack',
+        reqId: rq.id,
+        t0: now,
+        drop: Math.random() < rateNow,
+        dropAt: 0.35 + Math.random() * 0.3,
+        attempt: rq.attempts - 1,
+        handled: false,
+        receipt,
+        replay,
+      });
+    };
+    const pendingCount = () => {
+      let n = 0;
+      reqs.forEach((r) => {
+        if (r.state === 'pending') n += 1;
+      });
+      return n;
+    };
+
+    const execute = (rq: Req, now: number): Receipt => {
+      rq.execs += 1;
+      let delta = 0;
+      let text = '';
+      let ok = true;
+      if (rq.action === 'buy') {
+        if (serverWallet >= 100) {
+          delta = -100;
+          swordsServer += 1;
+          text = 'Sword granted · -100g';
+        } else {
+          ok = false;
+          text = 'Rejected · not enough gold';
+        }
+      } else {
+        delta = 50;
+        text = 'Daily reward · +50g';
+      }
+      serverWallet += delta;
+      if (rq.execs === 1) {
+        expected += delta;
+        rq.firstDelta = delta;
+        pushLedger(`#${rq.id} ${label(rq.action)} ${delta === 0 ? 'rejected' : `${delta > 0 ? '+' : ''}${delta}g`}`, ok ? 'ok' : 'reject', now);
+      } else if (delta !== 0) {
+        doubleCharges += 1;
+        pushLedger(`#${rq.id} ${label(rq.action)} EXECUTED AGAIN ${delta > 0 ? '+' : ''}${delta}g (retry #${rq.execs - 1})`, 'dupe', now);
+        bursts.push({ t: now, frac: 0.97, lane: 0, text: `DOUBLE ${delta > 0 ? '+' : ''}${delta}g`, col: '#f45b7a' });
+        soundEngine.playHit(0.8, 0.5, false);
+      } else {
+        pushLedger(`#${rq.id} retry re-executed, rejected (no gold)`, 'reject', now);
+      }
+      return { ok, delta, balance: serverWallet, text };
+    };
+
+    const serverReceive = (pkt: Pkt, now: number) => {
+      const rq = reqs.get(pkt.reqId);
+      if (!rq) return;
+      if (propsRef.current.enabled) {
+        const row = keyTable.find((k) => k.key === rq.key);
+        if (row) {
+          row.hits += 1;
+          row.lastHit = now;
+          blockedCount += 1;
+          pushLedger(`#${rq.id} ${rq.key} duplicate → replayed cached receipt`, 'blocked', now);
+          bursts.push({ t: now, frac: 0.97, lane: 0, text: 'BLOCKED · REPLAY', col: NET_CYAN });
+          soundEngine.playKnobTick(0.9);
+          const cached: Receipt = { ok: true, delta: rq.firstDelta, balance: serverWallet, text: `${row.result} (cached)` };
+          sendAck(rq, cached, now, true);
+          return;
+        }
+        const receipt = execute(rq, now);
+        keyTable.unshift({ key: rq.key, action: rq.action, result: receipt.text, hits: 0, lastHit: 0 });
+        if (keyTable.length > 30) keyTable.pop();
+        sendAck(rq, receipt, now, false);
+      } else {
+        const receipt = execute(rq, now);
+        sendAck(rq, receipt, now, false);
+      }
+    };
+
+    const clientReceive = (pkt: Pkt, now: number) => {
+      const rq = reqs.get(pkt.reqId);
+      if (!rq || !pkt.receipt) return;
+      if (rq.state === 'acked') return;
+      rq.state = 'acked';
+      clientWallet = pkt.receipt.balance;
+      if (rq.action === 'buy' && pkt.receipt.delta < 0) swordsClient += 1;
+      toast = {
+        text: `${label(rq.action)} → ${pkt.receipt.text}`,
+        until: now + 1600,
+        col: pkt.receipt.ok ? '#34d399' : '#f5b82e',
+      };
+    };
+
+    const act = (a: Action, now: number) => {
+      if (pendingCount() >= 6) return;
+      const rq: Req = {
+        id: nextId,
+        action: a,
+        key: `req_${hex4()}`,
+        sentAt: now,
+        attempts: 0,
+        state: 'pending',
+        execs: 0,
+        firstDelta: 0,
+      };
+      nextId += 1;
+      reqs.set(rq.id, rq);
+      if (reqs.size > 24) {
+        const firstKey = reqs.keys().next().value;
+        if (firstKey !== undefined && reqs.get(firstKey)?.state !== 'pending') reqs.delete(firstKey);
+      }
+      sendReq(rq, now);
+      soundEngine.playKnobTick(0.7);
+    };
+    const resetShop = () => {
+      serverWallet = IDM_START_GOLD;
+      expected = IDM_START_GOLD;
+      clientWallet = IDM_START_GOLD;
+      swordsServer = 0;
+      swordsClient = 0;
+      keyTable.length = 0;
+      ledger.length = 0;
+      pkts = [];
+      bursts = [];
+      reqs.forEach((r) => {
+        if (r.state === 'pending') r.state = 'gaveup';
+      });
+      soundEngine.playPresetSnap();
+    };
+
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id) => {
+        hover = id;
+      },
+      (id) => {
+        const now = performance.now();
+        if (id === 'buy') act('buy', now);
+        else if (id === 'claim') act('claim', now);
+        else if (id === 'reset') resetShop();
+      }
+    );
+
+    let rafId = 0;
+    let frame = 0;
+    const loop = (now: number) => {
+      const { enabled: on, rate: rt, xray: xOn, onReadout: report } = propsRef.current;
+      modeOn = on;
+      rateNow = rt / 100;
+
+      // ---- simulate
+      const survivors: Pkt[] = [];
+      pkts.forEach((p) => {
+        const f = (now - p.t0) / IDM_ONE_WAY;
+        if (p.drop && f >= p.dropAt) {
+          bursts.push({ t: now, frac: p.kind === 'req' ? p.dropAt : 1 - p.dropAt, lane: p.kind === 'req' ? 0 : 1, text: '✗ LOST', col: '#6b7280' });
+          return;
+        }
+        if (f >= 1) {
+          if (p.kind === 'req') serverReceive(p, now);
+          else clientReceive(p, now);
+          return;
+        }
+        survivors.push(p);
+      });
+      pkts = survivors;
+      reqs.forEach((rq) => {
+        if (rq.state === 'pending' && now - rq.sentAt > IDM_TIMEOUT) {
+          if (rq.attempts >= IDM_MAX_ATTEMPTS) rq.state = 'gaveup';
+          else sendReq(rq, now);
+        }
+      });
+      bursts = bursts.filter((b) => now - b.t < 900);
+
+      // ---- draw
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · IDEMPOTENCY',
+        'FLAKY-NETWORK IN-GAME SHOP',
+        on ? 'Every request carries an Idempotency-Key — retries are replayed, not re-run.' : 'Dropped ACKs make the client retry — and the server runs it again.'
+      );
+      hits = [];
+      const x0 = 14;
+      const W = w - 28;
+      const topY = 90;
+      const bandH = Math.max(190, Math.min(240, h * 0.4));
+      const gap = 10;
+      const cW = Math.floor(W * 0.3);
+      const lnW = Math.floor(W * 0.3) - gap * 2;
+      const sW = W - cW - lnW - gap * 2;
+      const cX = x0;
+      const lnX = cX + cW + gap;
+      const sX = lnX + lnW + gap;
+
+      // CLIENT CARD
+      w10Box(ctx, cX, topY, cW, bandH, NET_PANEL, NET_LINE);
+      w7Text(ctx, 'PLAYER · SHOP UI', cX + 10, topY + 18, `700 9px ${W7_PIX}`, NET_CYAN);
+      const rbw = 78;
+      w10Box(ctx, cX + cW - rbw - 8, topY + 7, rbw, 18, hover === 'reset' ? NET_PANEL_2 : NET_BG, NET_LINE);
+      w7Text(ctx, 'RESET SHOP', cX + cW - rbw / 2 - 8, topY + 19, `700 7px ${W7_PIX}`, 'rgba(220,218,226,0.65)', 'center');
+      hits.push({ x: cX + cW - rbw - 8, y: topY + 7, w: rbw, h: 18, id: 'reset', n: 0 });
+      w7Text(ctx, `${clientWallet}g`, cX + 10, topY + 56, `700 30px ${W7_HEAD}`, '#f5b82e');
+      w7Text(ctx, `WALLET · SWORDS ×${swordsClient}`, cX + 10, topY + 72, `600 9px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+      const bw = cW - 20;
+      const bh = 32;
+      const b1y = topY + 84;
+      const b2y = b1y + bh + 8;
+      const pend = pendingCount();
+      [
+        { id: 'buy', y: b1y, text: 'BUY SWORD (-100g)', col: NET_CYAN },
+        { id: 'claim', y: b2y, text: 'CLAIM DAILY (+50g)', col: '#34d399' },
+      ].forEach((b) => {
+        w10Box(ctx, cX + 10, b.y, bw, bh, hover === b.id ? NET_PANEL_2 : NET_BG, b.col, 2);
+        w7Text(ctx, b.text, cX + 10 + bw / 2, b.y + 21, `700 10px ${W7_PIX}`, b.col, 'center');
+        hits.push({ x: cX + 10, y: b.y, w: bw, h: bh, id: b.id, n: 0 });
+      });
+      w7Text(ctx, pend > 0 ? `${pend} REQUEST${pend > 1 ? 'S' : ''} IN FLIGHT…` : 'IDLE', cX + 10, b2y + bh + 18, `600 9px ${W7_MONO}`, pend > 0 ? '#f5b82e' : 'rgba(220,218,226,0.4)');
+      if (toast.until > now) {
+        ctx.font = `600 10px ${W7_MONO}`;
+        w7Text(ctx, w10Fit(ctx, toast.text, cW - 20), cX + 10, topY + bandH - 8, `600 10px ${W7_MONO}`, toast.col);
+      }
+
+      // NETWORK LANE
+      w10Box(ctx, lnX, topY, lnW, bandH, NET_BG, NET_LINE);
+      w7Text(ctx, 'FLAKY NETWORK', lnX + lnW / 2, topY + 18, `700 9px ${W7_PIX}`, 'rgba(220,218,226,0.6)', 'center');
+      const L0 = lnX + 14;
+      const L1 = lnX + lnW - 14;
+      const laneY0 = topY + bandH * 0.4;
+      const laneY1 = topY + bandH * 0.72;
+      laneGeom = { x0: L0, x1: L1, y0: laneY0, y1: laneY1 };
+      [laneY0, laneY1].forEach((ly, i) => {
+        ctx.strokeStyle = NET_LINE;
+        ctx.setLineDash([4, 5]);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(L0, ly);
+        ctx.lineTo(L1, ly);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        w7Text(ctx, i === 0 ? 'REQUEST →' : '← ACK', i === 0 ? L0 : L1, ly + (i === 0 ? -34 : 22), `600 8px ${W7_MONO}`, 'rgba(220,218,226,0.35)', i === 0 ? 'left' : 'right');
+      });
+      pkts.forEach((p) => {
+        const f = clamp01((now - p.t0) / IDM_ONE_WAY);
+        const isReq = p.kind === 'req';
+        const x = isReq ? L0 + f * (L1 - L0) : L1 - f * (L1 - L0);
+        const y = isReq ? laneY0 : laneY1;
+        const rq = reqs.get(p.reqId);
+        const retry = isReq && p.attempt > 0;
+        const col = !isReq ? (p.replay ? NET_CYAN : '#34d399') : retry ? '#f5b82e' : '#e5e7eb';
+        ctx.fillStyle = col;
+        ctx.fillRect(x - 6, y - 6, 12, 12);
+        ctx.font = `600 8px ${W7_MONO}`;
+        const tag = isReq
+          ? `${retry ? `RETRY ${p.attempt} ` : ''}${modeOn && rq ? rq.key : label(rq?.action ?? 'buy').split(' ')[0]}`
+          : p.replay
+            ? 'ACK (cached)'
+            : 'ACK';
+        w7Text(ctx, tag, x, y + (isReq ? 20 : -12), `600 8px ${W7_MONO}`, col, 'center');
+      });
+      bursts.forEach((b) => {
+        const a = 1 - (now - b.t) / 900;
+        const x = laneGeom.x0 + b.frac * (laneGeom.x1 - laneGeom.x0);
+        const y = (b.lane === 0 ? laneGeom.y0 : laneGeom.y1) - 16 - (1 - a) * 18;
+        ctx.globalAlpha = Math.max(0, a);
+        w7Text(ctx, b.text, Math.min(Math.max(x, lnX + 40), lnX + lnW - 40), y, `700 9px ${W7_MONO}`, b.col, 'center');
+        ctx.globalAlpha = 1;
+      });
+      w7Text(ctx, `ACK DROP ${Math.round(rateNow * 100)}% · REQ DROP ${Math.round(rateNow * 30)}%`, lnX + lnW / 2, topY + bandH - 10, `600 8px ${W7_MONO}`, 'rgba(220,218,226,0.45)', 'center');
+
+      // SERVER CARD
+      const exact = serverWallet === expected;
+      w10Box(ctx, sX, topY, sW, bandH, NET_PANEL, exact ? NET_LINE : '#f45b7a', exact ? 1 : 2);
+      w7Text(ctx, 'SERVER · AUTHORITATIVE', sX + 10, topY + 18, `700 9px ${W7_PIX}`, NET_CYAN);
+      w7Text(ctx, on ? 'IDEMPOTENCY-KEY: ON' : 'IDEMPOTENCY-KEY: OFF', sX + sW - 10, topY + 18, `700 8px ${W7_PIX}`, on ? NET_CYAN : '#f45b7a', 'right');
+      w7Text(ctx, `${serverWallet}g`, sX + 10, topY + 56, `700 30px ${W7_HEAD}`, exact ? '#ffffff' : '#f45b7a');
+      w7Text(ctx, `WALLET · SWORDS GRANTED ×${swordsServer}`, sX + 10, topY + 72, `600 9px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+      w10Box(ctx, sX + 10, topY + 84, sW - 20, 32, NET_BG, exact ? '#34d399' : '#f45b7a', 2);
+      w7Text(ctx, `INTEGRITY: ${exact ? 'EXACT' : 'CORRUPTED'}`, sX + sW / 2, topY + 105, `700 11px ${W7_PIX}`, exact ? '#34d399' : '#f45b7a', 'center');
+      w7Text(
+        ctx,
+        exact ? 'wallet matches what the player actually asked for' : `should be ${expected}g — off by ${serverWallet - expected > 0 ? '+' : ''}${serverWallet - expected}g`,
+        sX + 10,
+        topY + 134,
+        `500 10px ${W7_MONO}`,
+        exact ? 'rgba(220,218,226,0.5)' : '#f45b7a'
+      );
+      w7Text(ctx, `DUPLICATES BLOCKED ${blockedCount}`, sX + 10, topY + 156, `700 10px ${W7_MONO}`, NET_CYAN);
+      w7Text(ctx, `DOUBLE-CHARGES ${doubleCharges}`, sX + 10, topY + 174, `700 10px ${W7_MONO}`, doubleCharges > 0 ? '#f45b7a' : 'rgba(220,218,226,0.5)');
+      if (xOn) w7Text(ctx, `expected ${expected}g`, sX + sW - 10, topY + 174, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.5)', 'right');
+
+      // BOTTOM BAND: ledger (+ key table in X-Ray)
+      const by = topY + bandH + gap;
+      const bhh = h - 32 - by;
+      const ledW = xOn ? Math.floor(W * 0.46) : W;
+      w10Box(ctx, x0, by, ledW, bhh, NET_PANEL, NET_LINE);
+      w7Text(ctx, 'SERVER LEDGER', x0 + 10, by + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      const rowH = 15;
+      const maxRows = Math.max(0, Math.floor((bhh - 28) / rowH));
+      ctx.font = `500 10px ${W7_MONO}`;
+      for (let i = 0; i < Math.min(maxRows, ledger.length); i += 1) {
+        const e = ledger[i];
+        const col = e.kind === 'dupe' ? '#f45b7a' : e.kind === 'blocked' ? NET_CYAN : e.kind === 'reject' ? '#f5b82e' : 'rgba(220,218,226,0.8)';
+        w7Text(ctx, w10Fit(ctx, e.text, ledW - 20), x0 + 10, by + 34 + i * rowH, `500 10px ${W7_MONO}`, col);
+      }
+      if (ledger.length === 0) w7Text(ctx, 'Press BUY SWORD or CLAIM DAILY…', x0 + 10, by + 34, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.35)');
+
+      if (xOn) {
+        const kx = x0 + ledW + gap;
+        const kw = W - ledW - gap;
+        w10Box(ctx, kx, by, kw, bhh, NET_BG, 'rgba(6,182,212,0.5)');
+        w7Text(ctx, 'IDEMPOTENCY KEY TABLE', kx + 10, by + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+        const c1 = kx + 10;
+        const c2 = kx + Math.floor(kw * 0.27);
+        const c3 = kx + Math.floor(kw * 0.5);
+        w7Text(ctx, 'KEY', c1, by + 32, `700 8px ${W7_MONO}`, 'rgba(220,218,226,0.45)');
+        w7Text(ctx, 'STATUS', c2, by + 32, `700 8px ${W7_MONO}`, 'rgba(220,218,226,0.45)');
+        w7Text(ctx, 'CACHED RESULT', c3, by + 32, `700 8px ${W7_MONO}`, 'rgba(220,218,226,0.45)');
+        if (!on) {
+          w7Text(ctx, 'NO KEY STORE — server is stateless;', kx + 10, by + 54, `600 10px ${W7_MONO}`, '#f45b7a');
+          w7Text(ctx, 'every retry looks like a brand-new request.', kx + 10, by + 70, `600 10px ${W7_MONO}`, '#f45b7a');
+        } else {
+          const krows = Math.max(0, Math.floor((bhh - 48) / rowH));
+          for (let i = 0; i < Math.min(krows, keyTable.length); i += 1) {
+            const k = keyTable[i];
+            const flashHit = k.lastHit > 0 && now - k.lastHit < 700;
+            const yy = by + 48 + i * rowH;
+            if (flashHit) {
+              ctx.fillStyle = 'rgba(6,182,212,0.18)';
+              ctx.fillRect(kx + 4, yy - 11, kw - 8, rowH);
+            }
+            w7Text(ctx, k.key, c1, yy, `600 10px ${W7_MONO}`, NET_CYAN);
+            w7Text(ctx, k.hits > 0 ? `REPLAYED ×${k.hits}` : 'DONE', c2, yy, `700 10px ${W7_MONO}`, k.hits > 0 ? NET_CYAN : '#34d399');
+            ctx.font = `500 10px ${W7_MONO}`;
+            w7Text(ctx, w10Fit(ctx, k.result, kx + kw - c3 - 8), c3, yy, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.75)');
+          }
+          if (keyTable.length === 0) w7Text(ctx, 'empty — no requests seen yet', kx + 10, by + 54, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.35)');
+        }
+      }
+
+      w7Text(
+        ctx,
+        `DUPLICATES BLOCKED ${blockedCount}   DOUBLE-CHARGES ${doubleCharges}   WALLET INTEGRITY ${exact ? 'EXACT' : 'CORRUPTED'}`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        exact ? '#34d399' : '#f45b7a'
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`BLOCKED ${blockedCount} · DOUBLE-CHARGES ${doubleCharges} · ${exact ? 'EXACT' : 'CORRUPTED'}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
    STAGE ROUTER
    ============================================================================ */
 export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
@@ -14476,6 +16542,14 @@ export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
       return <BandwidthLab {...props} />;
     case 'starvation':
       return <StarvationLab {...props} />;
+    case 'information-scent':
+      return <InformationScentLab {...props} />;
+    case 'recognition-over-recall':
+      return <RecognitionLab {...props} />;
+    case 'wayfinding':
+      return <WayfindingLab {...props} />;
+    case 'idempotency':
+      return <IdempotencyLab {...props} />;
     default:
       return <ClientPredictionLab {...props} />;
   }

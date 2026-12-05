@@ -978,6 +978,91 @@ export const BUILT_PROFILER_CONCEPTS: ProfilerConceptModule[] = [
         'Upload debug symbols (PDB/dSYM/DWARF) for every build in CI, capture minidumps with a build ID, attach the last 20 breadcrumbs and GPU/OS metadata, and group crashes by a hash of the symbolicated top frames.',
     },
   },
+  {
+    id: 'blind-review',
+    shortName: 'Blind Review',
+    category: 'production',
+    color: '#F43F5E',
+    stage: 'profiler',
+    params: [
+      { id: 'delta', label: 'Quality Delta', min: 10, max: 100, step: 5, defaultValue: 55, unit: '%' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'When the rewrite is labeled “NEW REWRITE (YOUR PR)” you want it to win — and you keep voting for it even though the old build has cleaner edges and smoother shading. Behind neutral BUILD A / BUILD B labels with the sides reshuffled, your votes suddenly track the pixels.',
+      whyItWorks:
+        'Expectation bias adds a fixed offset to every judgment: a visible label that says “newer” shifts a reviewer’s decision rule toward that build regardless of the evidence. Double-blind review removes the cue — the labels are neutral, left/right placement is randomized per round from a seed, and the true assignment is revealed only after voting. Five binary votes are also a tiny sample (a perfect 5/5 still has p = 0.031 under pure guessing), so the scorecard reports a binomial p-value instead of pretending to certainty.',
+      tryThis:
+        'With Blind Review OFF, vote through five rounds with the labels visible and see how the simulated 200-reviewer panel picks the objectively better OLD build far less often than a blind panel. Turn it ON for a fresh session: judge BUILD A vs BUILD B on edges, banding and floor detail. Lower Quality Delta to 10% to feel the limits of human perception, and enable X-Ray to see the hidden ground truth, the shuffle seed and the bias comparison.',
+      examples: ['Blind A/B texture-compression shootouts', 'Double-blind audio codec ABX tests', 'ITU-R BT.500 subjective video-quality panels', 'Image-quality bake-offs between engine versions'],
+      promptTip:
+        'Build a review harness that hides build names behind neutral labels, randomizes left/right placement from a logged seed every round, collects votes before revealing the assignment, and reports a binomial p-value so tiny panels are not over-read.',
+    },
+  },
+  {
+    id: 'reference-matching-photo-targets',
+    shortName: 'Photo Reference',
+    category: 'production',
+    color: '#F43F5E',
+    stage: 'profiler',
+    params: [
+      { id: 'ev', label: 'CG Exposure', min: -2, max: 2, step: 0.05, defaultValue: -0.8, unit: ' EV', format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} EV` },
+      { id: 'temp', label: 'Key Light Color Temp', min: 3200, max: 8500, step: 100, defaultValue: 4400, unit: 'K' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The CG render on its own looks plausible — but beside the real photo it is visibly too dark and too orange. With the grey ball and chrome ball readouts you stop guessing and dial both until every number turns green, and the CG suddenly sits in the photo’s world.',
+      whyItWorks:
+        'A photographed 18% grey ball is a known linear reflectance of 0.18, which sRGB-encodes to ~118; a chrome ball reveals the light’s direction and specular peak; a color chart pins down white balance. Matching CG radiance (albedo × light × 2^EV × light color) to those measured targets turns subjective “looks right” into numbers: 0.05 EV is ~1.5% in sRGB, and a color temperature mismatch shows up immediately as unequal R·G·B on the grey ball.',
+      tryThis:
+        'With Calibrated Reference Match OFF, try to match the CG to the photo by eye — then switch ON and read the grey ball (target sRGB 118) and chrome peak (target 249). Raise CG Exposure toward 0 EV and move Key Light Color Temp toward 5600K until the status turns green MATCHED ±2%. Enable X-Ray for the synchronized false-color zebra view that proves the luminance match.',
+      examples: ['VFX on-set grey ball / chrome ball HDRI capture', 'Unreal Engine Lighting Reference grey & chrome balls', 'Quixel Megascans color-checker scans'],
+      promptTip:
+        'Shoot an 18% grey ball, chrome ball and a 24-patch color chart on set; in look-dev, sample the CG render at the same locations, report mid-grey luminance, chrome peak and R·G·B balance, and block approval until all three are within ±2%.',
+    },
+  },
+  {
+    id: 'look-development',
+    shortName: 'Look Dev',
+    category: 'production',
+    color: '#F43F5E',
+    stage: 'profiler',
+    params: [
+      { id: 'albedo', label: 'Base Albedo Brightness', min: 10, max: 255, step: 5, defaultValue: 235, unit: ' sRGB' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The crate looks great in the flattering studio rig — then HARSH NOON blows its bright paint out to featureless white and MOONLIGHT makes it glow like a lamp against a dark world. The same material goes wrong the instant the lighting changes.',
+      whyItWorks:
+        'Physically based shading multiplies albedo by incoming light, so an albedo above ~240 sRGB (more reflective than fresh snow) or below ~30 sRGB (darker than charcoal) breaks energy conservation and clips or crushes under extreme lighting. A look-dev turntable cycles standardized lighting rigs and validates every material against that measured albedo range before it enters a level, catching problems in minutes instead of in the nighttime level six weeks later.',
+      tryThis:
+        'With Multi-Rig PBR Look-Dev OFF you only see the studio light, so Base Albedo errors stay hidden. Switch ON and click STUDIO, HARSH NOON, MOONLIGHT and NEON ALLEY. Push Base Albedo past 240 to trip OUT OF RANGE · TOO BRIGHT, or down under 30 for TOO DARK, then enable X-Ray to see out-of-range texels in blue and red plus the active rig’s luma histogram with its clipping spike.',
+      examples: ['Substance Painter PBR albedo validation', 'Unreal Engine Base Color view mode', 'Marmoset Toolbag lighting presets', 'Unity Scene View Validate Albedo'],
+      promptTip:
+        'Add a material validator that rejects base color outside 30–240 sRGB for non-metals, and a turntable viewer with a fixed set of rigs (neutral studio, harsh noon, moonlight, colored neon) that artists must cycle through before signing off an asset.',
+    },
+  },
+  {
+    id: 'playtesting',
+    shortName: 'Playtesting',
+    category: 'production',
+    color: '#F43F5E',
+    stage: 'profiler',
+    params: [
+      { id: 'clarity', label: 'Onboarding / Signpost Clarity', min: 0, max: 100, step: 5, defaultValue: 85, unit: '%' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'As the developer you clear the level in about 80 seconds and call it easy. Watching a cohort of 24 players, a dozen of them wander Room 2 for a minute without finding the hidden switch — and quit.',
+      whyItWorks:
+        'The developer suffers the curse of knowledge: they know where the switch is, so the signpost feels obvious. Observed playtests replace opinion with a funnel — how many players enter each room — plus path traces and dwell time, which reveal the exact room where people stall. Fixing the signpost and replaying the same cohort shows the funnel recover; novices (low insight, low patience) are the canary because they quit first.',
+      tryThis:
+        'With Observed Playtest Cohort OFF, press RUN COHORT and watch only the developer run the level in seconds with “DEV VERDICT: EASY.” Switch ON to stream 24 live player traces, dwell-time frustration and the completion funnel. Drag Onboarding Clarity from 100% down to 0% and watch Room 2 become the choke point, then enable X-Ray for dwell heat clusters, drop-off skulls and per-room completion bars.',
+      examples: ['Valve’s observed playtests', 'Bungie’s Halo 3 playtest heatmaps', 'Steam Next Fest demo funnels'],
+      promptTip:
+        'Instrument every room with enter/exit/death events, record per-player path traces and dwell time, schedule observed playtests with novices every sprint, and read a room-by-room completion funnel before debating a single design opinion.',
+    },
+  },
 ];
 
 export const BUILT_PROFILER_MAP = new Map<string, ProfilerConceptModule>(

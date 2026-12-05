@@ -230,6 +230,30 @@ const SCENE_META: Record<string, { code: string; title: string; hint: string; ac
     hint: 'OFF leaves the 3200 K orange cast — ON applies Kelvin + tint chromatic adaptation so the white card goes neutral (X-Ray: live R / G / B meters on the card)',
     accent: '#6366F1',
   },
+  brdf: {
+    code: 'SCENE · BRDF MODEL',
+    title: 'ENERGY-CONSERVING SPECULAR LOBE',
+    hint: 'Drag to orbit — ON uses Cook-Torrance GGX (peak falls as the lobe widens), OFF uses raw Phong that over-brightens at high roughness (X-Ray: live 3D BRDF lobe + L / N / R rays)',
+    accent: '#EC4899',
+  },
+  'reflection-probes-box-projection': {
+    code: 'SCENE · BOX-PROJECTED PROBE',
+    title: 'CHROME GALLERY',
+    hint: 'Orbit inside the room — OFF samples the cubemap at infinity so light strips slide off the walls, ON box-projects them back (X-Ray: probe AABB + ray/box hits)',
+    accent: '#38BDF8',
+  },
+  'lens-distortion': {
+    code: 'SCENE · LENS DISTORTION',
+    title: 'CALIBRATION HALL',
+    hint: 'Drag to look around — OFF is a perfect pinhole, ON bends straight pillars and floor grid with Brown-Conrady k1 (X-Ray: rectilinear cyan reference grid)',
+    accent: '#6366F1',
+  },
+  'alpha-testing-vs-alpha-blending': {
+    code: 'SCENE · ALPHA TEST VS BLEND',
+    title: 'CUTOUT LATTICE STAR',
+    hint: 'Orbit the overlapping panels — OFF blends unsorted and pops, ON alpha-tests crisp cutouts with zero sorting glitches (X-Ray: depth-write vs overdraw mask)',
+    accent: '#A855F7',
+  },
   'grass-blades': {
     code: 'SCENE · INSTANCED GRASS',
     title: 'WIND-ORB MEADOW',
@@ -243,6 +267,10 @@ const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
   'fft-ocean': { radius: 19, targetY: 0.5 },
   'white-balance': { radius: 9.5, targetY: 0.9 },
   'grass-blades': { radius: 14, targetY: 0.9 },
+  brdf: { radius: 9.5, targetY: 1.9 },
+  'reflection-probes-box-projection': { radius: 3.4, targetY: 1.4 },
+  'lens-distortion': { radius: 6.5, targetY: 1.7 },
+  'alpha-testing-vs-alpha-blending': { radius: 8.6, targetY: 1.9 },
   'hdr-rendering': { radius: 11.5, targetY: 1.9 },
   'image-based-lighting-ibl': { radius: 9.2, targetY: 1.3 },
   'area-lights': { radius: 9.6, targetY: 1.2 },
@@ -9311,6 +9339,1023 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         return on
           ? `Grass Blades ${count} · Draw Calls 1 · Wind Gust ${gust.toFixed(2)}`
           : 'Grass Blades 0 (hidden) · Draw Calls 0 · bare terrain';
+      };
+    } else if (conceptId === 'brdf') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x07070c);
+      floorGrid.visible = false;
+      hemi.intensity = 0.28;
+      keyLight.intensity = 1.1;
+
+      const SPH = new THREE.Vector3(-1.15, 1.75, 0);
+      const SPH_R = 1.15;
+      const LOBE_O = new THREE.Vector3(2.2, 2.35, 0);
+      const NT = 40;
+      const NP = 72;
+      const LOG_REF = Math.log(1 + 3e4);
+
+      const stagePlate = new THREE.Mesh(
+        new THREE.CylinderGeometry(4.4, 4.7, 0.3, 64),
+        new THREE.MeshStandardMaterial({ color: 0x15151d, roughness: 0.8, metalness: 0.1 })
+      );
+      stagePlate.position.y = -0.15;
+      stagePlate.receiveShadow = true;
+      scene.add(stagePlate);
+
+      // Hero sphere: hand-written BRDF — Cook-Torrance GGX (ON) vs un-normalised Blinn-Phong (OFF)
+      const heroU = {
+        uLightPos: { value: new THREE.Vector3(5, 5, 5) },
+        uAlbedo: { value: new THREE.Vector3(0.95, 0.62, 0.2) },
+        uRough: { value: 0.35 },
+        uMetal: { value: 0.2 },
+        uGGX: { value: 1 },
+      };
+      const heroMat = new THREE.ShaderMaterial({
+        uniforms: heroU,
+        vertexShader: `
+          varying vec3 vN;
+          varying vec3 vP;
+          void main() {
+            vec4 w = modelMatrix * vec4(position, 1.0);
+            vP = w.xyz;
+            vN = normalize(mat3(modelMatrix) * normal);
+            gl_Position = projectionMatrix * viewMatrix * w;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uLightPos;
+          uniform vec3 uAlbedo;
+          uniform float uRough, uMetal, uGGX;
+          varying vec3 vN;
+          varying vec3 vP;
+          const float PI = 3.14159265;
+          vec3 skyCol(vec3 d) {
+            float t = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
+            return mix(vec3(0.03, 0.03, 0.05), vec3(0.45, 0.55, 0.8), pow(t, 1.5));
+          }
+          void main() {
+            vec3 N = normalize(vN);
+            vec3 V = normalize(cameraPosition - vP);
+            vec3 L = normalize(uLightPos - vP);
+            vec3 H = normalize(L + V);
+            float NL = max(dot(N, L), 0.0);
+            float NV = max(dot(N, V), 1e-3);
+            float NH = max(dot(N, H), 0.0);
+            float VH = max(dot(V, H), 0.0);
+            float a = max(uRough * uRough, 0.003);
+            float a2 = a * a;
+            vec3 F0 = mix(vec3(0.04), uAlbedo, uMetal);
+            vec3 col;
+            if (uGGX > 0.5) {
+              // Cook-Torrance: D * F * G / (4 NL NV)
+              float dd = NH * NH * (a2 - 1.0) + 1.0;
+              float D = a2 / (PI * dd * dd);
+              vec3 F = F0 + (1.0 - F0) * pow(1.0 - VH, 5.0);
+              float k = a * 0.5;
+              float G = (NL / (NL * (1.0 - k) + k)) * (NV / (NV * (1.0 - k) + k));
+              vec3 spec = min(D * F * G / max(4.0 * NL * NV, 1e-3), vec3(60.0));
+              vec3 kd = (1.0 - F) * (1.0 - uMetal);
+              col = (kd * uAlbedo / PI + spec) * NL * 3.6;
+            } else {
+              // Legacy un-normalised Blinn-Phong: peak stays 1.6 no matter how wide the lobe gets
+              float shin = 2.0 + pow(1.0 - uRough, 3.0) * 400.0;
+              vec3 sc = mix(vec3(1.0), uAlbedo, uMetal);
+              col = (uAlbedo * (1.0 - uMetal) * NL + 1.6 * sc * pow(NH, shin) * NL) * 1.15;
+            }
+            vec3 R = reflect(-V, N);
+            col += uAlbedo * (1.0 - uMetal) * skyCol(N) * 0.3;
+            col += F0 * skyCol(R) * (1.0 - 0.75 * uRough) * 0.6;
+            gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `,
+      });
+      const hero = new THREE.Mesh(new THREE.SphereGeometry(SPH_R, 96, 64), heroMat);
+      hero.position.copy(SPH);
+      hero.castShadow = true;
+      scene.add(hero);
+      const heroWire = new THREE.Mesh(
+        hero.geometry,
+        new THREE.MeshBasicMaterial({ color: 0xec4899, wireframe: true, transparent: true, opacity: 0.16 })
+      );
+      hero.add(heroWire);
+
+      const lightMarker = new THREE.Mesh(
+        new THREE.SphereGeometry(0.22, 20, 14),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(4, 3.2, 2), toneMapped: false })
+      );
+      scene.add(lightMarker);
+
+      // Live polar specular lobe — vertex positions rewritten every frame from the real BRDF
+      const lobeGeo = new THREE.BufferGeometry();
+      const lobePos = new Float32Array((NT + 1) * (NP + 1) * 3);
+      lobeGeo.setAttribute('position', new THREE.BufferAttribute(lobePos, 3).setUsage(THREE.DynamicDrawUsage));
+      {
+        const idx: number[] = [];
+        for (let i = 0; i < NT; i++) {
+          for (let j = 0; j < NP; j++) {
+            const a0 = i * (NP + 1) + j;
+            const b0 = a0 + NP + 1;
+            idx.push(a0, b0, a0 + 1, b0, b0 + 1, a0 + 1);
+          }
+        }
+        lobeGeo.setIndex(idx);
+      }
+      const lobe = new THREE.Mesh(
+        lobeGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xec4899,
+          transparent: true,
+          opacity: 0.55,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      lobe.position.copy(LOBE_O);
+      lobe.frustumCulled = false;
+      const lobeWire = new THREE.Mesh(
+        lobeGeo,
+        new THREE.MeshBasicMaterial({ color: 0xfbcfe8, wireframe: true, transparent: true, opacity: 0.6 })
+      );
+      lobe.add(lobeWire);
+      scene.add(lobe);
+      const lobeDisc = new THREE.Mesh(
+        new THREE.RingGeometry(0.02, 1.7, 48),
+        new THREE.MeshBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false })
+      );
+      lobeDisc.rotation.x = -Math.PI / 2;
+      lobeDisc.position.copy(LOBE_O);
+      scene.add(lobeDisc);
+
+      const xrayGrp = new THREE.Group();
+      const arrowN = new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), LOBE_O, 2.0, 0xe5e7eb, 0.22, 0.12);
+      const arrowL = new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), LOBE_O, 2.0, 0xfbbf24, 0.22, 0.12);
+      const arrowR = new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), LOBE_O, 2.0, 0x4ade80, 0.22, 0.12);
+      xrayGrp.add(arrowN, arrowL, arrowR);
+      xrayGrp.visible = false;
+      scene.add(xrayGrp);
+
+      overlayScene = new THREE.Scene();
+      const badge = createLabelSprite(1.9, 0.32);
+      overlayScene.add(badge.mesh);
+      layoutOverlay = (aspect) => {
+        badge.mesh.position.set(aspect - 1.05, 0.82, 0);
+      };
+
+      // Directional albedo ∫ f·cosθi dωi (white-furnace, V at 35°) by half-vector quadrature
+      const energyCache = new Map<string, number>();
+      const directionalAlbedo = (ggx: boolean, r: number) => {
+        const key = `${ggx ? 'g' : 'p'}${r.toFixed(2)}`;
+        const hit = energyCache.get(key);
+        if (hit !== undefined) return hit;
+        const a = Math.max(r * r, 0.003);
+        const a2 = a * a;
+        const shin = 2 + Math.pow(1 - r, 3) * 400;
+        const vx = Math.sin(0.61);
+        const vy = Math.cos(0.61);
+        const nt = 96;
+        const np = 48;
+        let sum = 0;
+        for (let i = 0; i < nt; i++) {
+          const u = (i + 0.5) / nt;
+          const th = Math.pow(u, 3) * (Math.PI / 2);
+          const dth = (3 * u * u * (Math.PI / 2)) / nt;
+          const ch = Math.cos(th);
+          const sh = Math.sin(th);
+          for (let j = 0; j < np; j++) {
+            const ph = ((j + 0.5) / np) * Math.PI * 2;
+            const hx = sh * Math.cos(ph);
+            const vh = vx * hx + vy * ch;
+            if (vh <= 0) continue;
+            const ly = 2 * vh * ch - vy;
+            if (ly <= 0) continue;
+            let f: number;
+            if (ggx) {
+              const dd = ch * ch * (a2 - 1) + 1;
+              const D = a2 / (Math.PI * dd * dd);
+              const k = a / 2;
+              const G = (ly / (ly * (1 - k) + k)) * (vy / (vy * (1 - k) + k));
+              f = (D * G) / (4 * vy);
+            } else {
+              f = 1.6 * Math.pow(ch, shin) * ly;
+            }
+            sum += f * 4 * vh * sh * dth * ((Math.PI * 2) / np);
+          }
+        }
+        energyCache.set(key, sum);
+        return sum;
+      };
+
+      const Ldir = new THREE.Vector3();
+      const Rdir = new THREE.Vector3();
+      const lightPos = new THREE.Vector3();
+      const updateLobe = (rough: number, metal: number, ggx: boolean) => {
+        const a = Math.max(rough * rough, 0.003);
+        const a2 = a * a;
+        const shin = 2 + Math.pow(1 - rough, 3) * 400;
+        const F0 = 0.04 + (0.85 - 0.04) * metal;
+        const NL = Math.max(Ldir.y, 0.05);
+        let k = 0;
+        for (let i = 0; i <= NT; i++) {
+          const th = (i / NT) * (Math.PI / 2);
+          const ct = Math.cos(th);
+          const st = Math.sin(th);
+          for (let j = 0; j <= NP; j++) {
+            const ph = (j / NP) * Math.PI * 2;
+            const ox = st * Math.cos(ph);
+            const oz = st * Math.sin(ph);
+            let hx = Ldir.x + ox;
+            let hy = Ldir.y + ct;
+            let hz = Ldir.z + oz;
+            const hl = Math.hypot(hx, hy, hz) || 1;
+            hx /= hl;
+            hy /= hl;
+            hz /= hl;
+            let f: number;
+            if (ggx) {
+              const dd = hy * hy * (a2 - 1) + 1;
+              const D = a2 / (Math.PI * dd * dd);
+              const LH = Ldir.x * hx + Ldir.y * hy + Ldir.z * hz;
+              const F = F0 + (1 - F0) * Math.pow(Math.max(1 - LH, 0), 5);
+              const NO = Math.max(ct, 1e-3);
+              const kk = a / 2;
+              const G = (NL / (NL * (1 - kk) + kk)) * (NO / (NO * (1 - kk) + kk));
+              f = (D * F * G) / (4 * NL * NO);
+            } else {
+              f = 1.6 * Math.pow(Math.max(hy, 0), shin);
+            }
+            const len = Math.max(0.02, 1.5 * Math.sqrt(Math.log(1 + f) / LOG_REF));
+            lobePos[k++] = ox * len;
+            lobePos[k++] = ct * len;
+            lobePos[k++] = oz * len;
+          }
+        }
+        (lobeGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      };
+
+      disposeExtra = () => {
+        lobeGeo.dispose();
+        arrowN.dispose();
+        arrowL.dispose();
+        arrowR.dispose();
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const rough = p.roughness ?? 0.35;
+        const metal = p.metalness ?? 0.2;
+        const ang = t * 0.55;
+        lightPos.set(
+          SPH.x + Math.cos(ang) * 5.2,
+          SPH.y + 3.4 + Math.sin(ang * 0.7) * 0.9,
+          SPH.z + Math.sin(ang) * 5.2
+        );
+        keyLight.position.copy(lightPos);
+        lightMarker.position.copy(lightPos);
+        heroU.uLightPos.value.copy(lightPos);
+        heroU.uRough.value = rough;
+        heroU.uMetal.value = metal;
+        heroU.uGGX.value = on ? 1 : 0;
+        heroWire.visible = xOn;
+
+        Ldir.copy(lightPos).sub(SPH).normalize();
+        Ldir.y = Math.max(Ldir.y, 0.15);
+        Ldir.normalize();
+        Rdir.set(-Ldir.x, Ldir.y, -Ldir.z);
+        updateLobe(rough, metal, on);
+        lobeWire.visible = xOn;
+        xrayGrp.visible = xOn;
+        if (xOn) {
+          arrowL.setDirection(Ldir);
+          arrowL.position.copy(LOBE_O);
+          arrowR.setDirection(Rdir);
+          arrowR.position.copy(LOBE_O);
+          arrowN.position.copy(LOBE_O);
+        }
+
+        const E = directionalAlbedo(on, rough);
+        const ok = E <= 1.0001;
+        badge.mesh.visible = xOn;
+        if (xOn) {
+          badge.setText(
+            [
+              `${on ? 'GGX' : 'PHONG'}  ∫f·cosθ = ${E.toFixed(2)}  ${ok ? '≤ 1.00 CONSERVED' : '> 1.00 EXCEEDS'}`,
+              'L amber · N white · R green · lobe = f(L,ω)',
+            ],
+            ok ? '#4ade80' : '#f87171'
+          );
+        }
+        return `Model ${on ? 'GGX Cook-Torrance' : 'Raw Phong'} · Roughness ${rough.toFixed(2)} · Energy Conserved ${
+          ok ? '≤ 1.00' : 'EXCEEDS'
+        } (${E.toFixed(2)})`;
+      };
+    } else if (conceptId === 'reflection-probes-box-projection') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x050508);
+      floorGrid.visible = false;
+      hemi.visible = false;
+      keyLight.visible = false;
+      keyLight.castShadow = false;
+      camera.fov = 62;
+
+      const BOX_MIN = new THREE.Vector3(-6, 0, -4);
+      const BOX_MAX = new THREE.Vector3(6, 4.5, 4);
+      const PROBE_Y = 1.4;
+      const boxSize = new THREE.Vector3().subVectors(BOX_MAX, BOX_MIN);
+      const boxCenter = new THREE.Vector3().addVectors(BOX_MIN, BOX_MAX).multiplyScalar(0.5);
+
+      // Runtime-baked cubemap probe (HDR, mip-chained so rough surfaces can blur it)
+      const probeRT = new THREE.WebGLCubeRenderTarget(256, {
+        type: THREE.HalfFloatType,
+        generateMipmaps: true,
+        minFilter: THREE.LinearMipmapLinearFilter,
+        magFilter: THREE.LinearFilter,
+      });
+      const cubeCam = new THREE.CubeCamera(0.1, 40, probeRT);
+
+      const shared = {
+        tProbe: { value: probeRT.texture as THREE.Texture },
+        uBoxMin: { value: BOX_MIN },
+        uBoxMax: { value: BOX_MAX },
+        uProbePos: { value: new THREE.Vector3(0, PROBE_Y, 0) },
+        uBox: { value: 1 },
+        uReflect: { value: 0.85 },
+        uBaked: { value: 0 },
+      };
+      const probeVert = `
+        uniform float uNormalSign;
+        varying vec3 vW;
+        varying vec3 vN;
+        void main() {
+          vec4 w = modelMatrix * vec4(position, 1.0);
+          vW = w.xyz;
+          vN = uNormalSign * normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * w;
+        }
+      `;
+      const probeFrag = `
+        uniform samplerCube tProbe;
+        uniform vec3 uBoxMin, uBoxMax, uProbePos;
+        uniform float uBox, uReflect, uBaked, uKind;
+        varying vec3 vW;
+        varying vec3 vN;
+        // Parallax-corrected box projection: intersect reflected ray with the room AABB,
+        // then look the cubemap up toward that hit point as seen from the probe centre.
+        vec3 boxProject(vec3 P, vec3 R) {
+          vec3 t1 = (uBoxMax - P) / R;
+          vec3 t2 = (uBoxMin - P) / R;
+          vec3 tf = max(t1, t2);
+          float t = min(min(tf.x, tf.y), tf.z);
+          return (P + R * t) - uProbePos;
+        }
+        void main() {
+          vec3 N = normalize(vN);
+          vec3 V = normalize(cameraPosition - vW);
+          float F = pow(1.0 - max(dot(N, V), 0.0), 5.0);
+          vec3 R = reflect(-V, N);
+          vec3 dir = uBox > 0.5 ? boxProject(vW, R) : R;
+          vec3 col;
+          if (uKind > 0.5) {
+            vec3 env = textureLod(tProbe, dir, 0.0).rgb;
+            col = env * uReflect * (0.8 + 0.2 * F) * vec3(0.95, 0.97, 1.0) * (1.0 - uBaked);
+          } else {
+            bool isFloor = N.y > 0.5;
+            bool isCeil = N.y < -0.5;
+            vec2 gp = abs(N.x) > 0.5 ? vW.zy : (abs(N.z) > 0.5 ? vW.xy : vW.xz);
+            vec2 gd = abs(fract(gp - 0.5) - 0.5) / max(fwidth(gp), vec2(1e-4));
+            float line = 1.0 - clamp(min(gd.x, gd.y), 0.0, 1.0);
+            vec3 base = isFloor ? vec3(0.010, 0.012, 0.018) : (isCeil ? vec3(0.04) : vec3(0.07, 0.08, 0.105));
+            float gs = isFloor ? 0.5 : 1.0;
+            float k = isFloor ? uReflect * (0.3 + 0.7 * F) : (isCeil ? uReflect * 0.2 : uReflect * 0.28);
+            float lod = isFloor ? 1.2 : 2.5;
+            vec3 env = textureLod(tProbe, dir, lod).rgb;
+            col = base + vec3(0.18, 0.26, 0.36) * line * gs + env * k * (1.0 - uBaked);
+          }
+          gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `;
+      const roomMat = new THREE.ShaderMaterial({
+        uniforms: { ...shared, uKind: { value: 0 }, uNormalSign: { value: -1 } },
+        vertexShader: probeVert,
+        fragmentShader: probeFrag,
+        side: THREE.BackSide,
+      });
+      const chromeMat = new THREE.ShaderMaterial({
+        uniforms: { ...shared, uKind: { value: 1 }, uNormalSign: { value: 1 } },
+        vertexShader: probeVert,
+        fragmentShader: probeFrag,
+      });
+
+      const room = new THREE.Mesh(new THREE.BoxGeometry(boxSize.x, boxSize.y, boxSize.z), roomMat);
+      room.position.copy(boxCenter);
+      scene.add(room);
+
+      const chrome = new THREE.Mesh(new THREE.SphereGeometry(0.75, 64, 48), chromeMat);
+      chrome.position.set(1.2, 1.45, -0.4);
+      scene.add(chrome);
+
+      // Glowing light strips (HDR emissive) — cyan on west/north, amber on east/south, white overhead
+      const cyanMat = new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(0.25, 1.6, 2.2) });
+      const amberMat = new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(2.4, 1.3, 0.25) });
+      const whiteMat = new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(1.8, 1.8, 2.0) });
+      const addStrip = (mat: THREE.Material, w: number, h: number, dd: number, x: number, y: number, z: number) => {
+        const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, dd), mat);
+        m.position.set(x, y, z);
+        scene.add(m);
+      };
+      addStrip(cyanMat, 0.08, 0.16, 7.2, -5.96, 2.4, 0);
+      addStrip(cyanMat, 0.08, 0.16, 7.2, -5.96, 0.5, 0);
+      addStrip(amberMat, 0.08, 0.16, 7.2, 5.96, 2.4, 0);
+      addStrip(amberMat, 0.08, 0.16, 7.2, 5.96, 0.5, 0);
+      addStrip(cyanMat, 0.16, 3.6, 0.08, -3.2, 2.25, -3.96);
+      addStrip(cyanMat, 0.16, 3.6, 0.08, 3.2, 2.25, -3.96);
+      addStrip(amberMat, 0.16, 3.6, 0.08, -3.2, 2.25, 3.96);
+      addStrip(amberMat, 0.16, 3.6, 0.08, 3.2, 2.25, 3.96);
+      addStrip(whiteMat, 8.0, 0.06, 0.18, 0, 4.46, -1.5);
+      addStrip(whiteMat, 8.0, 0.06, 0.18, 0, 4.46, 1.5);
+
+      // X-Ray gizmos: probe AABB, probe sphere, ray/box intersection lines
+      const xrayGrp = new THREE.Group();
+      const aabb = new THREE.LineSegments(
+        new THREE.EdgesGeometry(new THREE.BoxGeometry(boxSize.x, boxSize.y, boxSize.z)),
+        new THREE.LineBasicMaterial({ color: 0xfbbf24 })
+      );
+      aabb.position.copy(boxCenter);
+      xrayGrp.add(aabb);
+      const probeGizmo = new THREE.Group();
+      probeGizmo.add(
+        new THREE.Mesh(
+          new THREE.SphereGeometry(0.2, 20, 14),
+          new THREE.MeshBasicMaterial({ color: 0x38bdf8, depthTest: false, transparent: true, opacity: 0.9 })
+        ),
+        new THREE.Mesh(
+          new THREE.SphereGeometry(0.34, 16, 12),
+          new THREE.MeshBasicMaterial({ color: 0x38bdf8, wireframe: true, depthTest: false })
+        )
+      );
+      xrayGrp.add(probeGizmo);
+      const SAMPLE_PTS = [new THREE.Vector3(-3.8, 0.01, 2.2), new THREE.Vector3(0.4, 0.01, -2.4), new THREE.Vector3(3.6, 0.01, 1.6)];
+      const dotGeo = new THREE.SphereGeometry(0.1, 12, 8);
+      const greenLineMat = new THREE.LineBasicMaterial({ color: 0x4ade80, depthTest: false });
+      const redLineMat = new THREE.LineBasicMaterial({ color: 0xf87171, depthTest: false });
+      const greenDotMat = new THREE.MeshBasicMaterial({ color: 0x4ade80, depthTest: false });
+      const redDotMat = new THREE.MeshBasicMaterial({ color: 0xf87171, depthTest: false });
+      const mkSeg = (mat: THREE.LineBasicMaterial) => {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+        const line = new THREE.Line(geo, mat);
+        line.frustumCulled = false;
+        xrayGrp.add(line);
+        return {
+          line,
+          set(a: THREE.Vector3, b: THREE.Vector3) {
+            const arr = geo.getAttribute('position') as THREE.BufferAttribute;
+            arr.setXYZ(0, a.x, a.y, a.z);
+            arr.setXYZ(1, b.x, b.y, b.z);
+            arr.needsUpdate = true;
+          },
+        };
+      };
+      const rays = SAMPLE_PTS.map(() => {
+        const hitDot = new THREE.Mesh(dotGeo, greenDotMat);
+        const wrongDot = new THREE.Mesh(dotGeo, redDotMat);
+        xrayGrp.add(hitDot, wrongDot);
+        return { truth: mkSeg(greenLineMat), wrong: mkSeg(redLineMat), hitDot, wrongDot };
+      });
+      xrayGrp.visible = false;
+      scene.add(xrayGrp);
+
+      overlayScene = new THREE.Scene();
+      const badge = createLabelSprite(1.9, 0.32);
+      overlayScene.add(badge.mesh);
+      layoutOverlay = (aspect) => {
+        badge.mesh.position.set(aspect - 1.05, 0.82, 0);
+      };
+
+      // Bake the cubemap from the probe position (room shell only — no mirrors, no gizmos)
+      let bakedX = Number.NaN;
+      const bake = (px: number) => {
+        shared.uProbePos.value.set(px, PROBE_Y, 0);
+        cubeCam.position.copy(shared.uProbePos.value);
+        chrome.visible = false;
+        xrayGrp.visible = false;
+        shared.uBaked.value = 1;
+        const prevAuto = renderer.autoClear;
+        renderer.autoClear = true;
+        cubeCam.update(renderer, scene);
+        renderer.autoClear = prevAuto;
+        shared.uBaked.value = 0;
+        chrome.visible = true;
+        bakedX = px;
+      };
+
+      const boxHit = (P: THREE.Vector3, R: THREE.Vector3, out: THREE.Vector3) => {
+        let tMin = Infinity;
+        for (const ax of ['x', 'y', 'z'] as const) {
+          if (Math.abs(R[ax]) < 1e-6) continue;
+          const t = Math.max((BOX_MAX[ax] - P[ax]) / R[ax], (BOX_MIN[ax] - P[ax]) / R[ax]);
+          if (t < tMin) tMin = t;
+        }
+        return out.copy(P).addScaledVector(R, tMin);
+      };
+
+      placeCamera = () => {
+        const r = 3.4;
+        const y = THREE.MathUtils.clamp(Math.cos(orbit.phi) * r + 1.5, 0.5, 4.1);
+        camera.position.set(
+          Math.sin(orbit.phi) * Math.cos(orbit.theta) * r,
+          y,
+          Math.sin(orbit.phi) * Math.sin(orbit.theta) * r
+        );
+        camera.lookAt(0, 1.4, 0);
+      };
+
+      disposeExtra = () => {
+        probeRT.dispose();
+        dotGeo.dispose();
+        greenLineMat.dispose();
+        redLineMat.dispose();
+        greenDotMat.dispose();
+        redDotMat.dispose();
+      };
+
+      const Pv = new THREE.Vector3();
+      const Vv = new THREE.Vector3();
+      const Rv = new THREE.Vector3();
+      const Hv = new THREE.Vector3();
+      const Qv = new THREE.Vector3();
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const px = p.probeOffset ?? 0;
+        if (Math.abs(px - bakedX) > 1e-3 || Number.isNaN(bakedX)) bake(px);
+        shared.uReflect.value = p.reflectivity ?? 0.85;
+        shared.uBox.value = on ? 1 : 0;
+        chrome.position.y = 1.45 + Math.sin(t * 1.1) * 0.12;
+        probeGizmo.position.copy(shared.uProbePos.value);
+        xrayGrp.visible = xOn;
+
+        // Real alignment error: how far (m) the looked-up wall point is from the true reflected hit
+        let errSum = 0;
+        SAMPLE_PTS.forEach((P, i) => {
+          Pv.copy(P);
+          Vv.subVectors(camera.position, Pv).normalize();
+          Rv.set(-Vv.x, Vv.y, -Vv.z).normalize();
+          boxHit(Pv, Rv, Hv);
+          boxHit(shared.uProbePos.value, Rv, Qv);
+          errSum += Hv.distanceTo(Qv);
+          const ray = rays[i];
+          ray.truth.set(Pv, Hv);
+          ray.hitDot.position.copy(Hv);
+          ray.wrong.set(shared.uProbePos.value, Qv);
+          ray.wrong.line.visible = !on;
+          ray.wrongDot.visible = !on;
+          ray.wrongDot.position.copy(Qv);
+        });
+        const err = on ? 0 : errSum / SAMPLE_PTS.length;
+
+        badge.mesh.visible = xOn;
+        if (xOn) {
+          badge.setText(
+            [
+              on ? 'BOX-CORRECTED' : 'INFINITE (NO PARALLAX FIX)',
+              on ? 'green = ray→AABB hit looked up from probe' : 'red = wrong wall point sampled · err ' + err.toFixed(2) + ' m',
+            ],
+            on ? '#4ade80' : '#f87171'
+          );
+        }
+        return `Projection ${on ? 'BOX-CORRECTED' : 'INFINITE'} · Alignment Error ${err.toFixed(2)} m · Probe Pos (${
+          px >= 0 ? '+' : ''
+        }${px.toFixed(1)}, ${PROBE_Y.toFixed(1)}, 0.0)`;
+      };
+    } else if (conceptId === 'lens-distortion') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x05060a);
+      floorGrid.visible = false;
+      hemi.visible = false;
+      keyLight.visible = false;
+      keyLight.castShadow = false;
+
+      const BASE_FOV = 62;
+      const RT_OVERSCAN = 1.3; // source render covers 1.3× the pinhole frame so barrel zoom never runs dry
+      const RC = 0.55; // normalised radius of the frame corner in the Brown-Conrady model
+      const K2_COUPLE = 0.12; // k2 = 0.12·k1 (same sign, small)
+
+      // ---- Calibration hall (unlit so every straight edge is razor crisp) ----
+      const HALL_W = 9;
+      const HALL_H = 6;
+      const checkerCanvas = document.createElement('canvas');
+      checkerCanvas.width = 128;
+      checkerCanvas.height = 128;
+      {
+        const cx = checkerCanvas.getContext('2d');
+        if (cx) {
+          cx.fillStyle = '#f1f2f6';
+          cx.fillRect(0, 0, 128, 128);
+          cx.fillStyle = '#0d0e14';
+          cx.fillRect(0, 0, 64, 64);
+          cx.fillRect(64, 64, 64, 64);
+        }
+      }
+      const checkerTex = new THREE.CanvasTexture(checkerCanvas);
+      checkerTex.colorSpace = THREE.SRGBColorSpace;
+      checkerTex.wrapS = THREE.RepeatWrapping;
+      checkerTex.wrapT = THREE.RepeatWrapping;
+      checkerTex.repeat.set(HALL_W / 2, 26);
+      checkerTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      const hallFloor = new THREE.Mesh(
+        new THREE.PlaneGeometry(HALL_W, 52),
+        new THREE.MeshBasicMaterial({ map: checkerTex })
+      );
+      hallFloor.rotation.x = -Math.PI / 2;
+      hallFloor.position.set(0, 0, -18);
+      scene.add(hallFloor);
+
+      const darkWallMat = new THREE.MeshBasicMaterial({ color: 0x0a0b12, side: THREE.DoubleSide });
+      for (const sx of [-1, 1]) {
+        const w = new THREE.Mesh(new THREE.PlaneGeometry(52, HALL_H), darkWallMat);
+        w.rotation.y = -sx * Math.PI / 2;
+        w.position.set(sx * (HALL_W / 2), HALL_H / 2, -18);
+        scene.add(w);
+      }
+      const ceil = new THREE.Mesh(new THREE.PlaneGeometry(HALL_W, 52), darkWallMat);
+      ceil.rotation.x = Math.PI / 2;
+      ceil.position.set(0, HALL_H, -18);
+      scene.add(ceil);
+      const endWall = new THREE.Mesh(new THREE.PlaneGeometry(HALL_W, HALL_H), darkWallMat);
+      endWall.position.set(0, HALL_H / 2, -44);
+      scene.add(endWall);
+
+      const pillarMat = new THREE.MeshBasicMaterial({ color: 0xe6e8f0 });
+      const beamMat = new THREE.MeshBasicMaterial({ color: 0xa5b4fc });
+      const stripeMat = new THREE.MeshBasicMaterial({ color: 0x6366f1 });
+      const stripeWhiteMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9 });
+      const pillarGeo = new THREE.BoxGeometry(0.8, HALL_H, 0.8);
+      const lintelGeo = new THREE.BoxGeometry(HALL_W - 0.6, 0.32, 0.5);
+      for (let i = 0; i < 12; i++) {
+        const z = 2 - i * 4;
+        for (const sx of [-1, 1]) {
+          const pm = new THREE.Mesh(pillarGeo, pillarMat);
+          pm.position.set(sx * 3.7, HALL_H / 2, z);
+          scene.add(pm);
+        }
+        const lm = new THREE.Mesh(lintelGeo, beamMat);
+        lm.position.set(0, HALL_H - 0.55, z);
+        scene.add(lm);
+      }
+      // Long horizontal beam stripes along both walls and the ceiling
+      const longStripe = new THREE.BoxGeometry(0.08, 0.14, 52);
+      for (const sx of [-1, 1]) {
+        for (const [y, m] of [[0.7, stripeMat], [2.2, stripeWhiteMat], [3.7, stripeMat]] as Array<[number, THREE.Material]>) {
+          const s = new THREE.Mesh(longStripe, m);
+          s.position.set(sx * (HALL_W / 2 - 0.06), y, -18);
+          scene.add(s);
+        }
+      }
+      for (const x of [-2.2, 0, 2.2]) {
+        const s = new THREE.Mesh(longStripe, stripeWhiteMat);
+        s.position.set(x, HALL_H - 0.06, -18);
+        scene.add(s);
+      }
+      // Concentric rectangle frames on the end wall
+      const frameMat = new THREE.LineBasicMaterial({ color: 0xc7d2fe });
+      for (let k = 1; k <= 6; k++) {
+        const fw = (HALL_W - 0.5) * (k / 6);
+        const fh = (HALL_H - 0.4) * (k / 6);
+        const pts = [
+          new THREE.Vector3(-fw / 2, -fh / 2, 0),
+          new THREE.Vector3(fw / 2, -fh / 2, 0),
+          new THREE.Vector3(fw / 2, fh / 2, 0),
+          new THREE.Vector3(-fw / 2, fh / 2, 0),
+        ];
+        const fr = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), frameMat);
+        fr.position.set(0, HALL_H / 2, -43.95);
+        scene.add(fr);
+      }
+
+      // ---- Post: scene → RT (wider than the frame) → Brown-Conrady inverse lookup ----
+      const fsq = createFullscreenPass(renderer);
+      const sceneRT = makePostRT(2, 2, { samples: 4, depth: true });
+      const lensMat = makePostMaterial(
+        {
+          tScene: { value: sceneRT.texture },
+          uK1: { value: -0.35 },
+          uK2: { value: -0.35 * K2_COUPLE },
+          uZoom: { value: 1.05 },
+          uOn: { value: 1 },
+          uXray: { value: 0 },
+          uAspect: { value: 1.6 },
+          uS: { value: RT_OVERSCAN },
+          uRmax: { value: 1.2 },
+        },
+        `
+          uniform sampler2D tScene;
+          uniform float uK1, uK2, uZoom, uOn, uXray, uAspect, uS, uRmax;
+          varying vec2 vUv;
+          const float RC = ${RC.toFixed(3)};
+          // Brown-Conrady radial model: r' = r (1 + k1 r^2 + k2 r^4)
+          float fwdR(float r) {
+            float r2 = r * r;
+            return r * (1.0 + uK1 * r2 + uK2 * r2 * r2);
+          }
+          void main() {
+            vec2 q = (vUv - 0.5) * 2.0 * vec2(uAspect, 1.0);
+            float D = length(vec2(uAspect, 1.0));
+            float rd = length(q) / D * RC;
+            float rt = rd / uZoom;
+            float s = 1.0 / uZoom;
+            bool miss = false;
+            if (uOn > 0.5) {
+              // The model maps ideal -> distorted; invert by bisection on its monotonic range
+              float lo = 0.0;
+              float hi = uRmax;
+              if (rt > fwdR(hi)) miss = true;
+              for (int i = 0; i < 20; i++) {
+                float mid = 0.5 * (lo + hi);
+                if (fwdR(mid) < rt) lo = mid; else hi = mid;
+              }
+              float ru = 0.5 * (lo + hi);
+              s = rd > 1e-5 ? ru / rd : 1.0 / uZoom;
+            }
+            vec2 uvS = 0.5 + (vUv - 0.5) * s;
+            vec2 uvT = 0.5 + (uvS - 0.5) / uS;
+            vec3 col = vec3(0.0);
+            if (!miss && all(greaterThanEqual(uvT, vec2(0.0))) && all(lessThanEqual(uvT, vec2(1.0)))) {
+              col = texture2D(tScene, uvT).rgb;
+            }
+            gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            if (uXray > 0.5) {
+              // Razor-straight rectilinear reference grid in screen space
+              vec2 gq = q * 2.5;
+              vec2 gd = abs(fract(gq + 0.5) - 0.5) / max(fwidth(gq), vec2(1e-4));
+              float line = 1.0 - clamp(min(gd.x, gd.y) - 0.5, 0.0, 1.0);
+              vec2 cd = abs(q) / max(fwidth(q), vec2(1e-4));
+              float cross = 1.0 - clamp(min(cd.x, cd.y) - 1.0, 0.0, 1.0);
+              vec2 ed = min(vUv, 1.0 - vUv) / max(fwidth(vUv), vec2(1e-4));
+              float frame = 1.0 - clamp(min(ed.x, ed.y) - 3.0, 0.0, 1.0);
+              float a = clamp(line * 0.8 + cross * 0.6 + frame * 0.9, 0.0, 1.0);
+              gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.1, 0.95, 1.0), a);
+            }
+          }
+        `,
+        true
+      );
+
+      resizePost = (pw, ph) => {
+        sceneRT.setSize(Math.ceil(pw * 1.2), Math.ceil(ph * 1.2));
+      };
+      disposePost = () => {
+        sceneRT.dispose();
+        lensMat.dispose();
+        fsq.dispose();
+      };
+
+      overlayScene = new THREE.Scene();
+      const badge = createLabelSprite(1.9, 0.32);
+      overlayScene.add(badge.mesh);
+      layoutOverlay = (aspect) => {
+        badge.mesh.position.set(aspect - 1.05, 0.82, 0);
+      };
+
+      autoOrbit = false;
+      const camPos = new THREE.Vector3(0, 1.7, 6.5);
+      placeCamera = () => {
+        const yaw = THREE.MathUtils.clamp(-(orbit.theta - 0.65) * 0.35, -0.8, 0.8);
+        const pitch = THREE.MathUtils.clamp((orbit.phi - 1.08) * 0.7, -0.35, 0.5);
+        camera.position.copy(camPos);
+        camera.lookAt(
+          camPos.x + Math.sin(yaw) * Math.cos(pitch),
+          camPos.y + Math.sin(pitch),
+          camPos.z - Math.cos(yaw) * Math.cos(pitch)
+        );
+      };
+
+      const model = (k1: number, r: number) => {
+        const r2 = r * r;
+        return 1 + k1 * r2 + K2_COUPLE * k1 * r2 * r2;
+      };
+
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const k1 = p.k1 ?? -0.35;
+        const a = Math.abs(k1);
+        let rmax = 1.2;
+        if (k1 < -1e-4) {
+          const x = (-3 * a + Math.sqrt(9 * a * a + 4 * 0.6 * a)) / (2 * 0.6 * a);
+          rmax = Math.min(1.2, Math.sqrt(x));
+        }
+        lensMat.uniforms.uK1.value = k1;
+        lensMat.uniforms.uK2.value = k1 * K2_COUPLE;
+        lensMat.uniforms.uZoom.value = p.zoom ?? 1.05;
+        lensMat.uniforms.uOn.value = on ? 1 : 0;
+        lensMat.uniforms.uXray.value = xOn ? 1 : 0;
+        lensMat.uniforms.uAspect.value = camera.aspect;
+        lensMat.uniforms.uRmax.value = rmax;
+        // Render the pinhole view slightly wider than the display frame
+        camera.fov = (2 * Math.atan(Math.tan((BASE_FOV * Math.PI) / 360) * RT_OVERSCAN) * 180) / Math.PI;
+        camera.updateProjectionMatrix();
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        fsq.run(lensMat, null);
+      };
+
+      updateScene = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const k1 = on ? (p.k1 ?? -0.35) : 0;
+        const asp = camera.aspect > 0 ? camera.aspect : 1.6;
+        const D = Math.hypot(asp, 1);
+        const hr = RC / D;
+        const bow = Math.abs(model(k1, hr) - model(k1, RC)) * 100;
+        const profile = k1 < -0.005 ? 'BARREL' : k1 > 0.005 ? 'PINCUSHION' : 'RECTILINEAR';
+        badge.mesh.visible = xOn;
+        if (xOn) {
+          badge.setText(
+            [`${profile} · k1 ${k1.toFixed(2)}`, `cyan = ideal straight grid · corner bow ${bow.toFixed(1)}%`],
+            '#22d3ee'
+          );
+        }
+        return `Radial k1 ${k1.toFixed(2)}${on ? '' : ' (lens off)'} · Lens Profile ${profile} · Corner Bow ${bow.toFixed(1)}%`;
+      };
+    } else if (conceptId === 'alpha-testing-vs-alpha-blending') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x08080d);
+      floorGrid.visible = false;
+      hemi.intensity = 0.9;
+      keyLight.intensity = 2.4;
+      keyLight.position.set(4, 9, 3);
+
+      // ---- Procedural leaf / lattice alpha texture (soft gradients so the cutoff slider sweeps the silhouette) ----
+      const TEX = 512;
+      const alphaCanvas = document.createElement('canvas');
+      alphaCanvas.width = TEX;
+      alphaCanvas.height = TEX;
+      {
+        const cx = alphaCanvas.getContext('2d');
+        if (cx) {
+          const img = cx.createImageData(TEX, TEX);
+          const ss = (a: number, b: number, x: number) => {
+            const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+            return t * t * (3 - 2 * t);
+          };
+          for (let py = 0; py < TEX; py++) {
+            for (let px = 0; px < TEX; px++) {
+              const u = (px / (TEX - 1)) * 2 - 1;
+              const v = 1 - (py / (TEX - 1)) * 2;
+              // Arched window: signed distance to the outline (positive inside)
+              const sd = v < 0.2 ? Math.min(0.92 - Math.abs(u), v + 0.96) : 0.92 - Math.hypot(u, (v - 0.2) / 0.76) * 1.0;
+              let a = 0;
+              if (sd > 0) {
+                const frameA = ss(0.0, 0.035, sd) * (1 - ss(0.085, 0.13, sd));
+                const lu = Math.abs((u + v) * 3.4 + 0.5 - Math.floor((u + v) * 3.4 + 0.5) - 0.5);
+                const lv = Math.abs((u - v) * 3.4 + 0.5 - Math.floor((u - v) * 3.4 + 0.5) - 0.5);
+                const lattice = (1 - ss(0.05, 0.16, Math.min(lu, lv))) * ss(0.1, 0.16, sd);
+                const hw = Math.abs(v) < 0.68 ? 0.34 * Math.pow(1 - (v * v) / 0.4624, 0.8) : 0;
+                const leaf = ss(0, 0.09, hw - Math.abs(u));
+                const rib = 1 - ss(0.008, 0.03, Math.abs(u));
+                const side = 1 - ss(0.01, 0.035, Math.abs(Math.abs(u) - Math.abs(v + 0.1) * 0.55));
+                const leafA = leaf * (1 - 0.6 * Math.max(rib, side * 0.8));
+                a = Math.max(frameA, lattice * 0.9, leafA);
+              }
+              const i = (py * TEX + px) * 4;
+              const shade = 0.72 + 0.28 * ((v + 1) / 2);
+              img.data[i] = img.data[i + 1] = img.data[i + 2] = Math.round(255 * shade);
+              img.data[i + 3] = Math.round(255 * a);
+            }
+          }
+          cx.putImageData(img, 0, 0);
+        }
+      }
+      const alphaTex = new THREE.CanvasTexture(alphaCanvas);
+      alphaTex.colorSpace = THREE.SRGBColorSpace;
+      alphaTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+      const plinth = new THREE.Mesh(
+        new THREE.CylinderGeometry(3.4, 3.7, 0.3, 64),
+        new THREE.MeshStandardMaterial({ color: 0x191923, roughness: 0.85, metalness: 0.05 })
+      );
+      plinth.position.y = -0.15;
+      plinth.receiveShadow = true;
+      scene.add(plinth);
+
+      const PANEL_COLORS = [0x34d399, 0x22d3ee, 0xa78bfa, 0xf472b6, 0xfbbf24, 0xfb7185];
+      const panelGeo = new THREE.PlaneGeometry(3.0, 3.6);
+      const blendMats = PANEL_COLORS.map(
+        (c) =>
+          new THREE.MeshStandardMaterial({
+            map: alphaTex,
+            color: c,
+            roughness: 0.55,
+            metalness: 0.05,
+            emissive: c,
+            emissiveIntensity: 0.12,
+            side: THREE.DoubleSide,
+            transparent: true,
+            depthWrite: false,
+          })
+      );
+      const testMats = PANEL_COLORS.map(
+        (c) =>
+          new THREE.MeshStandardMaterial({
+            map: alphaTex,
+            color: c,
+            roughness: 0.55,
+            metalness: 0.05,
+            emissive: c,
+            emissiveIntensity: 0.12,
+            side: THREE.DoubleSide,
+            transparent: false,
+            depthWrite: true,
+            alphaTest: 0.5,
+          })
+      );
+      // X-Ray masks: green = fragments that survive the test and WRITE depth; additive amber→red = stacked overdraw
+      const xrayWriteMat = new THREE.MeshBasicMaterial({
+        map: alphaTex,
+        color: new THREE.Color(0.1, 1.0, 0.35),
+        side: THREE.DoubleSide,
+        alphaTest: 0.5,
+        depthWrite: true,
+        toneMapped: false,
+      });
+      const xrayOverdrawMat = new THREE.MeshBasicMaterial({
+        map: alphaTex,
+        color: new THREE.Color(0.5, 0.17, 0.03),
+        side: THREE.DoubleSide,
+        transparent: true,
+        depthWrite: false,
+        depthTest: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+      });
+
+      const panels: THREE.Mesh[] = [];
+      for (let i = 0; i < 6; i++) {
+        const m = new THREE.Mesh(panelGeo, blendMats[i]);
+        const ry = (i * Math.PI) / 6;
+        m.rotation.y = ry;
+        // Offset each panel along its own normal so object centres differ → three's per-object sort flips mid-orbit
+        const off = (i % 2 === 0 ? -1 : 1) * (0.25 + 0.1 * (i % 3));
+        m.position.set(Math.cos(ry) * off, 1.95, -Math.sin(ry) * off);
+        m.userData.baseRy = ry;
+        m.receiveShadow = true;
+        scene.add(m);
+        panels.push(m);
+      }
+
+      overlayScene = new THREE.Scene();
+      const badge = createLabelSprite(1.9, 0.32);
+      overlayScene.add(badge.mesh);
+      layoutOverlay = (aspect) => {
+        badge.mesh.position.set(aspect - 1.05, 0.82, 0);
+      };
+
+      disposeExtra = () => {
+        blendMats.forEach((m) => m.dispose());
+        testMats.forEach((m) => m.dispose());
+        xrayWriteMat.dispose();
+        xrayOverdrawMat.dispose();
+        alphaTex.dispose();
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const cutoff = p.cutoff ?? 0.5;
+        const opacity = p.opacity ?? 0.75;
+        xrayWriteMat.alphaTest = cutoff;
+        xrayWriteMat.opacity = opacity;
+        xrayOverdrawMat.opacity = opacity;
+        for (let i = 0; i < 6; i++) {
+          const tm = testMats[i];
+          tm.alphaTest = cutoff;
+          tm.opacity = opacity;
+          blendMats[i].opacity = opacity;
+          const m = panels[i];
+          m.material = xOn ? (on ? xrayWriteMat : xrayOverdrawMat) : on ? tm : blendMats[i];
+          m.castShadow = on;
+          m.rotation.y = (m.userData.baseRy as number) + Math.sin(t * 0.45 + i * 1.3) * 0.12;
+        }
+        badge.mesh.visible = xOn;
+        if (xOn) {
+          badge.setText(
+            on
+              ? ['DEPTH WRITES', 'green = z-buffer write · 1 layer / px · no sorting']
+              : ['BLENDED OVERDRAW', 'amber → red = stacked fragments · depthWrite OFF'],
+            on ? '#4ade80' : '#fb923c'
+          );
+        }
+        return `Mode ${on ? 'ALPHA TEST CUTOUT' : 'ALPHA BLEND'} · Depth Write ${on ? 'ON' : 'OFF'} · Cutoff ${cutoff.toFixed(2)}${
+          on ? '' : ' (unused)'
+        } · Opacity ${opacity.toFixed(2)}`;
       };
     }
 
