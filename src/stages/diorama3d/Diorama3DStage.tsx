@@ -59,6 +59,24 @@ const SCENE_META: Record<string, { code: string; title: string; hint: string; ac
     hint: 'Toggle OFF for flat edge-to-edge brightness — tune Strength & Radius (X-Ray draws the falloff rings)',
     accent: '#6366F1',
   },
+  'bloom-glare': {
+    code: 'SCENE · BLOOM / GLARE',
+    title: 'NEON MONOLITH VAULT',
+    hint: 'Toggle OFF for hard-edged pixels with zero glow — tune Threshold & Strength (X-Ray shows the bright-pass mask)',
+    accent: '#6366F1',
+  },
+  'chromatic-aberration': {
+    code: 'SCENE · CHROMATIC ABERRATION',
+    title: 'PRISM WIREFRAME HALL',
+    hint: 'Look at the white edges near the frame corners — slide Dispersion (X-Ray draws the R / G / B sampling rings)',
+    accent: '#6366F1',
+  },
+  'depth-of-field-bokeh': {
+    code: 'SCENE · DEPTH OF FIELD',
+    title: 'LANTERN CORRIDOR (4 / 8 / 14 m)',
+    hint: 'Drag to look around — slide Focus Distance & Aperture (X-Ray shows the CoC map: green sharp, magenta near, cyan far)',
+    accent: '#6366F1',
+  },
 };
 
 const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
@@ -66,7 +84,87 @@ const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
   'linear-colour-space': { radius: 8.5, targetY: 1.0 },
   'tone-mapping-aces-agx': { radius: 8.2, targetY: 1.6 },
   vignetting: { radius: 8.8, targetY: 1.6 },
+  'bloom-glare': { radius: 10.5, targetY: 2.0 },
+  'chromatic-aberration': { radius: 9.5, targetY: 1.8 },
 };
+
+const FSQ_VERT = `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+/** Full-screen quad runner for post-processing passes (swap the material, pick a target, draw). */
+function createFullscreenPass(renderer: THREE.WebGLRenderer) {
+  const passScene = new THREE.Scene();
+  const passCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
+  quad.frustumCulled = false;
+  passScene.add(quad);
+  return {
+    run(material: THREE.Material, target: THREE.WebGLRenderTarget | null) {
+      quad.material = material;
+      renderer.setRenderTarget(target);
+      renderer.clear();
+      renderer.render(passScene, passCam);
+      renderer.setRenderTarget(null);
+    },
+    dispose() {
+      quad.geometry.dispose();
+    },
+  };
+}
+
+function makePostRT(
+  w: number,
+  h: number,
+  opts: { samples?: number; depth?: boolean; depthTexture?: THREE.DepthTexture } = {}
+) {
+  return new THREE.WebGLRenderTarget(Math.max(1, w), Math.max(1, h), {
+    type: THREE.HalfFloatType,
+    format: THREE.RGBAFormat,
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    depthBuffer: opts.depth ?? false,
+    samples: opts.samples ?? 0,
+    ...(opts.depthTexture ? { depthTexture: opts.depthTexture } : {}),
+  });
+}
+
+function makePostMaterial(
+  uniforms: Record<string, THREE.IUniform>,
+  fragmentShader: string,
+  toneMapped = false
+) {
+  return new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: FSQ_VERT,
+    fragmentShader,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped,
+  });
+}
+
+/** Thin cylindrical beam between two points (used for crisp wireframe edges). */
+function addBeam(
+  parent: THREE.Object3D,
+  a: THREE.Vector3,
+  b: THREE.Vector3,
+  radius: number,
+  mat: THREE.Material,
+  geo: THREE.CylinderGeometry
+) {
+  const dir = new THREE.Vector3().subVectors(b, a);
+  const len = dir.length();
+  const beam = new THREE.Mesh(geo, mat);
+  beam.position.copy(a).addScaledVector(dir, 0.5);
+  beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+  beam.scale.set(radius, len, radius);
+  parent.add(beam);
+}
 
 /** Raw sRGB (0–1) components of a hex colour, bypassing Three's colour management. */
 function srgbVec(hex: number): THREE.Vector3 {
@@ -230,6 +328,14 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
     let overlayScene: THREE.Scene | null = null;
     let layoutOverlay: (aspect: number) => void = () => {};
     const overlayCam = new THREE.OrthographicCamera(-1, 1, 1, -1, -10, 10);
+
+    // Optional full post-processing pipeline (replaces the direct scene render) + camera override
+    let renderFrame: (() => void) | null = null;
+    let resizePost: (pw: number, ph: number) => void = () => {};
+    let disposePost: () => void = () => {};
+    let autoOrbit = true;
+    let placeCamera: (() => void) | null = null;
+    const postSize = new THREE.Vector2(0, 0);
 
     if (conceptId === 'pbr-physically-based-rendering') {
       const plinth = new THREE.Mesh(
@@ -1028,12 +1134,716 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
           ? `STR ${Math.round(strength * 100)}% · R ${radius.toFixed(2)} · EDGE −${edge}% · CORNER −${corner}%`
           : 'FLAT · EDGE 100% · CORNER 100%';
       };
+    } else if (conceptId === 'bloom-glare') {
+      scene.environment = null;
+      scene.background = new THREE.Color(0x020207);
+      floorGrid.visible = false;
+      hemi.intensity = 0.2;
+      keyLight.intensity = 0.3;
+
+      const floor = new THREE.Mesh(
+        new THREE.CircleGeometry(16, 64),
+        new THREE.MeshStandardMaterial({ color: 0x0b0b14, roughness: 0.45, metalness: 0.35 })
+      );
+      floor.rotation.x = -Math.PI / 2;
+      scene.add(floor);
+
+      const platform = new THREE.Mesh(
+        new THREE.CylinderGeometry(3.3, 3.6, 0.3, 48),
+        new THREE.MeshStandardMaterial({ color: 0x0d0d16, roughness: 0.3, metalness: 0.6 })
+      );
+      platform.position.y = 0.15;
+      scene.add(platform);
+
+      // HDR emitters: colour × intensity routinely exceeds 1.0 (stored in a half-float target)
+      const emitters: Array<{ peak: number }> = [];
+      const addEmissive = (geo: THREE.BufferGeometry, hex: number, inten: number, parent: THREE.Object3D) => {
+        const col = new THREE.Color(hex);
+        const peak = Math.max(col.r, col.g, col.b) * inten;
+        col.multiplyScalar(inten);
+        const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: col }));
+        parent.add(mesh);
+        emitters.push({ peak });
+        return mesh;
+      };
+
+      const strips = [
+        { hex: 0x22d3ee, i: 5.0 },
+        { hex: 0xf43f5e, i: 1.6 },
+        { hex: 0xa3e635, i: 3.2 },
+        { hex: 0xa855f7, i: 0.9 },
+        { hex: 0xfbbf24, i: 6.5 },
+        { hex: 0x38bdf8, i: 2.2 },
+        { hex: 0xec4899, i: 4.0 },
+        { hex: 0x4ade80, i: 1.2 },
+      ];
+      const heights = [4.4, 3.2, 5.2, 3.6, 4.8, 3.0, 4.0, 4.6];
+      const slabMat = new THREE.MeshStandardMaterial({ color: 0x11111c, roughness: 0.35, metalness: 0.55 });
+      strips.forEach((st, i) => {
+        const h = heights[i];
+        const ang = (i / strips.length) * Math.PI * 2 + 0.2;
+        const g = new THREE.Group();
+        g.position.set(Math.cos(ang) * 5.6, 0, Math.sin(ang) * 5.6);
+        g.lookAt(0, 0, 0);
+        const slab = new THREE.Mesh(new THREE.BoxGeometry(1.0, h, 0.5), slabMat);
+        slab.position.y = h / 2;
+        g.add(slab);
+        addEmissive(new THREE.BoxGeometry(0.14, h * 0.82, 0.05), st.hex, st.i, g).position.set(0, h / 2, 0.26);
+        addEmissive(new THREE.BoxGeometry(1.0, 0.1, 0.55), st.hex, st.i * 0.6, g).position.set(0, h + 0.05, 0);
+        scene.add(g);
+      });
+
+      // Energy rings + white-hot core
+      const ringGroup = new THREE.Group();
+      ringGroup.position.y = 2.5;
+      scene.add(ringGroup);
+      const ringDefs = [
+        { R: 1.5, tube: 0.07, hex: 0x22d3ee, i: 5.5 },
+        { R: 2.1, tube: 0.08, hex: 0xe879f9, i: 3.0 },
+        { R: 2.7, tube: 0.1, hex: 0xfbbf24, i: 1.5 },
+      ];
+      const ringPivots = ringDefs.map((d) => {
+        const pivot = new THREE.Group();
+        addEmissive(new THREE.TorusGeometry(d.R, d.tube, 20, 96), d.hex, d.i, pivot);
+        ringGroup.add(pivot);
+        return pivot;
+      });
+      addEmissive(new THREE.SphereGeometry(0.42, 32, 24), 0xbfe9ff, 9, ringGroup);
+
+      // Orbiting sparks of graded intensity
+      const sparkGeo = new THREE.BoxGeometry(0.16, 0.16, 0.16);
+      const sparkPalette = [0x22d3ee, 0xf43f5e, 0xfbbf24, 0xa3e635, 0xa855f7];
+      const sparks = Array.from({ length: 18 }, (_, i) => {
+        const mesh = addEmissive(sparkGeo, sparkPalette[i % 5], 0.7 + ((i * 37) % 10) * 0.45, scene);
+        return { mesh, r: 3.7 + (i % 4) * 0.3, y: 0.6 + ((i * 53) % 9) * 0.38, s: 0.25 + (i % 5) * 0.09, p: i * 0.9 };
+      });
+
+      // Coloured splash lights: they tint nearby surfaces but stay BELOW the bloom threshold
+      for (const [hex, x, y, z, inten] of [
+        [0x22d3ee, -3, 2.5, 2, 30],
+        [0xf43f5e, 3, 2.5, -2, 30],
+        [0xfbbf24, 0, 4.5, 0, 36],
+      ] as const) {
+        const l = new THREE.PointLight(hex, inten, 0, 2);
+        l.position.set(x, y, z);
+        scene.add(l);
+      }
+
+      // HDR render target + threshold → mip-chain Gaussian blur → composite
+      const fsq = createFullscreenPass(renderer);
+      const LEVELS = 4;
+      const sceneRT = makePostRT(2, 2, { samples: 4, depth: true });
+      const brightRT = makePostRT(2, 2);
+      const levelA = Array.from({ length: LEVELS }, () => makePostRT(2, 2));
+      const levelB = Array.from({ length: LEVELS }, () => makePostRT(2, 2));
+
+      const brightMat = makePostMaterial(
+        { tSrc: { value: sceneRT.texture }, uTexel: { value: new THREE.Vector2() }, uThreshold: { value: 1 } },
+        `
+          uniform sampler2D tSrc;
+          uniform vec2 uTexel;
+          uniform float uThreshold;
+          varying vec2 vUv;
+          // Soft-knee bright pass: keeps the part of each pixel's peak channel above the threshold
+          vec3 brightPass(vec3 c) {
+            float peak = max(c.r, max(c.g, c.b));
+            float knee = 0.25 * uThreshold + 0.0001;
+            float soft = clamp(peak - uThreshold + knee, 0.0, 2.0 * knee);
+            soft = soft * soft / (4.0 * knee);
+            float contrib = max(soft, peak - uThreshold) / max(peak, 0.0001);
+            return c * contrib;
+          }
+          void main() {
+            vec3 sum = vec3(0.0);
+            sum += brightPass(texture2D(tSrc, vUv + uTexel * vec2(-0.5, -0.5)).rgb);
+            sum += brightPass(texture2D(tSrc, vUv + uTexel * vec2( 0.5, -0.5)).rgb);
+            sum += brightPass(texture2D(tSrc, vUv + uTexel * vec2(-0.5,  0.5)).rgb);
+            sum += brightPass(texture2D(tSrc, vUv + uTexel * vec2( 0.5,  0.5)).rgb);
+            gl_FragColor = vec4(sum * 0.25, 1.0);
+          }
+        `
+      );
+      const downMat = makePostMaterial(
+        { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() } },
+        `
+          uniform sampler2D tSrc;
+          uniform vec2 uTexel;
+          varying vec2 vUv;
+          void main() {
+            vec3 c = texture2D(tSrc, vUv + uTexel * vec2(-0.5, -0.5)).rgb
+                   + texture2D(tSrc, vUv + uTexel * vec2( 0.5, -0.5)).rgb
+                   + texture2D(tSrc, vUv + uTexel * vec2(-0.5,  0.5)).rgb
+                   + texture2D(tSrc, vUv + uTexel * vec2( 0.5,  0.5)).rgb;
+            gl_FragColor = vec4(c * 0.25, 1.0);
+          }
+        `
+      );
+      const blurMat = makePostMaterial(
+        { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uDir: { value: new THREE.Vector2(1, 0) } },
+        `
+          uniform sampler2D tSrc;
+          uniform vec2 uTexel;
+          uniform vec2 uDir;
+          varying vec2 vUv;
+          void main() {
+            vec2 st = uTexel * uDir * 1.25;
+            vec3 c = texture2D(tSrc, vUv).rgb * 0.227027;
+            c += (texture2D(tSrc, vUv + st).rgb + texture2D(tSrc, vUv - st).rgb) * 0.1945946;
+            c += (texture2D(tSrc, vUv + st * 2.0).rgb + texture2D(tSrc, vUv - st * 2.0).rgb) * 0.1216216;
+            c += (texture2D(tSrc, vUv + st * 3.0).rgb + texture2D(tSrc, vUv - st * 3.0).rgb) * 0.054054;
+            c += (texture2D(tSrc, vUv + st * 4.0).rgb + texture2D(tSrc, vUv - st * 4.0).rgb) * 0.016216;
+            gl_FragColor = vec4(c, 1.0);
+          }
+        `
+      );
+      const compositeMat = makePostMaterial(
+        {
+          tScene: { value: sceneRT.texture },
+          tBright: { value: brightRT.texture },
+          tL0: { value: levelA[0].texture },
+          tL1: { value: levelA[1].texture },
+          tL2: { value: levelA[2].texture },
+          tL3: { value: levelA[3].texture },
+          uStrength: { value: 1.2 },
+          uOn: { value: 1 },
+          uXray: { value: 0 },
+        },
+        `
+          uniform sampler2D tScene, tBright, tL0, tL1, tL2, tL3;
+          uniform float uStrength, uOn, uXray;
+          varying vec2 vUv;
+          void main() {
+            vec3 scn = texture2D(tScene, vUv).rgb;
+            vec3 halo = texture2D(tL0, vUv).rgb + texture2D(tL1, vUv).rgb
+                      + texture2D(tL2, vUv).rgb + texture2D(tL3, vUv).rgb;
+            vec3 hdr = scn + halo * 0.5 * uStrength * uOn;
+            gl_FragColor = vec4(hdr, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            if (uXray > 0.5) {
+              vec3 b = texture2D(tBright, vUv).rgb;
+              float peak = max(b.r, max(b.g, b.b));
+              float dimScene = clamp(dot(scn, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+              vec3 m = vec3(0.02, 0.02, 0.05) + vec3(dimScene) * 0.10;
+              float k = smoothstep(0.0, 0.3, peak);
+              vec3 hot = mix(vec3(0.39, 0.40, 0.95), vec3(1.0), clamp(peak / 3.0, 0.0, 1.0));
+              gl_FragColor = vec4(mix(m, hot, k), 1.0);
+            }
+          }
+        `,
+        true
+      );
+
+      resizePost = (pw, ph) => {
+        sceneRT.setSize(pw, ph);
+        brightRT.setSize(Math.max(1, pw >> 1), Math.max(1, ph >> 1));
+        for (let i = 0; i < LEVELS; i++) {
+          const lw = Math.max(1, pw >> (i + 1));
+          const lh = Math.max(1, ph >> (i + 1));
+          levelA[i].setSize(lw, lh);
+          levelB[i].setSize(lw, lh);
+        }
+      };
+      disposePost = () => {
+        [sceneRT, brightRT, ...levelA, ...levelB].forEach((rt) => rt.dispose());
+        [brightMat, downMat, blurMat, compositeMat].forEach((m) => m.dispose());
+        fsq.dispose();
+      };
+
+      const blurPass = (src: THREE.WebGLRenderTarget, dst: THREE.WebGLRenderTarget, dx: number, dy: number) => {
+        blurMat.uniforms.tSrc.value = src.texture;
+        blurMat.uniforms.uTexel.value.set(1 / dst.width, 1 / dst.height);
+        blurMat.uniforms.uDir.value.set(dx, dy);
+        fsq.run(blurMat, dst);
+      };
+
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const threshold = p.threshold ?? 1.0;
+        const strength = p.strength ?? 1.2;
+
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+
+        if (on || xOn) {
+          brightMat.uniforms.uThreshold.value = threshold;
+          brightMat.uniforms.uTexel.value.set(1 / sceneRT.width, 1 / sceneRT.height);
+          fsq.run(brightMat, brightRT);
+        }
+        if (on) {
+          blurPass(brightRT, levelB[0], 1, 0);
+          blurPass(levelB[0], levelA[0], 0, 1);
+          for (let i = 1; i < LEVELS; i++) {
+            downMat.uniforms.tSrc.value = levelA[i - 1].texture;
+            downMat.uniforms.uTexel.value.set(1 / levelA[i - 1].width, 1 / levelA[i - 1].height);
+            fsq.run(downMat, levelA[i]);
+            blurPass(levelA[i], levelB[i], 1, 0);
+            blurPass(levelB[i], levelA[i], 0, 1);
+          }
+        }
+
+        compositeMat.uniforms.uStrength.value = strength;
+        compositeMat.uniforms.uOn.value = on ? 1 : 0;
+        compositeMat.uniforms.uXray.value = xOn ? 1 : 0;
+        fsq.run(compositeMat, null);
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p } = propsRef.current;
+        const threshold = p.threshold ?? 1.0;
+        const strength = p.strength ?? 1.2;
+        ringPivots.forEach((pv, i) => {
+          pv.rotation.x = Math.PI * (0.5 + 0.18 * i) + Math.sin(t * (0.5 + i * 0.2)) * 0.5;
+          pv.rotation.y = t * (0.6 - i * 0.22);
+        });
+        for (const s of sparks) {
+          const a = t * s.s + s.p;
+          s.mesh.position.set(Math.cos(a) * s.r, s.y + Math.sin(t * 1.3 + s.p) * 0.15, Math.sin(a) * s.r);
+          s.mesh.rotation.set(t * 1.2, t * 0.8, 0);
+        }
+        const hot = emitters.filter((e) => e.peak >= threshold).length;
+        return on
+          ? `BLOOM ✓ · THR ${threshold.toFixed(2)} · STR ${strength.toFixed(2)}× · ${hot}/${emitters.length} EMITTERS GLOWING`
+          : `NO BLOOM · ${hot}/${emitters.length} PIXELS ABOVE ${threshold.toFixed(2)} · HARD EDGES`;
+      };
+    } else if (conceptId === 'chromatic-aberration') {
+      scene.environment = null;
+      scene.background = new THREE.Color(0x010103);
+      floorGrid.visible = false;
+      hemi.visible = false;
+      keyLight.visible = false;
+
+      // High-contrast wireframe world: thin white beams on black make every edge a CA test pattern
+      const whiteMat = new THREE.MeshBasicMaterial({ color: new THREE.Color().setScalar(2.2) });
+      const darkMat = new THREE.MeshBasicMaterial({ color: 0x0b0b12 });
+      const beamGeo = new THREE.CylinderGeometry(1, 1, 1, 8);
+
+      const grid = new THREE.GridHelper(44, 44, 0xe5e7eb, 0x8b8fa3);
+      grid.position.y = 0.01;
+      scene.add(grid);
+
+      const boxFrame = (parent: THREE.Object3D, w: number, h: number, d: number, r: number) => {
+        const x = w / 2, y = h / 2, z = d / 2;
+        const c: THREE.Vector3[] = [];
+        for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) c.push(new THREE.Vector3(sx * x, sy * y, sz * z));
+        for (let i = 0; i < 8; i++) {
+          for (let j = i + 1; j < 8; j++) {
+            const diff = (i ^ j);
+            if (diff === 1 || diff === 2 || diff === 4) addBeam(parent, c[i], c[j], r, whiteMat, beamGeo);
+          }
+        }
+      };
+
+      const monoDefs: Array<[number, number, number, number, number]> = [
+        // x, z, w, h, d
+        [-5.2, -1.5, 1.2, 4.6, 1.0],
+        [5.0, 1.0, 1.4, 5.4, 1.0],
+        [-3.2, 4.2, 1.0, 3.2, 1.0],
+        [3.6, -4.4, 1.2, 4.0, 1.0],
+        [-0.8, -6.2, 1.6, 5.0, 1.0],
+        [0.6, 6.0, 1.0, 2.6, 1.0],
+        [-6.4, 3.6, 0.9, 3.8, 0.9],
+        [6.6, -2.8, 0.9, 2.8, 0.9],
+      ];
+      for (const [x, z, w, h, d] of monoDefs) {
+        const g = new THREE.Group();
+        g.position.set(x, h / 2, z);
+        g.rotation.y = Math.atan2(x, z) * 0.6;
+        g.add(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), darkMat));
+        boxFrame(g, w, h, d, 0.03);
+        // horizontal slit lines
+        for (let k = 1; k <= 3; k++) {
+          const yy = -h / 2 + (h * k) / 4;
+          addBeam(g, new THREE.Vector3(-w / 2, yy, d / 2 + 0.005), new THREE.Vector3(w / 2, yy, d / 2 + 0.005), 0.018, whiteMat, beamGeo);
+        }
+        scene.add(g);
+      }
+
+      // Rotating sci-fi prism (nested triangular prisms)
+      const prismGroup = new THREE.Group();
+      prismGroup.position.y = 2.0;
+      scene.add(prismGroup);
+      const makePrism = (R: number, H: number, r: number) => {
+        const g = new THREE.Group();
+        const tri = [90, 210, 330].map((deg) => {
+          const a = (deg * Math.PI) / 180;
+          return new THREE.Vector3(Math.cos(a) * R, 0, Math.sin(a) * R);
+        });
+        for (let i = 0; i < 3; i++) {
+          const a = tri[i];
+          const b = tri[(i + 1) % 3];
+          addBeam(g, a.clone().setY(H / 2), b.clone().setY(H / 2), r, whiteMat, beamGeo);
+          addBeam(g, a.clone().setY(-H / 2), b.clone().setY(-H / 2), r, whiteMat, beamGeo);
+          addBeam(g, a.clone().setY(-H / 2), a.clone().setY(H / 2), r, whiteMat, beamGeo);
+        }
+        return g;
+      };
+      const prismOuter = makePrism(1.6, 3.6, 0.045);
+      const prismInner = makePrism(0.8, 1.8, 0.035);
+      prismGroup.add(prismOuter, prismInner);
+
+      // Ring of white pylons
+      const pylonGeo = new THREE.BoxGeometry(0.06, 1.1, 0.06);
+      for (let i = 0; i < 24; i++) {
+        const a = (i / 24) * Math.PI * 2;
+        const m = new THREE.Mesh(pylonGeo, whiteMat);
+        m.position.set(Math.cos(a) * 3.1, 0.55, Math.sin(a) * 3.1);
+        scene.add(m);
+      }
+
+      // Scene → HDR target → radial RGB dispersion (sampled across a 9-tap spectrum) → screen
+      const fsq = createFullscreenPass(renderer);
+      const sceneRT = makePostRT(2, 2, { samples: 4, depth: true });
+      const caMat = makePostMaterial(
+        {
+          tScene: { value: sceneRT.texture },
+          uStrength: { value: 0.03 },
+          uOn: { value: 1 },
+          uXray: { value: 0 },
+          uRes: { value: new THREE.Vector2(1, 1) },
+        },
+        `
+          uniform sampler2D tScene;
+          uniform float uStrength, uOn, uXray;
+          uniform vec2 uRes;
+          varying vec2 vUv;
+          void main() {
+            vec2 c = vUv - 0.5;
+            float s = uStrength * uOn;
+            vec3 acc = vec3(0.0);
+            vec3 wsum = vec3(0.0);
+            for (int i = 0; i < 9; i++) {
+              float t = float(i) / 8.0;
+              float k = t * 2.0 - 1.0;                       // -1 (blue end) .. +1 (red end)
+              vec3 w = vec3(max(k, 0.0), 1.0 - abs(k), max(-k, 0.0));
+              vec3 col = texture2D(tScene, vUv + c * s * k * 1.4).rgb;
+              acc += col * w;
+              wsum += w;
+            }
+            vec3 hdr = acc / wsum;
+            gl_FragColor = vec4(hdr, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            if (uXray > 0.5) {
+              float aspect = uRes.x / uRes.y;
+              vec2 p = vec2(c.x * aspect, c.y);
+              float rr = length(p);
+              float lw = 1.6 / uRes.y;
+              // radial displacement magnitude |c|·s as a faint heat wash
+              float mag = clamp(length(c) * uStrength * uOn / 0.056, 0.0, 1.0);
+              vec3 col = gl_FragColor.rgb * 0.35 + vec3(0.39, 0.40, 0.95) * mag * 0.35;
+              float ringR = 0.0, ringG = 0.0, ringB = 0.0;
+              for (int i = 1; i <= 4; i++) {
+                float R = 0.14 * float(i);
+                ringG += 1.0 - smoothstep(0.0, lw, abs(rr - R));
+                ringR += 1.0 - smoothstep(0.0, lw, abs(rr - R / (1.0 + s * 1.0)));
+                ringB += 1.0 - smoothstep(0.0, lw, abs(rr - R / (1.0 - s * 1.0)));
+              }
+              // spokes = displacement direction (R moves outward→inward along these)
+              float ang = atan(p.y, p.x);
+              float sp = abs(fract(ang / 0.39269908 + 0.5) - 0.5) * 0.39269908 * rr;
+              float spoke = (1.0 - smoothstep(0.0, lw, sp)) * 0.18;
+              col += vec3(spoke);
+              col = mix(col, vec3(0.2, 1.0, 0.35), clamp(ringG, 0.0, 1.0));
+              col = mix(col, vec3(1.0, 0.2, 0.25), clamp(ringR, 0.0, 1.0) * 0.9);
+              col = mix(col, vec3(0.3, 0.5, 1.0), clamp(ringB, 0.0, 1.0) * 0.9);
+              gl_FragColor = vec4(col, 1.0);
+            }
+          }
+        `,
+        true
+      );
+
+      resizePost = (pw, ph) => {
+        sceneRT.setSize(pw, ph);
+        caMat.uniforms.uRes.value.set(pw, ph);
+      };
+      disposePost = () => {
+        sceneRT.dispose();
+        caMat.dispose();
+        fsq.dispose();
+      };
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        caMat.uniforms.uStrength.value = p.dispersion ?? 0.03;
+        caMat.uniforms.uOn.value = on ? 1 : 0;
+        caMat.uniforms.uXray.value = xOn ? 1 : 0;
+        fsq.run(caMat, null);
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p } = propsRef.current;
+        const s = p.dispersion ?? 0.03;
+        prismOuter.rotation.y = t * 0.35;
+        prismInner.rotation.y = -t * 0.6;
+        prismGroup.rotation.z = Math.sin(t * 0.4) * 0.12;
+        const cssW = postSize.x / renderer.getPixelRatio();
+        const edge = Math.round(0.5 * s * cssW);
+        return on
+          ? `DISPERSION ${(s * 100).toFixed(1)}% · R/B SHIFT ±${edge}px AT EDGE · CENTRE 0px`
+          : 'LENS PERFECT · R=G=B · 0px FRINGE';
+      };
+    } else if (conceptId === 'depth-of-field-bokeh') {
+      scene.environment = null;
+      scene.background = new THREE.Color(0x05060c);
+      floorGrid.visible = false;
+      hemi.intensity = 0.45;
+      keyLight.intensity = 0.9;
+      keyLight.castShadow = false;
+
+      // First-person camera down the corridor: drag looks around within a narrow cone
+      camera.near = 0.2;
+      camera.far = 60;
+      camera.updateProjectionMatrix();
+      autoOrbit = false;
+      orbit.theta = 0;
+      orbit.phi = 1.08;
+      let simT = 0;
+      placeCamera = () => {
+        const yaw = Math.max(-0.55, Math.min(0.55, orbit.theta));
+        orbit.theta = yaw;
+        const pitch = (orbit.phi - 1.08) * 0.45;
+        camera.position.set(Math.sin(simT * 0.35) * 0.3, 1.7, 0);
+        camera.lookAt(
+          camera.position.x + Math.sin(yaw) * Math.cos(pitch) * 10,
+          camera.position.y + Math.sin(pitch) * 10,
+          -Math.cos(yaw) * Math.cos(pitch) * 10
+        );
+      };
+
+      const floor = new THREE.Mesh(
+        new THREE.PlaneGeometry(70, 70),
+        new THREE.MeshStandardMaterial({ color: 0x0c0d15, roughness: 0.5, metalness: 0.3 })
+      );
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.z = -25;
+      scene.add(floor);
+      const grid = new THREE.GridHelper(70, 70, 0x2c3350, 0x171b2c);
+      grid.position.set(0, 0.01, -25);
+      scene.add(grid);
+      const wall = new THREE.Mesh(
+        new THREE.PlaneGeometry(60, 16),
+        new THREE.MeshStandardMaterial({ color: 0x0b0c15, roughness: 0.9 })
+      );
+      wall.position.set(0, 8, -24);
+      scene.add(wall);
+
+      const stoneMat = new THREE.MeshStandardMaterial({ color: 0xc4c8d6, roughness: 0.6, metalness: 0.05 });
+      const poleMat = new THREE.MeshStandardMaterial({ color: 0x1b1c26, roughness: 0.5, metalness: 0.6 });
+      const poleGeo = new THREE.CylinderGeometry(0.035, 0.05, 1, 8);
+      const lanternGeo = new THREE.SphereGeometry(0.26, 24, 16);
+      const capGeo = new THREE.ConeGeometry(0.22, 0.2, 8);
+      const baseGeo = new THREE.BoxGeometry(0.5, 0.5, 0.5);
+      const bodyGeo = new THREE.CylinderGeometry(0.17, 0.24, 1.0, 12);
+      const headGeo = new THREE.SphereGeometry(0.17, 20, 14);
+      const shoulderGeo = new THREE.BoxGeometry(0.62, 0.14, 0.26);
+
+      const makeLantern = (hex: number, scale: number, y: number) => {
+        const g = new THREE.Group();
+        const pole = new THREE.Mesh(poleGeo, poleMat);
+        pole.scale.y = y;
+        pole.position.y = y / 2;
+        g.add(pole);
+        const col = new THREE.Color(hex).multiplyScalar(4.5);
+        const bulb = new THREE.Mesh(lanternGeo, new THREE.MeshBasicMaterial({ color: col }));
+        bulb.position.y = y + 0.2;
+        g.add(bulb);
+        const cap = new THREE.Mesh(capGeo, poleMat);
+        cap.position.y = y + 0.2 + 0.26 + 0.08;
+        g.add(cap);
+        g.scale.setScalar(scale);
+        return g;
+      };
+      const makeStatue = (scale: number) => {
+        const g = new THREE.Group();
+        const base = new THREE.Mesh(baseGeo, stoneMat);
+        base.position.y = 0.25;
+        const body = new THREE.Mesh(bodyGeo, stoneMat);
+        body.position.y = 1.0;
+        const shoulders = new THREE.Mesh(shoulderGeo, stoneMat);
+        shoulders.position.y = 1.45;
+        const head = new THREE.Mesh(headGeo, stoneMat);
+        head.position.y = 1.72;
+        g.add(base, body, shoulders, head);
+        g.scale.setScalar(scale);
+        return g;
+      };
+
+      const LAYERS = [
+        { d: 4, hex: 0xffa347, items: [[-0.3, 'L'], [0.22, 'S']] },
+        { d: 8, hex: 0xf472b6, items: [[-0.42, 'S'], [-0.07, 'L'], [0.33, 'S']] },
+        { d: 14, hex: 0x22d3ee, items: [[-0.42, 'L'], [-0.2, 'S'], [0.02, 'L'], [0.2, 'S'], [0.4, 'L']] },
+      ] as const;
+      for (const layer of LAYERS) {
+        const scale = 0.8 + layer.d * 0.07;
+        for (const [ang, kind] of layer.items) {
+          const obj = kind === 'L' ? makeLantern(layer.hex, scale, 1.3) : makeStatue(scale);
+          obj.position.set(Math.tan(ang) * layer.d, 0, -layer.d);
+          scene.add(obj);
+        }
+        const l = new THREE.PointLight(layer.hex, 22 + layer.d * 2, 0, 2);
+        l.position.set(0, 2.6, -layer.d + 0.5);
+        scene.add(l);
+      }
+
+      // Fairy lights at every depth — tiny HDR points that become bokeh discs when defocused
+      const fairyGeo = new THREE.SphereGeometry(0.06, 10, 8);
+      const fairyMats = [0xffe2a8, 0xff9ac8, 0x8ff0ff, 0xb8ffb0].map(
+        (hex) => new THREE.MeshBasicMaterial({ color: new THREE.Color(hex).multiplyScalar(6) })
+      );
+      let seed = 7;
+      const rnd = () => {
+        seed = (seed * 16807) % 2147483647;
+        return seed / 2147483647;
+      };
+      for (let i = 0; i < 42; i++) {
+        const z = -(2.5 + rnd() * 19);
+        const f = new THREE.Mesh(fairyGeo, fairyMats[i % 4]);
+        f.position.set((rnd() - 0.5) * 2 * (0.5 * -z), 0.35 + rnd() * 3.1, z);
+        f.scale.setScalar(0.6 + -z * 0.05);
+        scene.add(f);
+      }
+
+      // Colour + real DepthTexture render target → Circle-of-Confusion gather
+      const fsq = createFullscreenPass(renderer);
+      const FOCAL = 0.12; // 120 mm tele lens
+      const SENSOR = 0.024; // 24 mm sensor width
+      const MAX_R = 0.035; // max CoC radius as a fraction of screen height
+      const TAPS = 56;
+      const buildRT = (w: number, h: number) =>
+        makePostRT(w, h, { samples: 4, depth: true, depthTexture: new THREE.DepthTexture(Math.max(1, w), Math.max(1, h)) });
+      let sceneRT = buildRT(2, 2);
+
+      const dofMat = makePostMaterial(
+        {
+          tColor: { value: sceneRT.texture },
+          tDepth: { value: sceneRT.depthTexture },
+          uRes: { value: new THREE.Vector2(1, 1) },
+          uNear: { value: camera.near },
+          uFar: { value: camera.far },
+          uFocus: { value: 8 },
+          uAperture: { value: 1.8 },
+          uOn: { value: 1 },
+          uXray: { value: 0 },
+        },
+        `
+          #include <packing>
+          uniform sampler2D tColor;
+          uniform sampler2D tDepth;
+          uniform vec2 uRes;
+          uniform float uNear, uFar, uFocus, uAperture, uOn, uXray;
+          varying vec2 vUv;
+          const int TAPS = ${TAPS};
+          const float FOCAL = ${FOCAL.toFixed(3)};
+          const float SENSOR = ${SENSOR.toFixed(3)};
+          const float MAX_R = ${MAX_R.toFixed(3)};
+
+          float linearDist(vec2 uv) {
+            return -perspectiveDepthToViewZ(texture2D(tDepth, uv).x, uNear, uFar);
+          }
+          // Thin-lens Circle of Confusion radius, as a fraction of screen height
+          float cocRadius(float d) {
+            float cocW = (FOCAL * FOCAL / uAperture) * abs(d - uFocus) / (d * uFocus) / SENSOR; // diameter / sensor width
+            return min(0.5 * cocW * (uRes.x / uRes.y), MAX_R);
+          }
+          void main() {
+            float aspect = uRes.x / uRes.y;
+            vec3 base = texture2D(tColor, vUv).rgb;
+            float d0 = linearDist(vUv);
+            float r0 = cocRadius(d0);
+
+            vec3 hdr = base;
+            if (uOn > 0.5) {
+              float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+              float rot = noise * 6.2831853;
+              vec3 acc = base;
+              float wsum = 1.0;
+              for (int i = 0; i < TAPS; i++) {
+                float fi = (float(i) + 0.5) / float(TAPS);
+                float rr = sqrt(fi) * r0;
+                float a = float(i) * 2.39996323 + rot;
+                vec2 uv = vUv + vec2(cos(a) / aspect, sin(a)) * rr;
+                vec3 c = texture2D(tColor, uv).rgb;
+                float ds = linearDist(uv);
+                // Samples behind the centre always spread over it; nearer samples only if their own blur reaches it
+                float w = ds > d0 ? 1.0 : clamp((cocRadius(ds) - rr) * uRes.y + 1.0, 0.0, 1.0);
+                float peak = max(c.r, max(c.g, c.b));
+                w *= 1.0 + peak * peak * 0.2; // bright HDR points dominate → bokeh discs
+                acc += c * w;
+                wsum += w;
+              }
+              hdr = acc / wsum;
+            }
+            gl_FragColor = vec4(hdr, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            if (uXray > 0.5) {
+              float px = r0 * uRes.y;
+              float s = smoothstep(0.5, 8.0, px);
+              vec3 tint = d0 < uFocus ? vec3(1.0, 0.1, 0.8) : vec3(0.0, 0.9, 1.0);
+              vec3 map = mix(vec3(0.1, 1.0, 0.3), tint, s);
+              float shade = 0.3 + 0.7 * clamp(dot(base, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+              gl_FragColor = vec4(map * shade, 1.0);
+            }
+          }
+        `,
+        true
+      );
+
+      resizePost = (pw, ph) => {
+        sceneRT.dispose();
+        sceneRT.depthTexture?.dispose();
+        sceneRT = buildRT(pw, ph);
+        dofMat.uniforms.tColor.value = sceneRT.texture;
+        dofMat.uniforms.tDepth.value = sceneRT.depthTexture;
+        dofMat.uniforms.uRes.value.set(pw, ph);
+      };
+      disposePost = () => {
+        sceneRT.dispose();
+        sceneRT.depthTexture?.dispose();
+        dofMat.dispose();
+        fsq.dispose();
+      };
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        dofMat.uniforms.uFocus.value = p.focus ?? 8;
+        dofMat.uniforms.uAperture.value = p.aperture ?? 1.8;
+        dofMat.uniforms.uOn.value = on ? 1 : 0;
+        dofMat.uniforms.uXray.value = xOn ? 1 : 0;
+        fsq.run(dofMat, null);
+      };
+
+      updateScene = (t) => {
+        simT = t;
+        const { enabled: on, params: p } = propsRef.current;
+        const focus = p.focus ?? 8;
+        const N = p.aperture ?? 1.8;
+        if (!on) return 'PINHOLE · ALL LAYERS 0px CoC';
+        const cssW = postSize.x / renderer.getPixelRatio();
+        const cssH = postSize.y / renderer.getPixelRatio();
+        const coc = (d: number) => {
+          const cocW = ((FOCAL * FOCAL) / N) * (Math.abs(d - focus) / (d * focus)) / SENSOR;
+          return Math.round(Math.min(cocW * cssW, 2 * MAX_R * cssH));
+        };
+        return `FOCUS ${focus.toFixed(1)}m · f/${N.toFixed(1)} · CoC NEAR(4m) ${coc(4)}px · MID(8m) ${coc(8)}px · FAR(14m) ${coc(14)}px`;
+      };
     }
 
     let rafId = 0;
     let last = performance.now();
     let elapsed = 0;
     let frame = 0;
+    const drawSize = new THREE.Vector2();
 
     const animate = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000);
@@ -1055,16 +1865,26 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         layoutOverlay(aspect);
       }
 
-      if (!orbit.dragging) {
+      renderer.getDrawingBufferSize(drawSize);
+      if (drawSize.x !== postSize.x || drawSize.y !== postSize.y) {
+        postSize.copy(drawSize);
+        resizePost(drawSize.x, drawSize.y);
+      }
+
+      if (autoOrbit && !orbit.dragging) {
         orbit.theta += dt * 0.16;
       }
 
-      camera.position.set(
-        Math.sin(orbit.phi) * Math.cos(orbit.theta) * orbit.radius,
-        Math.cos(orbit.phi) * orbit.radius + orbit.targetY,
-        Math.sin(orbit.phi) * Math.sin(orbit.theta) * orbit.radius
-      );
-      camera.lookAt(0, orbit.targetY, 0);
+      if (placeCamera) {
+        placeCamera();
+      } else {
+        camera.position.set(
+          Math.sin(orbit.phi) * Math.cos(orbit.theta) * orbit.radius,
+          Math.cos(orbit.phi) * orbit.radius + orbit.targetY,
+          Math.sin(orbit.phi) * Math.sin(orbit.theta) * orbit.radius
+        );
+        camera.lookAt(0, orbit.targetY, 0);
+      }
 
       const readout = updateScene(elapsed, dt);
       frame += 1;
@@ -1072,8 +1892,12 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         propsRef.current.onReadout(readout);
       }
 
-      renderer.clear();
-      renderer.render(scene, camera);
+      if (renderFrame) {
+        renderFrame();
+      } else {
+        renderer.clear();
+        renderer.render(scene, camera);
+      }
       if (overlayScene) {
         renderer.clearDepth();
         renderer.render(overlayScene, overlayCam);
@@ -1088,6 +1912,7 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      disposePost();
       disposeObject(scene);
       if (overlayScene) disposeObject(overlayScene);
       envTex.dispose();

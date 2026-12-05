@@ -3,6 +3,7 @@ import type { PedalConfig, SimInput } from '../../engine/types';
 import {
   PLATFORMER_PHYSICS,
   type ConceptRuntimeContext,
+  type HorizontalMove,
   type Platform,
   type PlatformerConceptModule,
   type PlatformerEventMap,
@@ -70,6 +71,7 @@ export class PlatformerSim {
       seed: 1337,
       frozen: false,
       jumpHeld: false,
+      moveDir: 0,
       platforms: this.scene.platforms,
       player: {
         x: this.scene.spawnX,
@@ -181,6 +183,17 @@ export class PlatformerSim {
     return value;
   }
 
+  /** Lets enabled concepts re-integrate horizontal velocity (acceleration curves, friction, air control). */
+  private runHorizontalVelocity(base: number, move: HorizontalMove): number {
+    let value = base;
+    for (const rt of this.runtimes.values()) {
+      const fn = rt.enabled ? rt.module.pipelines?.horizontalVelocity : undefined;
+      if (!fn) continue;
+      value = fn(value, this.makeCtx(rt), move);
+    }
+    return value;
+  }
+
   private respawnPlayer(burst: boolean) {
     const p = this.world.player;
     if (burst) this.spawnParticles(p.x + p.w / 2, p.y + p.h / 2, '#FF3366', 12, 220);
@@ -234,6 +247,8 @@ export class PlatformerSim {
     this.world.tick += 1;
     this.world.time += dt;
     this.world.jumpHeld = input.jumpHeld;
+    const dir = ((input.right ? 1 : 0) - (input.left ? 1 : 0)) as -1 | 0 | 1;
+    this.world.moveDir = dir;
 
     for (const rt of this.runtimes.values()) {
       if (!rt.enabled || !rt.module.onTick) continue;
@@ -259,18 +274,27 @@ export class PlatformerSim {
       this.emit('jumpPressed', { grounded: p.grounded });
     }
 
-    const dir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
     if (dir !== 0) {
-      p.facing = dir as 1 | -1;
+      p.facing = dir;
     }
     const airSpeedMult = p.grounded ? 1 : this.runNumberPipeline('airSpeedMult', 1);
     const targetVx = dir * MOVE_SPEED * airSpeedMult;
-    const accel = p.grounded ? GROUND_ACCEL : AIR_ACCEL;
+
+    // Baseline accel/decel (px/s²). Scenes may override these to define a sharper OFF state;
+    // `Infinity` snaps straight to the target.
+    const mb = this.scene.moveBaseline;
+    const accelRate = p.grounded ? (mb?.groundAccel ?? GROUND_ACCEL) : (mb?.airAccel ?? AIR_ACCEL);
+    const decelRate = p.grounded ? (mb?.groundDecel ?? accelRate) : (mb?.airDecel ?? accelRate);
+    // Speeding up = moving toward a faster target in the same direction; anything else is braking / turning.
+    const speedingUp = dir !== 0 && p.vx * dir >= 0 && Math.abs(targetVx) > Math.abs(p.vx);
+    const rate = speedingUp ? accelRate : decelRate;
+    const prevVx = p.vx;
     if (p.vx < targetVx) {
-      p.vx = Math.min(targetVx, p.vx + accel * dt);
+      p.vx = rate === Infinity ? targetVx : Math.min(targetVx, p.vx + rate * dt);
     } else if (p.vx > targetVx) {
-      p.vx = Math.max(targetVx, p.vx - accel * dt);
+      p.vx = rate === Infinity ? targetVx : Math.max(targetVx, p.vx - rate * dt);
     }
+    p.vx = this.runHorizontalVelocity(p.vx, { dir, prevVx, targetVx, grounded: p.grounded, dt });
 
     let canJump = p.grounded;
     for (const rt of this.runtimes.values()) {
@@ -550,7 +574,10 @@ export class PlatformerSim {
       this.scene.worldWidth <= viewportWidth
         ? centeredX
         : Math.max(0, Math.min(maxCamX, centeredX));
-    this.world.camera.baseY = 0;
+    const fy = this.scene.followY;
+    this.world.camera.baseY = fy
+      ? Math.max(fy.min, Math.min(fy.max, p.y + p.h / 2 - fy.anchorY))
+      : 0;
 
     let offset = { x: 0, y: 0, angle: 0 };
     for (const rt of this.runtimes.values()) {
@@ -564,7 +591,7 @@ export class PlatformerSim {
       // Apply look-ahead/offset BEFORE clamping to world bounds so edges never stick or overshoot
       this.world.camera.x = Math.max(0, Math.min(maxCamX, centeredX + offset.x));
     }
-    this.world.camera.y = offset.y;
+    this.world.camera.y = this.world.camera.baseY + offset.y;
     this.world.camera.shakeX = offset.x;
     this.world.camera.shakeY = offset.y;
     this.world.camera.shakeAngle = offset.angle;

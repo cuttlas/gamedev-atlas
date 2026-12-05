@@ -242,6 +242,102 @@ export const BUILT_UINET_CONCEPTS: UiNetConceptModule[] = [
         'Render skeleton placeholders with the same fixed dimensions as the loaded content (explicit heights, aspect-ratio boxes), shimmer them with a subtle gradient, and swap data in place so nothing reflows.',
     },
   },
+  {
+    id: 'lag-compensation-rewind',
+    shortName: 'Lag Compensation',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'ping',
+        label: 'Ping (RTT)',
+        min: 40,
+        max: 360,
+        step: 20,
+        defaultValue: 200,
+        unit: 'ms',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'You put the crosshair on the drone, click, and it counts — even at 200ms ping. With compensation off, shots that were dead on target on your screen come back as server misses.',
+      whyItWorks:
+        'The target you see is already RTT/2 old, and your shot needs another RTT/2 to reach the server — by then the target has moved on. The server keeps a short history of every hitbox and, when your shot arrives, rewinds targets to the exact moment you fired before running the hit test (RTT/2 of packet flight + RTT/2 of snapshot age).',
+      tryThis:
+        'Set Ping to ~240ms and click the moving drone with Lag Compensation OFF — count the "SERVER SAYS MISS" verdicts. Flip it ON and repeat. Enable X-Ray to see the amber server-now hitbox versus the cyan rewound hitbox the server actually tested.',
+      examples: ['Counter-Strike (Source lag comp)', 'Valorant', 'Overwatch', 'Team Fortress 2'],
+      promptTip:
+        'Implement server-side lag compensation: store a ~1s ring buffer of timestamped hitbox transforms per player, and when a hitscan shot arrives rewind all targets to (arrivalTime − clientLatency − interpDelay) before the ray test, capping rewind at ~200ms.',
+    },
+  },
+  {
+    id: 'rollback-netcode',
+    shortName: 'Rollback Netcode',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'ping',
+        label: 'Ping (RTT)',
+        min: 40,
+        max: 240,
+        step: 20,
+        defaultValue: 140,
+        unit: 'ms',
+      },
+      {
+        id: 'inputDelay',
+        label: 'Input Delay',
+        min: 0,
+        max: 6,
+        step: 1,
+        defaultValue: 0,
+        unit: 'frames',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Your ship answers the very frame you press a key, even at 140ms ping. Delay-based netcode makes every press feel like steering through syrup and hitches whenever a packet runs late.',
+      whyItWorks:
+        'Lockstep refuses to advance until the remote input for the frame arrives. Rollback simulates immediately, guesses the remote input (repeat last), saves a snapshot every frame, and when the real input contradicts the guess it restores the old snapshot and re-simulates the missed frames in a single tick.',
+      tryThis:
+        'Leave Ping at 140ms and watch INPUT LAG with Rollback OFF, then ON. Raise Input Delay to trade a few frames of local lag for shallower rollbacks. Enable X-Ray to see amber predicted frames, red re-simulated frames and the pre-rollback ghost of the remote ship.',
+      examples: ['GGPO / Street Fighter III 3rd Strike Online', 'Guilty Gear Strive', 'Mortal Kombat 11', 'Skullgirls'],
+      promptTip:
+        'Build the game as a deterministic fixed-timestep function of (state, inputs). Snapshot state each frame, predict missing remote inputs by repeating the last one, and on a misprediction restore the snapshot and re-run frames up to the present, capping the prediction window at ~8–12 frames.',
+    },
+  },
+  {
+    id: 'rubber-banding-network',
+    shortName: 'Network Rubber-Banding',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'loss',
+        label: 'Packet Loss',
+        min: 0,
+        max: 50,
+        step: 5,
+        defaultValue: 25,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'On a lossy connection your ship either gets yanked backwards in sudden jolts (the classic rubber-band) or has its mistakes quietly melted away over a quarter of a second without you noticing.',
+      whyItWorks:
+        'When input or snapshot packets drop, the server never simulated part of your movement, so its authoritative position diverges from your prediction. Snapping to the corrected position teleports you. Instead, keep rendering where you were and decay the error offset exponentially: offset ← offset · e^(−k·dt).',
+      tryThis:
+        'Keep Packet Loss at 25% and watch the arena with Smoothing OFF — the trail turns red at every snap. Switch it ON and compare; drag Loss to 50% and to 0%. Enable X-Ray to see the amber server truth and the packets dying on the wire.',
+      examples: ['Rocket League', 'Fortnite', 'Valorant', 'World of Warcraft movement'],
+      promptTip:
+        'On each server snapshot, replay unacknowledged inputs on top of the authoritative state, then keep the old visual position as a decaying error offset (offset *= exp(-k * dt), k ≈ 8–12) and only hard-snap when the error exceeds a teleport threshold.',
+    },
+  },
 ];
 
 export const BUILT_UINET_MAP = new Map<string, UiNetConceptModule>(

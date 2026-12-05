@@ -214,6 +214,102 @@ export const BUILT_PROFILER_CONCEPTS: ProfilerConceptModule[] = [
     },
   },
   {
+    id: 'percentile-frame-times-p99-1-lows',
+    shortName: 'p99 & 1% Lows',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      {
+        id: 'spike',
+        label: 'Spike Frequency',
+        min: 0,
+        max: 8,
+        step: 0.5,
+        defaultValue: 2,
+        unit: '% frames',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'A game that reports “58 FPS” can still feel awful: every few seconds the picture freezes for a beat. Percentile metrics put a number on that feeling.',
+      whyItWorks:
+        'Average FPS divides total frames by total time, so one 45ms stutter hiding among 60 smooth 16.7ms frames barely moves it. Sorting the frame times and reading the 50th / 95th / 99th percentile (and the “1% low” — the average of the worst 1% of frames) exposes the tail where the pain actually lives.',
+      tryThis:
+        'Leave Spike Frequency at 2% and watch the puck hitch while the average still says ~58 FPS. Toggle Percentiles ON: p99 jumps to ~45ms and 1% Low collapses to ~22 FPS. Drag spikes to 0% and watch every percentile converge. X-Ray marks the worst 1% frames and the average line sitting far from the tail.',
+      examples: ['Digital Foundry 1% / 0.1% lows', 'CapFrameX / PresentMon benchmarks', 'Unreal Insights frame-time percentiles', 'Steam Deck performance overlays'],
+      promptTip:
+        'Record every frame time in a ring buffer and report p50 / p95 / p99 plus the 1% low (mean of the worst 1% of frames) instead of just average FPS; alert on p99 regressions in CI performance tests.',
+    },
+  },
+  {
+    id: 'hitches-stutter',
+    shortName: 'Hitches & Stutter',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      {
+        id: 'compile',
+        label: 'Shader Compile Cost',
+        min: 80,
+        max: 250,
+        step: 10,
+        defaultValue: 160,
+        unit: 'ms',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The first time a new spell, explosion, or enemy appears the whole game freezes for a heartbeat — then everything runs smoothly again. That freeze is a hitch.',
+      whyItWorks:
+        'A never-seen-before material needs its GPU pipeline state compiled. Done synchronously on the render thread, the frame cannot finish until the driver is done — 80–250ms of nothing. Prewarming a pipeline-state cache during the loading screen (or compiling/streaming assets on a worker thread) moves that cost off the frame path, so the effect simply appears.',
+      tryThis:
+        'Press Spawn New Effect (or wait for the auto-trigger) with Prewarm OFF: the whole world freezes, the frame-time strip spikes, then the scene leaps forward. Flip Prewarm ON and spawn again — zero hitches. X-Ray shows the main-thread vs worker-thread timeline.',
+      examples: ['Unreal PSO precaching', 'Unity shader variant warmup', 'Elden Ring shader-compile stutter', 'Vulkan pipeline caches'],
+      promptTip:
+        'Never compile shaders or load assets synchronously on the frame path: collect pipeline-state objects, prewarm them behind the loading screen from a PSO cache, and stream everything else on worker threads with a per-frame time budget.',
+    },
+  },
+  {
+    id: 'impostors',
+    shortName: 'Impostors (Billboards)',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      {
+        id: 'trees',
+        label: 'Tree Count',
+        min: 50,
+        max: 600,
+        step: 10,
+        defaultValue: 300,
+        unit: '×',
+      },
+      {
+        id: 'viewDist',
+        label: 'View Distance',
+        min: 150,
+        max: 450,
+        step: 10,
+        defaultValue: 300,
+        unit: 'm',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Vast forests stretch to the horizon at a steady frame rate — and you never notice the distant trees are flat pictures.',
+      whyItWorks:
+        'Beyond a certain distance a 1,200-triangle pine covers only a few dozen pixels, so its 3D shape is invisible. An impostor bakes the tree into a sprite once and draws it as a camera-facing quad (2 triangles) — ~99.8% fewer vertices per tree with a near-identical silhouette.',
+      tryThis:
+        'Raise Tree Count to 600 and View Distance to 450m with Impostors OFF: the triangle budget explodes past the 16.6ms line. Flip Impostors ON — the picture barely changes but triangles collapse ~95%. Turn on X-Ray to see amber billboard quads and the swap-radius minimap.',
+      examples: ['SpeedTree billboard LODs', 'Unreal Engine impostor baker', 'Horizon Zero Dawn distant foliage', 'Skyrim LOD trees'],
+      promptTip:
+        'Bake each far-LOD mesh into an atlas of camera-angle sprites and draw it as a camera-facing 2-triangle quad beyond a distance threshold (with a short cross-fade to hide the swap).',
+    },
+  },
+  {
     id: 'cpu-bound-vs-gpu-bound',
     shortName: 'CPU vs GPU Bound',
     category: 'performance',

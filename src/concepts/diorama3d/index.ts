@@ -280,6 +280,116 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'Add a full-screen post-process pass: float d = length((uv - 0.5) * 2.0); float v = smoothstep(radius, radius + 0.8, d); color.rgb *= 1.0 - strength * v; keep strength subtle for gameplay and animate it for damage or focus effects.',
     },
   },
+  {
+    id: 'bloom-glare',
+    shortName: 'Bloom / Glare',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'threshold',
+        label: 'Threshold',
+        min: 0.1,
+        max: 3.0,
+        step: 0.05,
+        defaultValue: 1.0,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'strength',
+        label: 'Bloom Strength',
+        min: 0.0,
+        max: 3.0,
+        step: 0.05,
+        defaultValue: 1.2,
+        unit: '×',
+        format: (v) => `${v.toFixed(2)}×`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With Bloom ON, the neon strips and energy rings spill a lush luminous halo into the surrounding darkness, so they feel genuinely hot. With Bloom OFF, the very same pixels are hard-edged coloured shapes with zero glow and the scene reads as flat paint.',
+      whyItWorks:
+        'Real lenses and eyes scatter a little light from very bright sources into neighbouring pixels. Bloom fakes this in HDR: (1) a bright-pass keeps only pixels whose luminance exceeds a threshold, (2) that mask is downsampled into a mip chain and Gaussian-blurred at each level so the halo has both tight and wide lobes, (3) the blurred levels are added back onto the sharp frame: out = scene + strength × Σ blur(brightPass(scene)). Because the scene is rendered into a half-float HDR target, a value of 6.0 still carries 5.0 of energy into the halo even though the display clips it.',
+      tryThis:
+        'Toggle Bloom OFF and ON to feel the halo appear. Raise the Threshold to 2.5 and watch only the hottest emitters keep glowing; drop it to 0.1 and the whole scene starts to bleed. Turn X-Ray ON to see the isolated bright-pass mask that feeds the blur.',
+      examples: ['Halo / Destiny neon lighting', 'Cyberpunk 2077 signage', 'Tron-style sci-fi UIs', 'Unreal Engine post-process bloom'],
+      promptTip:
+        'Render the scene into a HalfFloat WebGLRenderTarget, run a soft-knee bright-pass, downsample into 4–5 mips with separable Gaussian blurs, then add the weighted mips back onto the scene before tone mapping. Keep the threshold above 1.0 so only true HDR emitters glow instead of every lit surface.',
+    },
+  },
+  {
+    id: 'chromatic-aberration',
+    shortName: 'Chromatic Aberration',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'dispersion',
+        label: 'Dispersion Strength',
+        min: 0.0,
+        max: 0.08,
+        step: 0.002,
+        defaultValue: 0.03,
+        unit: '%',
+        format: (v) => `${(v * 100).toFixed(1)}%`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With the effect ON, every razor-sharp white edge sprouts a red fringe on one side and a blue fringe on the other, and the fringes grow toward the corners of the frame like a cheap or damaged lens. With it OFF the edges are perfectly clean and neutral.',
+      whyItWorks:
+        'A real lens bends different wavelengths by slightly different amounts, so red, green and blue focus at slightly different image scales. The shader reproduces this by sampling each channel at a radially shifted UV: uv_channel = uv + (uv − 0.5) × k_channel × strength. Because the shift is proportional to distance from the optical centre, the centre stays clean and the corners get the most colour fringing.',
+      tryThis:
+        'Slide Dispersion Strength up to 8% for a glitchy damaged-lens look, then to 0% and compare. Notice the fringes are mirrored on opposite sides of the frame. Turn X-Ray ON to see the red, green and blue sampling rings drift apart as they move away from the centre.',
+      examples: ['Cyberpunk 2077', 'Control', 'Alien: Isolation', 'Damage / glitch screen effects'],
+      promptTip:
+        'Add a full-screen post-process pass that samples the scene texture three (or more) times: vec2 c = vUv - 0.5; r = texture(tex, vUv + c * s).r; g = texture(tex, vUv).g; b = texture(tex, vUv - c * s).b. Keep strength under ~1% for subtle realism and pulse it for hits and glitches.',
+    },
+  },
+  {
+    id: 'depth-of-field-bokeh',
+    shortName: 'Depth of Field (Bokeh)',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'focus',
+        label: 'Focus Distance',
+        min: 2,
+        max: 20,
+        step: 0.5,
+        defaultValue: 8,
+        unit: 'm',
+        format: (v) => `${v.toFixed(1)} m`,
+      },
+      {
+        id: 'aperture',
+        label: 'Aperture',
+        min: 1.4,
+        max: 16,
+        step: 0.2,
+        defaultValue: 1.8,
+        unit: 'f/',
+        format: (v) => `f/${v.toFixed(1)}`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With Depth of Field ON, only the lanterns and statues at the focus distance stay razor sharp while everything nearer and farther melts into soft glowing bokeh discs. With it OFF, every layer is pin-sharp, like a pinhole camera.',
+      whyItWorks:
+        'A real lens only focuses one plane; anything off that plane projects a blur disc, the Circle of Confusion: CoC = f² / N × |d − S| / (d × S), where f is focal length, N the f-number, S the focus distance and d the object distance. The shader reads the real depth texture, converts it to metres, computes each pixel\'s CoC radius, and gathers colour from a disc of taps of that radius. Bright HDR points dominate the gather and become the characteristic bokeh discs.',
+      tryThis:
+        'Drag Focus Distance between 4 m, 8 m and 14 m and watch each lantern row snap sharp in turn. Open the aperture to f/1.4 for extreme blur, then close it to f/16 and everything sharpens. Turn X-Ray ON to see the raw CoC map: green = in focus, magenta = near blur, cyan = far blur.',
+      examples: ['The Last of Us Part II photo mode', 'Red Dead Redemption 2 cutscenes', 'Unreal Engine Cine Camera', 'Forza photo mode'],
+      promptTip:
+        'Render colour and a DepthTexture into a WebGLRenderTarget, linearise depth with perspectiveDepthToViewZ, compute CoC = (f² / N) × |d − S| / (d × S), then gather 32–64 Vogel-disc taps scaled by the CoC. Weight each tap by its own CoC so sharp foreground objects do not bleed into blurred backgrounds, and boost bright pixels so highlights form bokeh discs.',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

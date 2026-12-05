@@ -24,6 +24,10 @@ Status legend:
 | 41 | `apex-hang-gravity-modulation` | Apex Hang | `Pending` | Added in Wave 1 (headless kinematic harness verified) |
 | 42 | `fast-fall` | Fast Fall | `Pending` | Added in Wave 1 (headless kinematic harness verified) |
 | 43 | `corner-correction` | Corner Correction | `Pending` | Added in Wave 1 (headless kinematic harness verified) |
+| 50 | `acceleration-curves` | Acceleration Curves | `Pending` | Added in Wave 2 (headless kinematic harness verified) |
+| 51 | `deceleration-friction-curves` | Friction Curves | `Pending` | Added in Wave 2 (headless kinematic harness verified) |
+| 52 | `air-control` | Air Control | `Pending` | Added in Wave 2 (headless kinematic harness verified) |
+| 53 | `camera-damping-smoothing` | Camera Damping | `Pending` | Added in Wave 2 (headless kinematic harness verified) |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -37,6 +41,9 @@ Status legend:
 | 34 | `debounce-throttle` | Debounce & Throttle | `Pending` | Added in Wave 1 |
 | 35 | `progressive-disclosure` | Progressive Disclosure | `Pending` | Added in Wave 1 |
 | 36 | `skeleton-screens-placeholders` | Skeleton Screens | `Pending` | Added in Wave 1 |
+| 47 | `lag-compensation-rewind` | Lag Compensation | `Pending` | Added in Wave 2 |
+| 48 | `rollback-netcode` | Rollback Netcode | `Pending` | Added in Wave 2 |
+| 49 | `rubber-banding-network` | Network Rubber-Banding | `Pending` | Added in Wave 2 |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
@@ -50,6 +57,9 @@ Status legend:
 | 31 | `linear-colour-space` | Linear Color Space | `Pending` | Added in Wave 1 |
 | 32 | `tone-mapping-aces-agx` | Tone Mapping (ACES) | `Pending` | Added in Wave 1 |
 | 33 | `vignetting` | Vignetting | `Pending` | Added in Wave 1 |
+| 54 | `bloom-glare` | Bloom / Glare | `Pending` | Added in Wave 2 (SwiftShader visually verified) |
+| 55 | `chromatic-aberration` | Chromatic Aberration | `Pending` | Added in Wave 2 (SwiftShader visually verified) |
+| 56 | `depth-of-field-bokeh` | Depth of Field (Bokeh) | `Pending` | Added in Wave 2 (SwiftShader visually verified) |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 
@@ -76,3 +86,6 @@ Status legend:
 | 28 | `instancing-batching` | Instancing & Batching | `Pending` | Added in Wave 1 |
 | 29 | `frame-pacing` | Frame Pacing | `Pending` | Added in Wave 1 |
 | 30 | `cpu-bound-vs-gpu-bound` | CPU vs GPU Bound | `Pending` | Added in Wave 1 |
+| 44 | `percentile-frame-times-p99-1-lows` | p99 & 1% Lows | `Pending` | Added in Wave 2 |
+| 45 | `hitches-stutter` | Hitches & Stutter | `Pending` | Added in Wave 2 |
+| 46 | `impostors` | Impostors (Billboards) | `Pending` | Added in Wave 2 |

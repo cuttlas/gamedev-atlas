@@ -129,8 +129,23 @@ export interface WorldSnapshot {
   seed: number;
   /** Raw Jump key state for this tick (held, not just pressed). */
   jumpHeld: boolean;
+  /** Horizontal input direction this tick: -1 (left), 0 (none), +1 (right). */
+  moveDir: -1 | 0 | 1;
   /** Live reference to the active scene's collision geometry (read-only for concepts / X-Ray). */
   platforms: Platform[];
+}
+
+/** Everything a concept needs to re-integrate horizontal velocity for one fixed tick. */
+export interface HorizontalMove {
+  /** Input direction this tick. */
+  dir: -1 | 0 | 1;
+  /** Horizontal velocity at the start of this tick (px/s). */
+  prevVx: number;
+  /** Target velocity for the held direction (px/s, 0 when no input). */
+  targetVx: number;
+  grounded: boolean;
+  /** Fixed timestep (s). */
+  dt: number;
 }
 
 export type PlatformerEventMap = {
@@ -166,6 +181,8 @@ export interface PlatformerPipelines {
   airSpeedMult: (base: number, world: WorldSnapshot) => number;
   /** Head-clip forgiveness in px at overhead platform corners (0 = off). */
   cornerMargin: (base: number, world: WorldSnapshot) => number;
+  /** Re-integrates horizontal velocity for this tick (acceleration curves, friction, air control). */
+  horizontalVelocity: (base: number, move: HorizontalMove, world: WorldSnapshot) => number;
 }
 
 export interface ConceptRuntimeContext<S extends object = Record<string, unknown>> {
@@ -204,6 +221,11 @@ export interface PlatformerConceptModule<S extends object = Record<string, unkno
     gravityMult: (mult: number, ctx: ConceptRuntimeContext<S>) => number;
     airSpeedMult: (mult: number, ctx: ConceptRuntimeContext<S>) => number;
     cornerMargin: (px: number, ctx: ConceptRuntimeContext<S>) => number;
+    /**
+     * Receives the baseline-integrated vx and may replace it. Runs after the sim's own
+     * accel/decel step, so returning `base` leaves movement untouched.
+     */
+    horizontalVelocity: (base: number, ctx: ConceptRuntimeContext<S>, move: HorizontalMove) => number;
   }>;
   renderXray?: (
     g: CanvasRenderingContext2D,

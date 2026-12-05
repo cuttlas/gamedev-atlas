@@ -576,6 +576,150 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <rect x="98" y="34" width="14" height="20" rx="2" fill="#f4f2ee" />
         </svg>
       )}
+
+      {conceptId === 'percentile-frame-times-p99-1-lows' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="34" width="16" height="24" fill="#34d399" />
+          <rect x="54" y="20" width="16" height="38" fill="#34d399" />
+          <rect x="74" y="30" width="16" height="28" fill="#3b82f6" />
+          <rect x="94" y="44" width="16" height="14" fill="#3b82f6" />
+          <rect x="114" y="50" width="16" height="8" fill="#f5b82e" />
+          <rect x="158" y="42" width="18" height="16" fill="#f45b7a" />
+          <line x1="152" y1="12" x2="152" y2="60" stroke="#f45b7a" strokeWidth="1.5" strokeDasharray="3 3" />
+          <text x="156" y="22" fill="#f45b7a" fontSize="8" fontFamily="JetBrains Mono" fontWeight="700">p99</text>
+        </svg>
+      )}
+
+      {conceptId === 'hitches-stutter' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[28, 46, 64, 82, 134, 152, 170].map((x) => (
+            <rect key={x} x={x} y="34" width="12" height="22" fill="#34d399" />
+          ))}
+          <rect x="100" y="14" width="28" height="42" fill="#f45b7a" stroke="#050507" strokeWidth="1.5" />
+          <text x="103" y="39" fill="#050507" fontSize="7.5" fontFamily="JetBrains Mono" fontWeight="700">WAIT</text>
+        </svg>
+      )}
+
+      {conceptId === 'impostors' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {/* Near full pine */}
+          <polygon points="62,14 44,54 80,54" fill="#22c55e" stroke="#050507" strokeWidth="1.5" />
+          {/* Far 2-tri billboard quad */}
+          <rect x="136" y="20" width="32" height="34" fill="rgba(245,184,46,0.14)" stroke="#f5b82e" strokeWidth="1.5" />
+          <line x1="136" y1="20" x2="168" y2="54" stroke="#f5b82e" strokeWidth="1.2" strokeDasharray="3 3" />
+          <polygon points="152,24 142,50 162,50" fill="#34d399" opacity="0.7" />
+        </svg>
+      )}
+
+      {conceptId === 'lag-compensation-rewind' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {/* Rewound ghost hitbox */}
+          <rect x="64" y="24" width="24" height="24" fill="none" stroke={accent} strokeWidth="2" strokeDasharray="4 3" />
+          {/* Arrow showing server rewind */}
+          <line x1="138" y1="36" x2="94" y2="36" stroke="#f5b82e" strokeWidth="1.8" strokeDasharray="3 3" />
+          {/* Current server hitbox */}
+          <rect x="142" y="24" width="24" height="24" fill="rgba(245,184,46,0.2)" stroke="#f5b82e" strokeWidth="2" />
+          {/* Crosshair on rewound hitbox */}
+          <circle cx="76" cy="36" r="5" fill="#f45b7a" />
+        </svg>
+      )}
+
+      {conceptId === 'rollback-netcode' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[32, 54, 76, 98, 120, 142, 164].map((x, i) => (
+            <rect
+              key={x}
+              x={x}
+              y="26"
+              width="16"
+              height="20"
+              fill={i < 3 ? '#34d399' : i < 5 ? '#f5b82e' : '#f45b7a'}
+              stroke="#050507"
+              strokeWidth="1.5"
+            />
+          ))}
+          <path d="M 172 20 Q 130 4 86 20" fill="none" stroke={accent} strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'rubber-banding-network' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 30 44 L 96 44 L 78 24 L 146 24 L 128 46 L 190 46" fill="none" stroke="#f45b7a" strokeWidth="2" strokeDasharray="4 3" />
+          <path d="M 30 44 Q 110 34 190 46" fill="none" stroke={accent} strokeWidth="2.2" />
+          <circle cx="146" cy="24" r="4" fill="#f45b7a" />
+        </svg>
+      )}
+
+      {conceptId === 'acceleration-curves' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="34" y1="56" x2="186" y2="56" stroke="#3a3a4a" strokeWidth="1.5" />
+          {/* Raw instant step */}
+          <polyline points="34,56 34,18 186,18" fill="none" stroke="#9896a0" strokeWidth="1.4" strokeDasharray="3 3" />
+          {/* Smooth S-curve acceleration */}
+          <path d="M 34 56 C 84 56 96 18 186 18" fill="none" stroke={accent} strokeWidth="2.5" />
+        </svg>
+      )}
+
+      {conceptId === 'deceleration-friction-curves' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="0" y="54" width="220" height="18" fill="#18181f" />
+          <rect x="0" y="54" width="220" height="3" fill="#34d399" />
+          <path d="M 36 46 L 136 46" stroke={accent} strokeWidth="2" strokeDasharray="5 3" />
+          <rect x="136" y="32" width="14" height="22" rx="2" fill="#f4f2ee" />
+          <line x1="158" y1="24" x2="158" y2="54" stroke="#f5b82e" strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'air-control' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="30" y="52" width="52" height="8" fill="#25252e" />
+          <rect x="30" y="16" width="52" height="8" fill="#25252e" />
+          {/* Locked ballistic arc */}
+          <path d="M 56 50 Q 112 10 168 50" fill="none" stroke="#9896a0" strokeWidth="1.4" strokeDasharray="4 4" />
+          {/* Steered mid-air U-turn */}
+          <path d="M 56 50 Q 124 30 62 24" fill="none" stroke={accent} strokeWidth="2.4" />
+          <rect x="92" y="28" width="12" height="16" rx="2" fill="#f4f2ee" />
+        </svg>
+      )}
+
+      {conceptId === 'camera-damping-smoothing' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {/* Rigid jagged camera path */}
+          <polyline points="28,50 64,50 64,34 108,34 108,20 152,20 152,38 192,38" fill="none" stroke="#9896a0" strokeWidth="1.4" strokeDasharray="3 3" />
+          {/* Smooth damped curve */}
+          <path d="M 28 50 C 60 50 74 34 108 30 C 136 26 154 34 192 38" fill="none" stroke={accent} strokeWidth="2.5" />
+        </svg>
+      )}
+
+      {conceptId === 'bloom-glare' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <defs>
+            <radialGradient id="bloomGlow" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#ffffff" stopOpacity="1" />
+              <stop offset="35%" stopColor={accent} stopOpacity="0.8" />
+              <stop offset="100%" stopColor={accent} stopOpacity="0" />
+            </radialGradient>
+          </defs>
+          <circle cx="110" cy="36" r="30" fill="url(#bloomGlow)" className="thumb-burst" />
+          <circle cx="110" cy="36" r="9" fill="#ffffff" />
+        </svg>
+      )}
+
+      {conceptId === 'chromatic-aberration' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="104,14 78,56 130,56" fill="none" stroke="#ff3366" strokeWidth="2" opacity="0.85" />
+          <polygon points="110,14 84,56 136,56" fill="none" stroke="#34d399" strokeWidth="2" opacity="0.9" />
+          <polygon points="116,14 90,56 142,56" fill="none" stroke="#06b6d4" strokeWidth="2" opacity="0.85" />
+        </svg>
+      )}
+
+      {conceptId === 'depth-of-field-bokeh' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="54" cy="36" r="14" fill="rgba(236,72,153,0.28)" stroke="#ec4899" strokeWidth="1" />
+          <circle cx="110" cy="36" r="12" fill="#34d399" stroke="#ffffff" strokeWidth="2" />
+          <circle cx="166" cy="36" r="16" fill="rgba(6,182,212,0.28)" stroke="#06b6d4" strokeWidth="1" />
+        </svg>
+      )}
     </div>
   );
 };

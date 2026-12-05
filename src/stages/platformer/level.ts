@@ -26,11 +26,26 @@ export interface SceneDef {
   dangerZones?: DangerZone[];
   /** When true, touching a danger zone respawns the player (hazard strips / pits). */
   lethalDanger?: boolean;
+  /**
+   * Scene-specific OFF baseline for horizontal movement (px/s²). `Infinity` = instant snap, `0` = no change.
+   * Omitted fields fall back to the shared sim defaults, so existing scenes are unaffected.
+   */
+  moveBaseline?: {
+    groundAccel?: number;
+    groundDecel?: number;
+    airAccel?: number;
+    airDecel?: number;
+  };
+  /** Vertical camera follow (baseline = rigid 1:1). `anchorY` is the world Y held at screen-center-ish; clamped to [min, max]. */
+  followY?: { anchorY: number; min: number; max: number };
   createCrates: () => Crate[];
   createDummy: () => Dummy | null;
 }
 
 export const WORLD_HEIGHT = 540;
+
+/** X positions of the speed-gate beams on the Acceleration Curves runway (shared with the concept's X-Ray). */
+export const ACCEL_GATE_XS = [420, 720, 1020, 1320, 1620, 1920] as const;
 
 const makeCrate = (id: number, x: number, y: number, hp = 2): Crate => ({
   id,
@@ -438,6 +453,154 @@ export const SCENES: Record<string, SceneDef> = {
     createDummy: () => makeDummy(1210, 356),
   },
 };
+
+const STEP_H = 34;
+const stairBlock = (x: number, w: number, topY: number): Platform => ({
+  x,
+  y: topY,
+  w,
+  h: WORLD_HEIGHT - topY + 260,
+  kind: 'solid',
+});
+
+export const SCENES_EXTRA: Record<string, SceneDef> = {
+  'acceleration-curves': {
+    id: 'acceleration-curves',
+    worldWidth: 2200,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 90,
+    spawnY: 340,
+    // OFF baseline: ground speed snaps instantly to target (and to 0) — a pure on/off digital sprint
+    moveBaseline: { groundAccel: Infinity, groundDecel: Infinity },
+    platforms: [
+      { x: 0, y: 420, w: 2200, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 2200, y: 0, w: 40, h: 540, kind: 'solid' },
+      // Speed-gate beams (too high to land on) — X-Ray stamps your speed + time at each one
+      ...ACCEL_GATE_XS.map((gx): Platform => ({ x: gx - 22, y: 246, w: 44, h: 8, kind: 'ledge' })),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 160,
+        code: 'SCENE · ACCELERATION CURVES',
+        title: 'THE SPRINT RUNWAY',
+        hint: 'Hold → from a standstill and feel the first 200ms — reset (R) and run it again',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'deceleration-friction-curves': {
+    id: 'deceleration-friction-curves',
+    worldWidth: 1500,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 90,
+    spawnY: 340,
+    lethalDanger: true,
+    // OFF baseline: letting go of the stick = dead stop (zero friction curve, instant halt)
+    moveBaseline: { groundDecel: Infinity },
+    platforms: [
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1500, y: 0, w: 40, h: 540, kind: 'solid' },
+      { x: 0, y: 420, w: 260, h: 120, kind: 'solid' },
+      // Narrow precision landing pads (each one smaller than the last)
+      { x: 370, y: 420, w: 110, h: 120, kind: 'solid' },
+      { x: 590, y: 420, w: 84, h: 120, kind: 'solid' },
+      { x: 784, y: 420, w: 66, h: 120, kind: 'solid' },
+      { x: 960, y: 420, w: 58, h: 120, kind: 'solid' },
+      { x: 1130, y: 420, w: 370, h: 120, kind: 'solid' },
+    ],
+    dangerZones: [
+      { x: 260, y: 420, w: 110, h: 120 },
+      { x: 480, y: 420, w: 110, h: 120 },
+      { x: 674, y: 420, w: 110, h: 120 },
+      { x: 850, y: 420, w: 110, h: 120 },
+      { x: 1018, y: 420, w: 112, h: 120 },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 160,
+        code: 'SCENE · FRICTION CURVES',
+        title: 'THE LANDING PADS',
+        hint: 'Jump each pit, then let go of → to brake on the pad — don\'t slide off the far edge',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'air-control': {
+    id: 'air-control',
+    worldWidth: 960,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 120,
+    spawnY: 340,
+    // OFF baseline: zero mid-air steering — horizontal velocity is locked at takeoff (Mario 1 / Castlevania)
+    moveBaseline: { airAccel: 0 },
+    platforms: [
+      { x: 0, y: 420, w: 960, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 960, y: 0, w: 40, h: 540, kind: 'solid' },
+      // Staggered zig-zag ledges, each ~80px higher than the last
+      { x: 250, y: 340, w: 90, h: 16, kind: 'ledge' },
+      { x: 70, y: 260, w: 90, h: 16, kind: 'ledge' },
+      { x: 250, y: 180, w: 90, h: 16, kind: 'ledge' },
+      { x: 440, y: 112, w: 120, h: 16, kind: 'ledge' },
+      // Hanging mid-air pillars: a straight ballistic arc bonks them — you must rise above, then steer around
+      { x: 186, y: 270, w: 40, h: 44, kind: 'solid' },
+      { x: 372, y: 100, w: 40, h: 100, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 160,
+        code: 'SCENE · AIR CONTROL',
+        title: 'THE ZIG-ZAG TOWER',
+        hint: 'Jump, rise past the pillar, then steer back over the ledge — climb to the top platform',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'camera-damping-smoothing': {
+    id: 'camera-damping-smoothing',
+    worldWidth: 2800,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 110,
+    spawnY: 340,
+    followY: { anchorY: 400, min: -250, max: 40 },
+    platforms: [
+      { x: -30, y: 0, w: 30, h: 900, kind: 'solid' },
+      { x: 2800, y: 0, w: 40, h: 900, kind: 'solid' },
+      stairBlock(0, 300, 420),
+      // Staircase up: each riser (34px) is too tall to walk — hop every step
+      ...[0, 1, 2, 3, 4].map((i) => stairBlock(300 + i * 150, 150, 420 - STEP_H * (i + 1))),
+      stairBlock(1050, 300, 250),
+      // Staircase back down
+      ...[0, 1, 2, 3].map((i) => stairBlock(1350 + i * 150, 150, 250 + STEP_H * (i + 1))),
+      stairBlock(1950, 850, 420),
+      // Bumpy cobble run
+      ...[2050, 2200, 2350, 2500, 2650].map((bx): Platform => ({ x: bx, y: 394, w: 80, h: 26, kind: 'solid' })),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 160,
+        code: 'SCENE · CAMERA DAMPING',
+        title: 'THE BUMPY STAIRCASE',
+        hint: 'Hop up the steps and run the cobbles — watch how the view reacts to every hop',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+};
+
+Object.assign(SCENES, SCENES_EXTRA);
 
 export function getScene(sceneId: string): SceneDef {
   return SCENES[sceneId] ?? SCENES.sandbox;

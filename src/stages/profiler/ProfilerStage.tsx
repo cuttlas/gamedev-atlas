@@ -1720,8 +1720,953 @@ const BoundLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
   return <canvas ref={canvasRef} className="stage-canvas" />;
 };
 
+/* ============================================================================
+   LAB 9: PERCENTILE FRAME TIMES (p50 / p95 / p99 / 1% lows vs "Average FPS")
+   ============================================================================ */
+const PCT_WINDOW = 600; // frames used for statistics (~10s at 60fps)
+const PCT_VIEW = 240; // frames shown in the scrolling strip
+const HIST_MAX_MS = 60;
+const HIST_BINS = 30;
+
+const gauss = () => {
+  let u = 0;
+  let v = 0;
+  while (u === 0) u = Math.random();
+  while (v === 0) v = Math.random();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+};
+
+const pctAt = (sorted: number[], p: number) =>
+  sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : 0;
+
+const PercentileLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, spike: params.spike ?? 2, xray, onReadout });
+  propsRef.current = { enabled, spike: params.spike ?? 2, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // A real frame: ~16.67ms with small noise, or (with probability = Spike
+    // Frequency) a 41–50ms stutter.
+    const sampleFrame = (spikePct: number) =>
+      Math.random() * 100 < spikePct
+        ? 41 + Math.random() * 9
+        : Math.max(14.5, 16.67 + gauss() * 0.55);
+
+    const frames: number[] = [];
+    for (let i = 0; i < PCT_WINDOW; i++) frames.push(sampleFrame(propsRef.current.spike));
+
+    const t0 = performance.now();
+    let tPresent = t0;
+    let nextDur = sampleFrame(propsRef.current.spike);
+    let rafId = 0;
+    let frame = 0;
+    let stats = { avgFps: 60, p50: 16.7, p95: 16.7, p99: 16.7, lowFps: 60, worstCut: 0, bins: new Array<number>(HIST_BINS).fill(0), meanMs: 16.7 };
+
+    const recompute = () => {
+      const n = frames.length;
+      const sorted = frames.slice().sort((a, b) => a - b);
+      let sum = 0;
+      for (const f of frames) sum += f;
+      const k = Math.max(1, Math.ceil(n * 0.01));
+      let worstSum = 0;
+      for (let i = n - k; i < n; i++) worstSum += sorted[i];
+      const bins = new Array<number>(HIST_BINS).fill(0);
+      for (const f of frames) {
+        const b = Math.min(HIST_BINS - 1, Math.floor((f / HIST_MAX_MS) * HIST_BINS));
+        bins[b] += 1;
+      }
+      stats = {
+        avgFps: (n / sum) * 1000,
+        meanMs: sum / n,
+        p50: pctAt(sorted, 0.5),
+        p95: pctAt(sorted, 0.95),
+        p99: pctAt(sorted, 0.99),
+        lowFps: 1000 / (worstSum / k),
+        worstCut: sorted[n - k],
+        bins,
+      };
+    };
+    recompute();
+
+    const loop = (now: number) => {
+      const { enabled: pctOn, spike, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h, dpr } = fitCanvas(canvas);
+
+      if (now - tPresent > 500) tPresent = now; // hidden tab resync
+      while (tPresent + nextDur <= now) {
+        tPresent += nextDur;
+        frames.push(nextDur);
+        if (frames.length > PCT_WINDOW) frames.shift();
+        nextDur = sampleFrame(spike);
+      }
+      if (frame % 4 === 0) recompute();
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      const lowColor = stats.lowFps < 40 ? '#f45b7a' : stats.lowFps < 54 ? '#f5b82e' : '#34d399';
+
+      // ---- Strip: scrolling frame-time bars ----
+      const sx = 18;
+      const sw = w - 36;
+      const sy = 112;
+      const sh = Math.max(80, Math.min(170, h * 0.27));
+      const maxMs = 60;
+      const yMs = (ms: number) => sy + sh - (Math.min(ms, maxMs) / maxMs) * sh;
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText('FRAME TIME · LAST 4 SECONDS', sx, sy - 8);
+      ctx.fillStyle = '#0f0f14';
+      ctx.fillRect(sx, sy, sw, sh);
+      ctx.strokeStyle = '#282834';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(sx, sy, sw, sh);
+
+      const view = frames.slice(-PCT_VIEW);
+      const barW = sw / PCT_VIEW;
+      const alpha = pctOn ? 1 : 0.12;
+      ctx.globalAlpha = alpha;
+      for (let i = 0; i < view.length; i++) {
+        const ms = view[i];
+        const x = sx + (PCT_VIEW - view.length + i) * barW;
+        const isTail = xOn && pctOn && ms >= stats.worstCut && ms > 30;
+        ctx.fillStyle = ms <= 19 ? '#2f9e76' : ms < 33 ? '#f5b82e' : '#f45b7a';
+        ctx.fillRect(x, yMs(ms), Math.max(1, barW - 0.6), sy + sh - yMs(ms));
+        if (isTail) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(x - 1, yMs(ms) - 1, Math.max(2, barW + 1), sy + sh - yMs(ms) + 1);
+        }
+      }
+      ctx.globalAlpha = 1;
+      // budget lines
+      for (const [ms, label, col] of [[16.67, '16.7ms · 60 FPS', '#34d399'], [33.3, '33.3ms · 30 FPS', '#f5b82e']] as const) {
+        ctx.strokeStyle = col;
+        ctx.globalAlpha = pctOn ? 0.7 : 0.25;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(sx, yMs(ms));
+        ctx.lineTo(sx + sw, yMs(ms));
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = col;
+        ctx.font = '600 9px "JetBrains Mono", monospace';
+        ctx.fillText(label, sx + 6, yMs(ms) - 3);
+        ctx.globalAlpha = 1;
+      }
+      if (!pctOn) {
+        ctx.fillStyle = 'rgba(9,9,12,0.55)';
+        ctx.fillRect(sx, sy, sw, sh);
+        ctx.fillStyle = '#7c7a88';
+        ctx.font = '700 12px "Silkscreen", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('FRAME TIMES NOT RECORDED — THE FPS COUNTER ONLY KEEPS AN AVERAGE', sx + sw / 2, sy + sh / 2 + 4);
+        ctx.textAlign = 'left';
+      }
+
+      // ---- Histogram ----
+      const hx = 18;
+      const hy = sy + sh + 40;
+      const hh = Math.max(60, Math.min(130, h * 0.2));
+      const hw = Math.min(sw * 0.52, 560);
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText('DISTRIBUTION · LOG COUNT PER 2ms BIN', hx, hy - 8);
+      ctx.fillStyle = '#0f0f14';
+      ctx.fillRect(hx, hy, hw, hh);
+      ctx.strokeStyle = '#282834';
+      ctx.strokeRect(hx, hy, hw, hh);
+      const maxBin = Math.max(1, ...stats.bins);
+      const msToX = (ms: number) => hx + (Math.min(ms, HIST_MAX_MS) / HIST_MAX_MS) * hw;
+      const binW = hw / HIST_BINS;
+      ctx.globalAlpha = pctOn ? 1 : 0.14;
+      for (let b = 0; b < HIST_BINS; b++) {
+        const c = stats.bins[b];
+        if (!c) continue;
+        const bh = (Math.log(1 + c) / Math.log(1 + maxBin)) * (hh - 6);
+        const ms = (b + 0.5) * (HIST_MAX_MS / HIST_BINS);
+        ctx.fillStyle = ms <= 19 ? '#2f9e76' : ms < 33 ? '#f5b82e' : '#f45b7a';
+        ctx.fillRect(hx + b * binW + 1, hy + hh - bh, binW - 2, bh);
+      }
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#7c7a88';
+      ctx.font = '600 9px "JetBrains Mono", monospace';
+      for (const ms of [0, 20, 40, 60]) ctx.fillText(`${ms}ms`, msToX(ms) + (ms === 60 ? -26 : 2), hy + hh + 12);
+
+      const marker = (ms: number, label: string, col: string, row: number) => {
+        const mx = msToX(ms);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(mx, hy);
+        ctx.lineTo(mx, hy + hh);
+        ctx.stroke();
+        ctx.fillStyle = col;
+        ctx.font = '700 9px "JetBrains Mono", monospace';
+        const tx = mx > hx + hw - 80 ? mx - 76 : mx + 4;
+        ctx.fillText(label, tx, hy + 12 + row * 11);
+      };
+      if (pctOn) {
+        marker(stats.p50, `p50 ${stats.p50.toFixed(1)}`, '#ffffff', 0);
+        marker(stats.p95, `p95 ${stats.p95.toFixed(1)}`, '#f5b82e', 1);
+        marker(stats.p99, `p99 ${stats.p99.toFixed(1)}`, '#f45b7a', 2);
+        if (xOn) {
+          // worst-1% tail region
+          ctx.fillStyle = 'rgba(244,91,122,0.16)';
+          ctx.fillRect(msToX(stats.worstCut), hy, hx + hw - msToX(stats.worstCut), hh);
+          marker(stats.meanMs, `MEAN ${stats.meanMs.toFixed(1)}`, '#60a5fa', 3);
+          ctx.fillStyle = '#f45b7a';
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText('WORST 1% TAIL', hx + hw - 104, hy + hh - 6);
+        }
+      }
+
+      // ---- Right panel: metrics ----
+      const px = hx + hw + 24;
+      const pw = w - 18 - px;
+      if (pw > 150) {
+        ctx.fillStyle = '#0f0f14';
+        ctx.fillRect(px, hy - 28, pw, hh + 28 + 24);
+        ctx.strokeStyle = pctOn ? '#3b82f6' : '#34d399';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(px, hy - 28, pw, hh + 28 + 24);
+        const panelY = hy - 28;
+        if (pctOn) {
+          const rows: Array<[string, string, string]> = [
+            ['AVG FPS', stats.avgFps.toFixed(0), '#7c7a88'],
+            ['p50', `${stats.p50.toFixed(1)}ms`, '#ffffff'],
+            ['p95', `${stats.p95.toFixed(1)}ms`, '#f5b82e'],
+            ['p99', `${stats.p99.toFixed(1)}ms`, '#f45b7a'],
+            ['1% LOW', `${stats.lowFps.toFixed(0)} FPS`, lowColor],
+          ];
+          const rh = (hh + 52) / rows.length;
+          rows.forEach(([lab, val, col], i) => {
+            const ry = panelY + i * rh;
+            ctx.fillStyle = col;
+            ctx.font = '700 10px "Silkscreen", monospace';
+            ctx.fillText(lab, px + 12, ry + rh * 0.62);
+            ctx.font = lab === '1% LOW' ? '700 22px "Chakra Petch", sans-serif' : '700 15px "JetBrains Mono", monospace';
+            ctx.textAlign = 'right';
+            ctx.fillText(val, px + pw - 12, ry + rh * 0.66);
+            ctx.textAlign = 'left';
+          });
+        } else {
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#34d399';
+          ctx.font = '700 44px "Chakra Petch", sans-serif';
+          ctx.fillText(`${stats.avgFps.toFixed(0)} FPS`, px + pw / 2, panelY + 50);
+          ctx.font = '700 12px "Silkscreen", monospace';
+          ctx.fillText('✔ SMOOTH', px + pw / 2, panelY + 74);
+          ctx.fillStyle = '#5a5866';
+          ctx.font = '600 10px "JetBrains Mono", monospace';
+          ctx.fillText('p99 / 1% LOW: ???', px + pw / 2, panelY + 98);
+          ctx.textAlign = 'left';
+        }
+      }
+
+      // ---- Puck track: frame-locked motion — visible hitching ----
+      const ty = h - 34;
+      const trackW = w - 60;
+      ctx.strokeStyle = '#282834';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(30, ty);
+      ctx.lineTo(30 + trackW, ty);
+      ctx.stroke();
+      const SPEED = 0.28; // px per ms
+      const puckX = 30 + ((tPresent - t0) * SPEED) % trackW;
+      const idealX = 30 + ((now - t0) * SPEED) % trackW;
+      if (xOn) {
+        ctx.strokeStyle = '#f45b7a';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(puckX, ty - 12);
+        ctx.lineTo(idealX, ty - 12);
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(idealX - 9, ty - 9, 18, 18);
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(puckX - 9, ty - 9, 18, 18);
+      ctx.fillStyle = '#7c7a88';
+      ctx.font = '600 9px "JetBrains Mono", monospace';
+      ctx.fillText(xOn ? 'PUCK · white outline = where it SHOULD be (red = lag from hitch)' : 'PUCK · watch it hitch', 30, ty - 20);
+
+      drawLabHeader(
+        ctx,
+        'SCENE · PERCENTILE FRAME TIMES',
+        pctOn ? 'p50 · p95 · p99 · 1% LOW' : 'AVERAGE FPS COUNTER',
+        pctOn
+          ? 'Sort the frame times: the tail exposes the stutter the average hides.'
+          : 'One naive number: “58 FPS” — yet the puck keeps hitching. Toggle Percentiles ON.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          pctOn
+            ? `AVG ${stats.avgFps.toFixed(0)} FPS · p99 ${stats.p99.toFixed(1)}ms · 1% LOW ${stats.lowFps.toFixed(0)} FPS`
+            : `AVG ${stats.avgFps.toFixed(0)} FPS · tail hidden (1% low ${stats.lowFps.toFixed(0)})`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 10: HITCHES & STUTTER (synchronous shader compile vs prewarmed cache)
+   ============================================================================ */
+const EFFECT_NAMES = ['FIRE BURST', 'ICE NOVA', 'ARC LIGHTNING', 'TOXIC CLOUD', 'SOLAR FLARE'];
+const EFFECT_COLORS = ['#ff7a3d', '#7dd3fc', '#c4b5fd', '#86efac', '#fde047'];
+const HITCH_STRIP = 180;
+const HITCH_STRIP_MAX_MS = 270;
+
+const HitchLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, compile: params.compile ?? 160, xray, onReadout });
+  propsRef.current = { enabled, compile: params.compile ?? 160, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const btn = { x: 0, y: 0, w: 0, h: 0 };
+    const start = performance.now();
+    let freezeUntil = 0;
+    let frozenT = 0;
+    let lastPresent = start;
+    let nextAuto = start + 1600;
+    let flash = 0;
+    let spawnCount = 0;
+    let hitches = 0;
+    let worst = 0;
+    let frame = 0;
+    let rafId = 0;
+    const intervals: number[] = [];
+    const effects: Array<{ name: string; color: string; born: number; seed: number }> = [];
+    const events: Array<{ t0: number; t1: number; kind: 'block' | 'async' }> = [];
+
+    const spawn = (now: number) => {
+      if (now < freezeUntil) return;
+      const { enabled: prewarm, compile } = propsRef.current;
+      const ms = compile * (0.92 + Math.random() * 0.16);
+      const i = spawnCount % EFFECT_NAMES.length;
+      spawnCount += 1;
+      flash = now;
+      if (prewarm) {
+        events.push({ t0: now, t1: now + ms, kind: 'async' });
+        effects.push({ name: EFFECT_NAMES[i], color: EFFECT_COLORS[i], born: now, seed: spawnCount * 7.31 });
+      } else {
+        freezeUntil = now + ms;
+        frozenT = lastPresent;
+        events.push({ t0: now, t1: now + ms, kind: 'block' });
+        effects.push({ name: EFFECT_NAMES[i], color: EFFECT_COLORS[i], born: now + ms, seed: spawnCount * 7.31 });
+      }
+      nextAuto = now + ms + 2400;
+    };
+
+    const onDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      if (mx >= btn.x && mx <= btn.x + btn.w && my >= btn.y && my <= btn.y + btn.h) spawn(performance.now());
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const loop = (now: number) => {
+      const { enabled: prewarm, compile, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h, dpr } = fitCanvas(canvas);
+
+      if (now >= nextAuto && now >= freezeUntil) spawn(now);
+
+      const frozen = now < freezeUntil;
+      if (!frozen) {
+        const dtMs = now - lastPresent;
+        if (dtMs < 1000) {
+          intervals.push(dtMs);
+          if (intervals.length > HITCH_STRIP) intervals.shift();
+          if (dtMs > 40) {
+            hitches += 1;
+            worst = Math.max(worst, dtMs);
+          }
+        }
+        lastPresent = now;
+      }
+      const sceneT = frozen ? frozenT : now;
+      const t = sceneT - start;
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // ---- layout ----
+      const stripH = 70;
+      const stripY = h - stripH - 18;
+      const lanesH = xOn ? 64 : 0;
+      const lanesY = stripY - 28 - lanesH;
+      const sceneTop = 92;
+      const sceneBot = xOn ? lanesY - 12 : stripY - 30;
+      const sceneH = Math.max(80, sceneBot - sceneTop);
+      const groundY = sceneTop + sceneH * 0.78;
+
+      // ---- scene (everything keyed to sceneT, so a frozen frame is truly frozen) ----
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(18, sceneTop, w - 36, sceneH);
+      ctx.clip();
+      const sky = ctx.createLinearGradient(0, sceneTop, 0, groundY);
+      sky.addColorStop(0, '#0b1020');
+      sky.addColorStop(1, '#16203a');
+      ctx.fillStyle = sky;
+      ctx.fillRect(18, sceneTop, w - 36, sceneH);
+      // far mountains (slow parallax)
+      ctx.fillStyle = '#121a30';
+      ctx.beginPath();
+      ctx.moveTo(18, groundY);
+      for (let x = 18; x <= w - 18; x += 8) {
+        const wx = x + t * 0.04;
+        ctx.lineTo(x, groundY - 28 - Math.sin(wx * 0.011) * 22 - Math.sin(wx * 0.027) * 10);
+      }
+      ctx.lineTo(w - 18, groundY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#10131c';
+      ctx.fillRect(18, groundY, w - 36, sceneBot - groundY);
+      // fast ground ticks + poles
+      const SPAN = 150;
+      const off = (t * 0.48) % SPAN;
+      ctx.strokeStyle = '#2a2f45';
+      ctx.lineWidth = 2;
+      for (let x = w - 18 + SPAN - off; x > 0; x -= SPAN) {
+        ctx.beginPath();
+        ctx.moveTo(x, groundY);
+        ctx.lineTo(x, groundY - 46);
+        ctx.stroke();
+        ctx.fillStyle = '#3a4160';
+        ctx.fillRect(x - 5, groundY - 52, 10, 8);
+      }
+      ctx.fillStyle = '#1f2436';
+      for (let x = w - 18 + 70 - ((t * 0.48) % 70); x > 0; x -= 70) ctx.fillRect(x, groundY + 12, 34, 3);
+      // runner bouncing at constant speed
+      const rx = w * 0.3;
+      const bounce = Math.abs(Math.sin(t * 0.0075)) * 46;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(rx - 11, groundY - 22 - bounce, 22, 22);
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(rx - 13, groundY + 2, 26, 4);
+
+      // effects (visible only once their pipeline exists)
+      for (let i = effects.length - 1; i >= 0; i--) {
+        const e = effects[i];
+        const age = (sceneT - e.born) / 1000;
+        if (age > 1.8) {
+          effects.splice(i, 1);
+          continue;
+        }
+        if (age < 0) continue;
+        const ex = w * 0.62;
+        const ey = groundY - 60;
+        ctx.fillStyle = e.color;
+        for (let p = 0; p < 46; p++) {
+          const a = ((Math.sin(e.seed + p * 12.9898) * 43758.5453) % 1 + 1) % 1;
+          const b = ((Math.sin(e.seed + p * 78.233) * 12345.6789) % 1 + 1) % 1;
+          const ang = a * Math.PI * 2;
+          const r = age * (60 + b * 190);
+          ctx.globalAlpha = Math.max(0, 1 - age / 1.8);
+          ctx.fillRect(ex + Math.cos(ang) * r - 2, ey + Math.sin(ang) * r * 0.8 - 2 + age * age * 40, 4, 4);
+        }
+        ctx.globalAlpha = 1;
+        ctx.font = '700 11px "Silkscreen", monospace';
+        ctx.textAlign = 'center';
+        ctx.globalAlpha = Math.max(0, 1 - age / 1.8);
+        ctx.fillText(e.name, ex, ey - 36 - age * 20);
+        ctx.globalAlpha = 1;
+        ctx.textAlign = 'left';
+      }
+      if (xOn) {
+        // ghost: where the runner/poles would be if the main thread never stalled
+        const gb = Math.abs(Math.sin((now - start) * 0.0075)) * 46;
+        ctx.strokeStyle = 'rgba(96,165,250,0.9)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(rx - 11, groundY - 22 - gb, 22, 22);
+      }
+      if (frozen) {
+        ctx.fillStyle = 'rgba(244,91,122,0.14)';
+        ctx.fillRect(18, sceneTop, w - 36, sceneH);
+        ctx.fillStyle = '#f45b7a';
+        ctx.textAlign = 'center';
+        ctx.font = '700 22px "Chakra Petch", sans-serif';
+        ctx.fillText('⚠ COMPILING SHADER ON MAIN THREAD…', w / 2, sceneTop + sceneH / 2 - 6);
+        ctx.font = '700 16px "JetBrains Mono", monospace';
+        ctx.fillText(`${(now - (events[events.length - 1]?.t0 ?? now)).toFixed(0)}ms FROZEN`, w / 2, sceneTop + sceneH / 2 + 20);
+        ctx.textAlign = 'left';
+      }
+      ctx.restore();
+      ctx.strokeStyle = frozen ? '#f45b7a' : '#282834';
+      ctx.lineWidth = frozen ? 2 : 1;
+      ctx.strokeRect(18, sceneTop, w - 36, sceneH);
+
+      // spawn button
+      btn.w = 190;
+      btn.h = 32;
+      btn.x = w - 18 - btn.w - 8;
+      btn.y = sceneTop + 8;
+      const pulse = now - flash < 160;
+      ctx.fillStyle = pulse ? '#3b82f6' : '#131318';
+      ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
+      ctx.strokeStyle = '#3b82f6';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(btn.x, btn.y, btn.w, btn.h);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 11px "Silkscreen", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('SPAWN NEW EFFECT', btn.x + btn.w / 2, btn.y + 20);
+      ctx.textAlign = 'left';
+
+      // ---- X-Ray: thread timeline (last 6s) ----
+      if (xOn) {
+        const winMs = 6000;
+        const tl = (tt: number) => 18 + ((tt - (now - winMs)) / winMs) * (w - 36);
+        const laneNames = ['MAIN / RENDER THREAD', 'WORKER · PSO CACHE'];
+        for (let l = 0; l < 2; l++) {
+          const ly = lanesY + l * (lanesH / 2);
+          ctx.fillStyle = '#0f0f14';
+          ctx.fillRect(18, ly, w - 36, lanesH / 2 - 3);
+          ctx.fillStyle = '#7c7a88';
+          ctx.font = '700 8px "Silkscreen", monospace';
+          ctx.fillText(laneNames[l], 24, ly + 9);
+        }
+        // main thread is working every frame, except where it is blocked
+        ctx.fillStyle = '#2f9e76';
+        ctx.fillRect(18, lanesY + 12, w - 36, lanesH / 2 - 17);
+        for (const ev of events) {
+          const x0 = Math.max(18, tl(ev.t0));
+          const x1 = Math.min(w - 18, tl(Math.min(ev.t1, now)));
+          if (x1 <= 18 || x0 >= w - 18) continue;
+          if (ev.kind === 'block') {
+            ctx.fillStyle = '#f45b7a';
+            ctx.fillRect(x0, lanesY + 12, Math.max(2, x1 - x0), lanesH / 2 - 17);
+            ctx.fillStyle = '#09090c';
+            ctx.font = '700 9px "JetBrains Mono", monospace';
+            if (x1 - x0 > 60) ctx.fillText(`BLOCKED ${(ev.t1 - ev.t0).toFixed(0)}ms`, x0 + 4, lanesY + 26);
+          } else {
+            ctx.fillStyle = '#3b82f6';
+            ctx.fillRect(x0, lanesY + lanesH / 2 + 12, Math.max(2, x1 - x0), lanesH / 2 - 17);
+            ctx.fillStyle = '#09090c';
+            ctx.font = '700 9px "JetBrains Mono", monospace';
+            if (x1 - x0 > 70) ctx.fillText('ASYNC / PREWARMED', x0 + 4, lanesY + lanesH / 2 + 26);
+          }
+        }
+      }
+
+      // ---- frame-time strip ----
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText('PRESENTED FRAME INTERVALS (ms)', 18, stripY - 8);
+      ctx.fillStyle = '#0f0f14';
+      ctx.fillRect(18, stripY, w - 36, stripH);
+      ctx.strokeStyle = '#282834';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(18, stripY, w - 36, stripH);
+      const bw = (w - 36) / HITCH_STRIP;
+      for (let i = 0; i < intervals.length; i++) {
+        const ms = intervals[i];
+        const bh = Math.max(1, (Math.min(ms, HITCH_STRIP_MAX_MS) / HITCH_STRIP_MAX_MS) * stripH);
+        ctx.fillStyle = ms > 40 ? '#f45b7a' : ms > 20 ? '#f5b82e' : '#2f9e76';
+        ctx.fillRect(18 + (HITCH_STRIP - intervals.length + i) * bw, stripY + stripH - bh, Math.max(1, bw - 0.5), bh);
+      }
+      const y60 = stripY + stripH - (FRAME_BUDGET_MS / HITCH_STRIP_MAX_MS) * stripH;
+      ctx.strokeStyle = '#34d399';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(18, y60);
+      ctx.lineTo(w - 18, y60);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = hitches > 0 ? '#f45b7a' : '#34d399';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(`HITCHES: ${hitches} · WORST: ${worst.toFixed(0)}ms`, w - 18, stripY - 8);
+      ctx.textAlign = 'left';
+
+      drawLabHeader(
+        ctx,
+        'SCENE · HITCHES & STUTTER',
+        prewarm ? 'PREWARMED PIPELINE CACHE' : 'SYNCHRONOUS SHADER COMPILE',
+        prewarm
+          ? 'New effects use a precompiled pipeline: nothing blocks the frame.'
+          : `Each new effect stalls the whole game for ~${compile.toFixed(0)}ms. Click Spawn or wait.`
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          prewarm
+            ? `PREWARMED · ${hitches} HITCHES · WORST ${worst.toFixed(0)}ms`
+            : `SYNC COMPILE · ${hitches} HITCHES · WORST ${worst.toFixed(0)}ms`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 11: IMPOSTORS (full 3D pines vs baked camera-facing billboards)
+   ============================================================================ */
+const PINE_TRIS = 1200; // full LOD0 pine mesh
+const BILLBOARD_TRIS = 2; // one quad
+const IMPOSTOR_SWITCH_M = 70;
+const TREE_H_M = 11;
+const TREE_NEAR_M = 14;
+const IMPOSTOR_TRIS_PER_MS = 32000;
+const IMPOSTOR_BASE_MS = 2.5;
+
+const PINE_TIERS = [
+  { top: 0.0, bot: 0.46, half: 0.17 },
+  { top: 0.2, bot: 0.7, half: 0.22 },
+  { top: 0.4, bot: 0.92, half: 0.25 },
+];
+
+// One pine, drawn as lit/shaded triangle halves. Used both for the live full
+// mesh and to bake the impostor sprite, so the two silhouettes match.
+const drawPine = (
+  c: CanvasRenderingContext2D,
+  cx: number,
+  base: number,
+  H: number,
+  wire: boolean
+) => {
+  const top = base - H;
+  c.fillStyle = '#4a3322';
+  c.fillRect(cx - 0.03 * H, top + 0.9 * H, 0.06 * H, 0.1 * H);
+  for (const t of PINE_TIERS) {
+    const ax = cx;
+    const ay = top + t.top * H;
+    const by = top + t.bot * H;
+    const lx = cx - t.half * H;
+    const rx = cx + t.half * H;
+    c.fillStyle = '#2f8f5b';
+    c.beginPath();
+    c.moveTo(ax, ay);
+    c.lineTo(lx, by);
+    c.lineTo(ax, by);
+    c.closePath();
+    c.fill();
+    c.fillStyle = '#1f6b43';
+    c.beginPath();
+    c.moveTo(ax, ay);
+    c.lineTo(ax, by);
+    c.lineTo(rx, by);
+    c.closePath();
+    c.fill();
+    if (wire) {
+      c.strokeStyle = 'rgba(255,255,255,0.55)';
+      c.lineWidth = 1;
+      c.beginPath();
+      c.moveTo(ax, ay);
+      c.lineTo(lx, by);
+      c.lineTo(rx, by);
+      c.closePath();
+      c.moveTo(ax, ay);
+      c.lineTo(ax, by);
+      c.stroke();
+    }
+  }
+};
+
+const ImpostorLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({
+    enabled,
+    trees: params.trees ?? 300,
+    viewDist: params.viewDist ?? 300,
+    xray,
+    onReadout,
+  });
+  propsRef.current = {
+    enabled,
+    trees: params.trees ?? 300,
+    viewDist: params.viewDist ?? 300,
+    xray,
+    onReadout,
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // Deterministic forest: u -> depth, v -> lateral offset. Depth is sampled so
+    // tree density is uniform in WORLD area across the view wedge (more trees far away).
+    let seed = 1337;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) % 4294967296;
+      return seed / 4294967296;
+    };
+    const forest = Array.from({ length: 600 }, () => ({ u: rnd(), v: rnd() * 2 - 1, s: 0.85 + rnd() * 0.3 }));
+
+    // Bake the impostor sprite once (offscreen), exactly like an impostor baker.
+    const SPR_W = 128;
+    const SPR_H = 256;
+    const sprite = document.createElement('canvas');
+    sprite.width = SPR_W;
+    sprite.height = SPR_H;
+    const sctx = sprite.getContext('2d');
+    if (sctx) drawPine(sctx, SPR_W / 2, SPR_H, SPR_H, false);
+
+    let rafId = 0;
+    let frame = 0;
+    const t0 = performance.now();
+
+    const loop = (now: number) => {
+      const { enabled: impOn, trees, viewDist, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h, dpr } = fitCanvas(canvas);
+      const t = (now - t0) / 1000;
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      const horizon = h * 0.4;
+      const f = h * 0.9;
+      const halfView = (w * 0.5) / f;
+      const camX = Math.sin(t * 0.35) * 7;
+
+      // sky + ground
+      const sky = ctx.createLinearGradient(0, 0, 0, horizon);
+      sky.addColorStop(0, '#0a0f1e');
+      sky.addColorStop(1, '#1b2742');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, w, horizon);
+      const gr = ctx.createLinearGradient(0, horizon, 0, h);
+      gr.addColorStop(0, '#16261f');
+      gr.addColorStop(1, '#0c120f');
+      ctx.fillStyle = gr;
+      ctx.fillRect(0, horizon, w, h - horizon);
+
+      // place + depth-sort the active trees
+      const z0 = TREE_NEAR_M;
+      const list = [];
+      for (let i = 0; i < trees; i++) {
+        const tr = forest[i];
+        const z = Math.sqrt(z0 * z0 + tr.u * (viewDist * viewDist - z0 * z0));
+        const x = tr.v * z * halfView * 1.08;
+        list.push({ x, z, s: tr.s });
+      }
+      list.sort((a, b) => b.z - a.z);
+
+      let near = 0;
+      let far = 0;
+      for (const tr of list) {
+        const isFar = tr.z >= IMPOSTOR_SWITCH_M;
+        if (isFar) far += 1;
+        else near += 1;
+        const Hpx = (TREE_H_M * tr.s * f) / tr.z;
+        const sxp = w * 0.5 + ((tr.x - camX) / tr.z) * f;
+        const base = horizon + (2 * f) / tr.z; // camera 2m above ground
+        if (sxp < -Hpx || sxp > w + Hpx || base - Hpx > h) continue;
+        if (impOn && isFar) {
+          const bwid = Hpx * 0.5;
+          ctx.drawImage(sprite, sxp - bwid / 2, base - Hpx, bwid, Hpx);
+          if (xOn) {
+            ctx.strokeStyle = '#f5b82e';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(sxp - bwid / 2, base - Hpx, bwid, Hpx);
+            ctx.beginPath();
+            ctx.moveTo(sxp - bwid / 2, base);
+            ctx.lineTo(sxp + bwid / 2, base - Hpx);
+            ctx.stroke();
+          }
+        } else {
+          drawPine(ctx, sxp, base, Hpx, xOn && Hpx > 8);
+        }
+      }
+
+      // distance haze (same in both modes)
+      const haze = ctx.createLinearGradient(0, horizon - 30, 0, horizon + (h - horizon) * 0.35);
+      haze.addColorStop(0, 'rgba(27,39,66,0.0)');
+      haze.addColorStop(0.35, 'rgba(27,39,66,0.55)');
+      haze.addColorStop(1, 'rgba(27,39,66,0)');
+      ctx.fillStyle = haze;
+      ctx.fillRect(0, horizon - 30, w, (h - horizon) * 0.35 + 30);
+
+      // swap-radius line on the ground
+      if (xOn) {
+        const ySwap = horizon + (2 * f) / IMPOSTOR_SWITCH_M;
+        ctx.strokeStyle = 'rgba(245,184,46,0.8)';
+        ctx.setLineDash([6, 5]);
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, ySwap);
+        ctx.lineTo(w, ySwap);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#f5b82e';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText(`IMPOSTOR SWAP · ${IMPOSTOR_SWITCH_M}m`, 18, ySwap - 4);
+      }
+
+      // triangle accounting (both modes computed, so the contrast is always visible)
+      const trisOff = (near + far) * PINE_TRIS;
+      const trisOn = near * PINE_TRIS + far * BILLBOARD_TRIS;
+      const tris = impOn ? trisOn : trisOff;
+      const gpuMs = IMPOSTOR_BASE_MS + tris / IMPOSTOR_TRIS_PER_MS;
+      const gpuOffMs = IMPOSTOR_BASE_MS + trisOff / IMPOSTOR_TRIS_PER_MS;
+      const reduction = trisOff > 0 ? (1 - trisOn / trisOff) * 100 : 0;
+      const over = gpuMs > FRAME_BUDGET_MS;
+
+      // ---- HUD panel ----
+      const pw = 246;
+      const pxp = w - 18 - pw;
+      const pyp = 16;
+      ctx.fillStyle = 'rgba(15,15,20,0.92)';
+      ctx.fillRect(pxp, pyp, pw, 132);
+      ctx.strokeStyle = over ? '#f45b7a' : impOn ? '#3b82f6' : '#3a3a4a';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(pxp, pyp, pw, 132);
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillStyle = '#9896a0';
+      ctx.fillText('TRIANGLES SUBMITTED', pxp + 12, pyp + 18);
+      const bars: Array<[string, number, string]> = [
+        ['FULL MESHES', trisOff, '#f45b7a'],
+        ['IMPOSTORS', trisOn, '#34d399'],
+      ];
+      const maxT = Math.max(1, trisOff);
+      bars.forEach(([lab, val, col], i) => {
+        const by = pyp + 30 + i * 30;
+        const active = (i === 0 && !impOn) || (i === 1 && impOn);
+        ctx.globalAlpha = active ? 1 : 0.4;
+        ctx.fillStyle = col;
+        ctx.font = '600 9px "JetBrains Mono", monospace';
+        ctx.fillText(`${lab}  ${val.toLocaleString()}`, pxp + 12, by + 8);
+        ctx.fillRect(pxp + 12, by + 13, Math.max(2, ((pw - 24) * val) / maxT), 6);
+        ctx.globalAlpha = 1;
+      });
+      ctx.fillStyle = over ? '#f45b7a' : '#34d399';
+      ctx.font = '700 12px "JetBrains Mono", monospace';
+      ctx.fillText(`GPU EST ${gpuMs.toFixed(1)}ms${over ? ' · OVER 16.6!' : ''}`, pxp + 12, pyp + 106);
+      ctx.fillStyle = '#7c7a88';
+      ctx.font = '600 9px "JetBrains Mono", monospace';
+      ctx.fillText(`${near} NEAR MESH · ${far} FAR · −${reduction.toFixed(0)}% TRIS`, pxp + 12, pyp + 122);
+
+      // ---- X-Ray: top-down minimap ----
+      if (xOn) {
+        const mw = 150;
+        const mh = 170;
+        const mx = pxp;
+        const my = pyp + 142;
+        ctx.fillStyle = 'rgba(15,15,20,0.92)';
+        ctx.fillRect(mx, my, mw, mh);
+        ctx.strokeStyle = '#282834';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(mx, my, mw, mh);
+        const mcx = mx + mw / 2;
+        const mcy = my + mh - 8;
+        const sc = (mh - 18) / viewDist;
+        ctx.strokeStyle = 'rgba(59,130,246,0.6)';
+        ctx.beginPath();
+        ctx.moveTo(mcx, mcy);
+        ctx.lineTo(mcx - viewDist * halfView * sc, mcy - viewDist * sc);
+        ctx.moveTo(mcx, mcy);
+        ctx.lineTo(mcx + viewDist * halfView * sc, mcy - viewDist * sc);
+        ctx.stroke();
+        ctx.strokeStyle = '#f5b82e';
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.arc(mcx, mcy, IMPOSTOR_SWITCH_M * sc, -Math.PI * 0.95, -Math.PI * 0.05);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        for (const tr of list) {
+          const isFar = tr.z >= IMPOSTOR_SWITCH_M;
+          ctx.fillStyle = impOn && isFar ? '#f5b82e' : '#34d399';
+          const tx = mcx + tr.x * sc;
+          ctx.fillRect(Math.max(mx + 1, Math.min(mx + mw - 3, tx)), mcy - tr.z * sc, 2, 2);
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(mcx - 3, mcy - 3, 6, 6);
+        ctx.fillStyle = '#7c7a88';
+        ctx.font = '700 8px "Silkscreen", monospace';
+        ctx.fillText('TOP VIEW · green=mesh amber=quad', mx + 6, my + 11);
+      }
+
+      drawLabHeader(
+        ctx,
+        'SCENE · IMPOSTORS (BILLBOARDS)',
+        impOn ? 'BAKED SPRITE QUADS' : 'FULL 3D MESH FOREST',
+        impOn
+          ? `Beyond ${IMPOSTOR_SWITCH_M}m every pine is a 2-triangle camera-facing sprite — same silhouette.`
+          : `Every distant tree still submits ${PINE_TRIS.toLocaleString()} triangles for a few pixels.`
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(`${tris.toLocaleString()} TRIS · ${gpuMs.toFixed(1)}ms${gpuOffMs > gpuMs ? ` (vs ${gpuOffMs.toFixed(1)}ms)` : ''} · −${impOn ? reduction.toFixed(0) : 0}%`);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
 export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
   switch (props.conceptId) {
+    case 'percentile-frame-times-p99-1-lows':
+      return <PercentileLab {...props} />;
+    case 'hitches-stutter':
+      return <HitchLab {...props} />;
+    case 'impostors':
+      return <ImpostorLab {...props} />;
     case 'culling-frustum-occlusion-distance-small-object':
       return <CullingLab {...props} />;
     case 'lod-level-of-detail':

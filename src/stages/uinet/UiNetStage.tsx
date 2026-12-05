@@ -2198,6 +2198,1394 @@ const SkeletonScreensLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 };
 
 /* ============================================================================
+   SHARED NETCODE CANVAS HELPERS (used by the three canvas netcode labs below)
+   ============================================================================ */
+const netPrep = (canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D) => {
+  const rect = canvas.getBoundingClientRect();
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.max(1, rect.width);
+  const h = Math.max(1, rect.height);
+  if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { w, h };
+};
+
+const netBackdrop = (
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  code: string,
+  title: string,
+  hint: string
+) => {
+  ctx.fillStyle = '#09090c';
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = 'rgba(255,255,255,0.045)';
+  ctx.lineWidth = 1;
+  for (let gx = 0; gx < w; gx += 48) {
+    ctx.beginPath();
+    ctx.moveTo(gx, 0);
+    ctx.lineTo(gx, h);
+    ctx.stroke();
+  }
+  for (let gy = 0; gy < h; gy += 48) {
+    ctx.beginPath();
+    ctx.moveTo(0, gy);
+    ctx.lineTo(w, gy);
+    ctx.stroke();
+  }
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#06B6D4';
+  ctx.font = '700 10px "Silkscreen", monospace';
+  ctx.fillText(code, 18, 26);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '700 24px "Chakra Petch", sans-serif';
+  ctx.fillText(title, 18, 52);
+  ctx.fillStyle = 'rgba(220,218,226,0.78)';
+  ctx.font = '500 13px "Space Grotesk", sans-serif';
+  ctx.fillText(hint, 18, 72);
+};
+
+/** Deterministic hash → [0, 1). */
+const netHash01 = (n: number): number => {
+  let x = Math.imul(n ^ 0x9e3779b9, 2654435761) >>> 0;
+  x ^= x >>> 13;
+  x = Math.imul(x, 0x85ebca6b) >>> 0;
+  x ^= x >>> 16;
+  return (x >>> 8) / 16777216;
+};
+
+/** WASD / arrow key tracker that also remembers when the player last touched the keyboard. */
+const attachNetKeys = () => {
+  const keys = new Set<string>();
+  const state = { lastActivity: -Infinity };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+    keys.add(e.code);
+    state.lastActivity = performance.now();
+  };
+  const onKeyUp = (e: KeyboardEvent) => {
+    keys.delete(e.code);
+    state.lastActivity = performance.now();
+  };
+  const onBlur = () => keys.clear();
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', onBlur);
+  const axis = () => ({
+    dx:
+      (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
+      (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0),
+    dy:
+      (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) -
+      (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0),
+  });
+  const detach = () => {
+    window.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('keyup', onKeyUp);
+    window.removeEventListener('blur', onBlur);
+  };
+  return { axis, state, detach };
+};
+
+/* ============================================================================
+   LAB 9: LAG COMPENSATION / REWIND (Hitscan range with a real server history buffer)
+   ============================================================================ */
+const LagCompensationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, rtt: params.ping ?? 200, xray, onReadout });
+  propsRef.current = { enabled, rtt: params.ping ?? 200, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const HALF = 24; // target hitbox half-extent (px)
+    type Sample = { t: number; x: number; y: number };
+    const history: Sample[] = []; // the server's per-frame target hitbox history
+    interface Shot {
+      fireT: number;
+      arriveT: number;
+      resolveT: number;
+      x: number;
+      y: number;
+      aimed: boolean; // crosshair was on the target as the shooter SAW it
+      lc: boolean;
+      rtt: number;
+      stage: 0 | 1 | 2; // 0 in flight, 1 server tested (verdict in flight back), 2 resolved
+      testX: number;
+      testY: number;
+      hit: boolean;
+    }
+    let shots: Shot[] = [];
+    const clicks: { x: number; y: number }[] = [];
+    const stats = { fired: 0, aimed: 0, aimedHits: 0, robbed: 0, phantom: 0, hits: 0 };
+    let lastRewind = 0;
+    let lastRtt = 0;
+
+    canvas.style.cursor = 'crosshair';
+    canvas.style.touchAction = 'none';
+    const onPointerDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      clicks.push({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+    };
+    canvas.addEventListener('pointerdown', onPointerDown);
+
+    const lookup = (t: number): { x: number; y: number } => {
+      const n = history.length;
+      if (n === 0) return { x: 0, y: 0 };
+      if (t <= history[0].t) return history[0];
+      if (t >= history[n - 1].t) return history[n - 1];
+      for (let i = n - 1; i > 0; i--) {
+        const a = history[i - 1];
+        const b = history[i];
+        if (t >= a.t) {
+          const k = (t - a.t) / Math.max(1e-6, b.t - a.t);
+          return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+        }
+      }
+      return history[0];
+    };
+
+    // Unpredictable-ish strafing: two summed sines (peak ≈ 480 px/s)
+    const truePos = (sec: number, w: number, h: number) => {
+      const amp = Math.min(w * 0.38, 300);
+      return {
+        x: w / 2 + amp * (0.7 * Math.sin(1.1 * sec) + 0.3 * Math.sin(2.7 * sec + 1)),
+        y: h / 2 + 34 + 22 * Math.sin(1.7 * sec),
+      };
+    };
+
+    const start = performance.now();
+    let rafId = 0;
+    let frame = 0;
+
+    const loop = (now: number) => {
+      const { enabled: lcOn, rtt, xray: xOn, onReadout: report } = propsRef.current;
+      const half = rtt / 2;
+      const { w, h } = netPrep(canvas, ctx);
+      const sec = (now - start) / 1000;
+
+      const tp = truePos(sec, w, h);
+      history.push({ t: now, x: tp.x, y: tp.y });
+      while (history.length > 2 && history[0].t < now - 4000) history.shift();
+
+      // What the shooter SEES: the world as last received, i.e. RTT/2 old.
+      const view = lookup(now - half);
+
+      // Fire queued clicks
+      while (clicks.length) {
+        const c = clicks.shift()!;
+        const aimed = Math.abs(c.x - view.x) <= HALF && Math.abs(c.y - view.y) <= HALF;
+        shots.push({
+          fireT: now,
+          arriveT: now + half,
+          resolveT: now + rtt,
+          x: c.x,
+          y: c.y,
+          aimed,
+          lc: lcOn,
+          rtt,
+          stage: 0,
+          testX: 0,
+          testY: 0,
+          hit: false,
+        });
+        stats.fired += 1;
+        if (aimed) stats.aimed += 1;
+        soundEngine.playHit(0.5, 0.5, false);
+      }
+
+      // Server side: when the shot packet ARRIVES, test it against the hitbox history
+      for (const s of shots) {
+        if (s.stage === 0 && now >= s.arriveT) {
+          const testT = s.lc ? s.arriveT - s.rtt : s.arriveT; // rewind to what the shooter saw
+          const p = lookup(testT);
+          s.testX = p.x;
+          s.testY = p.y;
+          s.hit = Math.abs(s.x - p.x) <= HALF && Math.abs(s.y - p.y) <= HALF;
+          s.stage = 1;
+          lastRewind = s.lc ? s.rtt : 0;
+          lastRtt = s.rtt;
+        }
+        if (s.stage === 1 && now >= s.resolveT) {
+          s.stage = 2;
+          if (s.hit) {
+            stats.hits += 1;
+            if (s.aimed) stats.aimedHits += 1;
+            else stats.phantom += 1;
+            soundEngine.playJump(1.25, 0.8);
+          } else if (s.aimed) {
+            stats.robbed += 1;
+          }
+        }
+      }
+      shots = shots.filter((s) => now - s.resolveT < 1700);
+
+      // ---------------------------------------------------------------- render
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · LAG COMPENSATION',
+        'HITSCAN SHOOTING RANGE',
+        'Click the drone exactly where you SEE it — the server decides if the shot lands'
+      );
+
+      // Range floor
+      const floorY = h / 2 + 34 + 70;
+      ctx.strokeStyle = 'rgba(255,255,255,0.09)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, floorY);
+      ctx.lineTo(w, floorY);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.font = '500 9px "JetBrains Mono", monospace';
+      for (let gx = 40; gx < w; gx += 80) ctx.fillText('|', gx, floorY + 12);
+
+      // Mode badge
+      const accent = lcOn ? '#06B6D4' : '#f45b7a';
+      ctx.fillStyle = accent;
+      ctx.font = '700 11px "Silkscreen", monospace';
+      ctx.fillText(
+        lcOn
+          ? `LAG COMP ON · SERVER REWINDS ${Math.round(rtt)}ms`
+          : 'LAG COMP OFF · SERVER TESTS TARGET "NOW"',
+        18,
+        100
+      );
+
+      // X-Ray: server-now hitbox + the history window the rewind reaches into
+      if (xOn) {
+        const winStart = now - rtt;
+        ctx.strokeStyle = 'rgba(245,184,46,0.4)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        let began = false;
+        for (const s of history) {
+          if (s.t < winStart) continue;
+          if (!began) {
+            ctx.moveTo(s.x, s.y);
+            began = true;
+          } else ctx.lineTo(s.x, s.y);
+        }
+        ctx.stroke();
+
+        const rewound = lookup(winStart);
+        // server-now hitbox
+        ctx.strokeStyle = '#f5b82e';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(tp.x - HALF, tp.y - HALF, HALF * 2, HALF * 2);
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#f5b82e';
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        ctx.fillText('SERVER NOW', tp.x - 32, tp.y - HALF - 8);
+        // gap arrow
+        const gap = Math.round(Math.hypot(tp.x - view.x, tp.y - view.y));
+        ctx.strokeStyle = 'rgba(245,184,46,0.7)';
+        ctx.beginPath();
+        ctx.moveTo(view.x, view.y + HALF + 12);
+        ctx.lineTo(tp.x, tp.y + HALF + 12);
+        ctx.stroke();
+        ctx.fillText(`GAP ${gap}px`, (view.x + tp.x) / 2 - 24, Math.max(view.y, tp.y) + HALF + 26);
+        // rewind target marker
+        if (lcOn) {
+          ctx.strokeStyle = '#06B6D4';
+          ctx.setLineDash([3, 3]);
+          ctx.strokeRect(rewound.x - HALF, rewound.y - HALF, HALF * 2, HALF * 2);
+          ctx.setLineDash([]);
+          ctx.fillStyle = '#06B6D4';
+          ctx.fillText(`REWIND −${Math.round(rtt)}ms`, rewound.x - 36, rewound.y + HALF + 38);
+        }
+      }
+
+      // The target as the shooter sees it
+      ctx.fillStyle = lcOn ? '#06B6D4' : '#9896a0';
+      ctx.strokeStyle = '#050507';
+      ctx.lineWidth = 2.5;
+      ctx.fillRect(view.x - HALF, view.y - HALF, HALF * 2, HALF * 2);
+      ctx.strokeRect(view.x - HALF, view.y - HALF, HALF * 2, HALF * 2);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(view.x - 14, view.y - 5, 28, 10);
+      ctx.fillStyle = '#f45b7a';
+      ctx.fillRect(view.x - 4, view.y - 3, 8, 6);
+
+      // Shots
+      for (const s of shots) {
+        const age = now - s.fireT;
+        // tracer
+        if (age < 140) {
+          ctx.strokeStyle = `rgba(255,255,255,${1 - age / 140})`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(w / 2, h);
+          ctx.lineTo(s.x, s.y);
+          ctx.stroke();
+        }
+        // pending marker (client has no verdict yet)
+        if (s.stage < 2) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(s.x - 7, s.y);
+          ctx.lineTo(s.x + 7, s.y);
+          ctx.moveTo(s.x, s.y - 7);
+          ctx.lineTo(s.x, s.y + 7);
+          ctx.stroke();
+          ctx.fillStyle = 'rgba(255,255,255,0.55)';
+          ctx.font = '500 9px "JetBrains Mono", monospace';
+          ctx.fillText('…server', s.x + 10, s.y - 8);
+        }
+        // X-Ray: where the server actually tested this shot
+        if (xOn && s.stage >= 1) {
+          const col = s.lc ? '#06B6D4' : '#f45b7a';
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([4, 3]);
+          ctx.strokeRect(s.testX - HALF, s.testY - HALF, HALF * 2, HALF * 2);
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y);
+          ctx.lineTo(s.testX, s.testY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = col;
+          ctx.font = '600 9.5px "JetBrains Mono", monospace';
+          ctx.fillText(
+            s.lc ? `HITBOX @ −${Math.round(s.rtt)}ms` : 'HITBOX @ ARRIVAL',
+            s.testX - 36,
+            s.testY + HALF + 14
+          );
+        }
+        // verdict
+        if (s.stage === 2) {
+          const vAge = now - s.resolveT;
+          const a = Math.max(0, 1 - vAge / 1500);
+          if (s.hit) {
+            const grow = Math.min(1, vAge / 220);
+            ctx.strokeStyle = `rgba(52,211,153,${a})`;
+            ctx.lineWidth = 3;
+            const r = 8 + grow * 22;
+            ctx.strokeRect(s.x - r, s.y - r, r * 2, r * 2);
+            ctx.fillStyle = `rgba(52,211,153,${a})`;
+            ctx.font = '700 15px "Chakra Petch", sans-serif';
+            ctx.fillText('HIT', s.x + 14, s.y - 14 - vAge * 0.012);
+          } else {
+            ctx.strokeStyle = `rgba(244,91,122,${a})`;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(s.x - 9, s.y - 9);
+            ctx.lineTo(s.x + 9, s.y + 9);
+            ctx.moveTo(s.x + 9, s.y - 9);
+            ctx.lineTo(s.x - 9, s.y + 9);
+            ctx.stroke();
+            ctx.fillStyle = `rgba(244,91,122,${a})`;
+            ctx.font = '700 15px "Chakra Petch", sans-serif';
+            ctx.fillText(s.aimed ? 'SERVER SAYS MISS!' : 'MISS', s.x + 14, s.y - 14 - vAge * 0.012);
+            if (s.aimed) {
+              ctx.font = '500 11px "Space Grotesk", sans-serif';
+              ctx.fillText('…but you were dead on target', s.x + 14, s.y + 2 - vAge * 0.012);
+            }
+          }
+        }
+      }
+
+      // Stats strip
+      ctx.font = '600 12px "JetBrains Mono", monospace';
+      const aimedPct = stats.aimed > 0 ? Math.round((stats.aimedHits / stats.aimed) * 100) : 100;
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(
+        `RTT ${Math.round(rtt)}ms   FIRED ${stats.fired}   ON-TARGET ${stats.aimed}   HITS ${stats.hits}`,
+        18,
+        h - 16
+      );
+      ctx.fillStyle = stats.robbed > 0 ? '#f45b7a' : '#34d399';
+      ctx.fillText(
+        `ROBBED ${stats.robbed}   FAIR-SHOT RATE ${aimedPct}%`,
+        Math.min(w - 240, 18 + 420),
+        h - 16
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        if (stats.fired === 0) {
+          report(`CLICK TO SHOOT · RTT ${Math.round(rtt)}ms`);
+        } else {
+          const mode = lcOn ? `REWIND −${Math.round(lastRewind || rtt)}ms` : `GAP ${Math.round((lastRtt || rtt))}ms`;
+          report(`${mode} · FAIR ${stats.aimedHits}/${stats.aimed} · ROBBED ${stats.robbed}`);
+        }
+      }
+
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 10: ROLLBACK NETCODE (Deterministic 60Hz sim: lockstep delay vs predict + rollback)
+   ============================================================================ */
+const RollbackNetcodeLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({
+    enabled,
+    ping: params.ping ?? 140,
+    delay: params.inputDelay ?? 0,
+    xray,
+    onReadout,
+  });
+  propsRef.current = {
+    enabled,
+    ping: params.ping ?? 140,
+    delay: params.inputDelay ?? 0,
+    xray,
+    onReadout,
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const nk = attachNetKeys();
+
+    const DT = 1 / 60;
+    const TICK_MS = 1000 / 60;
+    const SHIP_R = 16;
+    const SPEED = 300;
+    const ACCEL = 1 - Math.exp(-12 * DT);
+    const MAX_PRED = 12; // ggpo-style prediction window (frames)
+    const bounds = { x0: 30, y0: 112, x1: 800, y1: 440 };
+
+    interface Ship {
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+    }
+    interface Sim {
+      a: Ship; // you
+      b: Ship; // remote peer
+    }
+
+    // Packed input: dx+1 + 3*(dy+1), 4 = neutral
+    const decode = (c: number) => ({ dx: (c % 3) - 1, dy: Math.floor(c / 3) - 1 });
+    const scripted = (f: number, salt: number): number => {
+      const block = Math.floor(f / 22);
+      let x = Math.imul(block + salt, 2654435761) >>> 0;
+      x ^= x >>> 15;
+      x = Math.imul(x, 2246822519) >>> 0;
+      x ^= x >>> 13;
+      return (x >>> 11) % 9;
+    };
+    const botInput = (f: number) => scripted(f, 7);
+
+    const adv = (s: Ship, code: number): Ship => {
+      const { dx, dy } = decode(code);
+      const len = Math.hypot(dx, dy) || 1;
+      const vx = s.vx + ((dx / len) * SPEED - s.vx) * ACCEL;
+      const vy = s.vy + ((dy / len) * SPEED - s.vy) * ACCEL;
+      return {
+        x: Math.max(bounds.x0, Math.min(bounds.x1, s.x + vx * DT)),
+        y: Math.max(bounds.y0, Math.min(bounds.y1, s.y + vy * DT)),
+        vx,
+        vy,
+      };
+    };
+    const stepSim = (s: Sim, ia: number, ib: number): Sim => {
+      const a = adv(s.a, ia);
+      const b = adv(s.b, ib);
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const d = Math.hypot(dx, dy);
+      if (d < SHIP_R * 2 && d > 0.001) {
+        const nx = dx / d;
+        const ny = dy / d;
+        const push = (SHIP_R * 2 - d) / 2;
+        a.x -= nx * push;
+        a.y -= ny * push;
+        b.x += nx * push;
+        b.y += ny * push;
+        const rv = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+        if (rv < 0) {
+          const j = -rv * 0.9;
+          a.vx -= j * nx;
+          a.vy -= j * ny;
+          b.vx += j * nx;
+          b.vy += j * ny;
+        }
+      }
+      return { a, b };
+    };
+
+    // ---- match state (restarts on any parameter change) -------------------------------------
+    let matchKey = '';
+    let tickAcc = 0;
+    let w = 0; // wall tick
+    let cur = 0; // next sim frame to simulate
+    let state: Sim = { a: { x: 0, y: 0, vx: 0, vy: 0 }, b: { x: 0, y: 0, vx: 0, vy: 0 } };
+    let truth: Sim = state;
+    let snaps = new Map<number, Sim>();
+    let localIn = new Map<number, number>();
+    let remoteConf = new Map<number, number>();
+    let used2 = new Map<number, number>();
+    let lastConfirmed = -1;
+    let queue: { frame: number; input: number; deliverAt: number }[] = [];
+    let lastDeliver = 0;
+    let prevLi = 4;
+    let pressQ: { frame: number; tick: number }[] = [];
+    let strip: ('sim' | 'stall' | 'conf' | 'pred' | 'rb')[] = [];
+    const st = { rollbacks: 0, resim: 0, maxDepth: 0, stalls: 0, lagMs: 0, lagSamples: 0 };
+    let flashes: { t: number; depth: number; ox: number; oy: number; nx: number; ny: number }[] = [];
+    let curLocalCode = 4;
+    let auto = true;
+    let angA = 0;
+    let angB = Math.PI;
+    let started = false;
+
+    const startMatch = (cw: number, ch: number, key: string) => {
+      matchKey = key;
+      bounds.x0 = 30;
+      bounds.x1 = Math.max(200, cw - 30);
+      bounds.y0 = 112;
+      bounds.y1 = Math.max(220, ch - 78);
+      const cy = (bounds.y0 + bounds.y1) / 2;
+      state = {
+        a: { x: bounds.x0 + (bounds.x1 - bounds.x0) * 0.28, y: cy, vx: 0, vy: 0 },
+        b: { x: bounds.x0 + (bounds.x1 - bounds.x0) * 0.72, y: cy, vx: 0, vy: 0 },
+      };
+      truth = state;
+      snaps = new Map();
+      localIn = new Map();
+      remoteConf = new Map();
+      used2 = new Map();
+      queue = [];
+      lastDeliver = 0;
+      prevLi = 4;
+      pressQ = [];
+      strip = [];
+      flashes = [];
+      w = 0;
+      cur = 0;
+      tickAcc = 0;
+      st.rollbacks = 0;
+      st.resim = 0;
+      st.maxDepth = 0;
+      st.stalls = 0;
+      st.lagMs = 0;
+      st.lagSamples = 0;
+      const D = Math.max(0, Math.round(propsRef.current.delay));
+      for (let f = 0; f < D; f++) {
+        localIn.set(f, 4);
+        remoteConf.set(f, 4);
+      }
+      lastConfirmed = D - 1;
+      started = true;
+    };
+
+    const remoteAt = (f: number): number => {
+      if (f <= lastConfirmed) return remoteConf.get(f) ?? 4;
+      return lastConfirmed >= 0 ? (remoteConf.get(lastConfirmed) ?? 4) : 4;
+    };
+    const localAt = (f: number): number => localIn.get(f) ?? 4;
+
+    const tick = () => {
+      const { enabled: rbOn, ping, delay } = propsRef.current;
+      const D = Math.max(0, Math.round(delay));
+      const oneWay = ping / 2;
+      const tMs = w * TICK_MS;
+
+      // 1) sample local input (tagged for frame w + D)
+      const ax = nk.axis();
+      auto = performance.now() - nk.state.lastActivity > 2500;
+      const li = auto
+        ? scripted(w, 31)
+        : ax.dx + 1 + 3 * (ax.dy + 1);
+      curLocalCode = li;
+      const tag = w + D;
+      localIn.set(tag, li);
+      if (li !== prevLi) {
+        pressQ.push({ frame: tag, tick: w });
+        prevLi = li;
+      }
+
+      // 2) the remote peer sends its input for the same frame; it crosses the wire (ordered, with jitter)
+      const jitter = netHash01(w) * Math.min(30, oneWay * 0.35);
+      const deliverAt = Math.max(lastDeliver, tMs + oneWay + jitter);
+      lastDeliver = deliverAt;
+      queue.push({ frame: tag, input: botInput(tag), deliverAt });
+
+      // 3) receive
+      let earliestMis = Infinity;
+      while (queue.length && queue[0].deliverAt <= tMs) {
+        const p = queue.shift()!;
+        remoteConf.set(p.frame, p.input);
+        while (remoteConf.has(lastConfirmed + 1)) lastConfirmed += 1;
+        const used = used2.get(p.frame);
+        if (rbOn && used !== undefined && used !== p.input) {
+          earliestMis = Math.min(earliestMis, p.frame);
+        }
+      }
+
+      // 4) simulate
+      let tickStatus: 'sim' | 'stall' | 'conf' | 'pred' | 'rb' = 'sim';
+      if (rbOn) {
+        if (earliestMis !== Infinity && snaps.has(earliestMis)) {
+          const before = state.b;
+          let s = snaps.get(earliestMis)!;
+          for (let f = earliestMis; f < cur; f++) {
+            const r = remoteAt(f);
+            used2.set(f, r);
+            s = stepSim(s, localAt(f), r);
+            snaps.set(f + 1, s);
+          }
+          const depth = cur - earliestMis;
+          state = s;
+          st.rollbacks += 1;
+          st.resim += depth;
+          st.maxDepth = Math.max(st.maxDepth, depth);
+          flashes.push({
+            t: performance.now(),
+            depth,
+            ox: before.x,
+            oy: before.y,
+            nx: state.b.x,
+            ny: state.b.y,
+          });
+          tickStatus = 'rb';
+        }
+        if (cur - lastConfirmed <= MAX_PRED) {
+          const r = remoteAt(cur);
+          used2.set(cur, r);
+          snaps.set(cur, state);
+          state = stepSim(state, localAt(cur), r);
+          cur += 1;
+          while (pressQ.length && pressQ[0].frame <= cur - 1) {
+            const pr = pressQ.shift()!;
+            st.lagMs += (w - pr.tick) * TICK_MS;
+            st.lagSamples += 1;
+          }
+          if (tickStatus !== 'rb') tickStatus = cur - 1 <= lastConfirmed ? 'conf' : 'pred';
+        } else {
+          st.stalls += 1;
+          tickStatus = 'stall';
+        }
+      } else {
+        // delay-based lockstep: only advance when the remote input for this frame is here
+        if (remoteConf.has(cur) && localIn.has(cur)) {
+          state = stepSim(state, localAt(cur), remoteConf.get(cur)!);
+          cur += 1;
+          while (pressQ.length && pressQ[0].frame <= cur - 1) {
+            const pr = pressQ.shift()!;
+            st.lagMs += (w - pr.tick) * TICK_MS;
+            st.lagSamples += 1;
+          }
+          tickStatus = 'sim';
+        } else {
+          st.stalls += 1;
+          tickStatus = 'stall';
+        }
+      }
+      strip.push(tickStatus);
+      if (strip.length > 72) strip.shift();
+
+      // ground truth for the X-Ray ghost
+      truth = stepSim(truth, localAt(w), botInput(w));
+
+      if (w % 60 === 0 && cur > 80) {
+        for (const m of [snaps, localIn, remoteConf, used2]) {
+          for (const k of m.keys()) if (k < cur - 64) m.delete(k);
+        }
+      }
+      w += 1;
+    };
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+
+    const drawShip = (s: Ship, ang: number, fill: string, label: string) => {
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.rotate(ang);
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = '#050507';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(18, 0);
+      ctx.lineTo(-13, -12);
+      ctx.lineTo(-8, 0);
+      ctx.lineTo(-13, 12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      ctx.font = '600 9.5px "JetBrains Mono", monospace';
+      ctx.fillText(label, s.x - 12, s.y - 22);
+    };
+
+    const loop = (now: number) => {
+      const rawDt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      const { enabled: rbOn, ping, delay, xray: xOn, onReadout: report } = propsRef.current;
+      const { w: cw, h: ch } = netPrep(canvas, ctx);
+
+      const key = `${rbOn}|${ping}|${Math.round(delay)}`;
+      if (!started || key !== matchKey) startMatch(cw, ch, key);
+      bounds.x1 = Math.max(200, cw - 30);
+      bounds.y1 = Math.max(220, ch - 78);
+
+      tickAcc += rawDt;
+      while (tickAcc >= DT) {
+        tick();
+        tickAcc -= DT;
+      }
+
+      const D = Math.max(0, Math.round(delay));
+      const lagMs = st.lagSamples > 0 ? st.lagMs / st.lagSamples : 0;
+
+      // ---------------------------------------------------------------- render
+      netBackdrop(
+        ctx,
+        cw,
+        ch,
+        'SCENE · ROLLBACK NETCODE',
+        'SPARRING ARENA',
+        'Steer with WASD / Arrows and bump the red peer — lockstep waits for every packet, rollback never does'
+      );
+      const accent = rbOn ? '#06B6D4' : '#f45b7a';
+      ctx.fillStyle = accent;
+      ctx.font = '700 11px "Silkscreen", monospace';
+      ctx.fillText(
+        rbOn
+          ? `ROLLBACK ON · PREDICT REMOTE, RE-SIMULATE ON MISS · RTT ${ping}ms`
+          : `DELAY-BASED LOCKSTEP · WAIT FOR REMOTE INPUT · RTT ${ping}ms`,
+        18,
+        100
+      );
+
+      // arena frame
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(
+        bounds.x0 - SHIP_R,
+        bounds.y0 - SHIP_R,
+        bounds.x1 - bounds.x0 + SHIP_R * 2,
+        bounds.y1 - bounds.y0 + SHIP_R * 2
+      );
+
+      // X-Ray: ground-truth ghost + rollback flashes
+      if (xOn) {
+        const tr = truth;
+        ctx.strokeStyle = '#f5b82e';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        for (const g of [tr.a, tr.b]) ctx.strokeRect(g.x - SHIP_R, g.y - SHIP_R, SHIP_R * 2, SHIP_R * 2);
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#f5b82e';
+        ctx.font = '600 9px "JetBrains Mono", monospace';
+        ctx.fillText('TRUE NOW', tr.a.x - 22, tr.a.y + SHIP_R + 12);
+        ctx.fillText('TRUE NOW', tr.b.x - 22, tr.b.y + SHIP_R + 12);
+
+        flashes = flashes.filter((f) => now - f.t < 650);
+        for (const f of flashes) {
+          const a = 1 - (now - f.t) / 650;
+          ctx.strokeStyle = `rgba(244,91,122,${a})`;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(f.ox - SHIP_R, f.oy - SHIP_R, SHIP_R * 2, SHIP_R * 2);
+          ctx.beginPath();
+          ctx.moveTo(f.ox, f.oy);
+          ctx.lineTo(f.nx, f.ny);
+          ctx.stroke();
+          ctx.fillStyle = `rgba(244,91,122,${a})`;
+          ctx.font = '700 12px "JetBrains Mono", monospace';
+          ctx.fillText(`ROLLBACK −${f.depth}f`, f.nx + 22, f.ny - 24 - (1 - a) * 18);
+        }
+        const newest = flashes[flashes.length - 1];
+        if (newest) {
+          const a = Math.max(0, 0.5 * (1 - (now - newest.t) / 260));
+          if (a > 0) {
+            ctx.strokeStyle = `rgba(245,184,46,${a})`;
+            ctx.lineWidth = 6;
+            ctx.strokeRect(3, 3, cw - 6, ch - 6);
+          }
+        }
+      }
+
+      // ships
+      for (const [s, which] of [[state.a, 0], [state.b, 1]] as [Ship, number][]) {
+        if (Math.hypot(s.vx, s.vy) > 25) {
+          const ang = Math.atan2(s.vy, s.vx);
+          if (which === 0) angA = ang;
+          else angB = ang;
+        }
+      }
+      drawShip(state.b, angB, '#f45b7a', 'REMOTE');
+      drawShip(state.a, angA, rbOn ? '#06B6D4' : '#9896a0', 'YOU');
+
+      // input keypad (so the response delay is visible next to the key press)
+      const kd = decode(curLocalCode);
+      const kx = cw - 118;
+      const ky = 18;
+      const pad = (cx: number, cy: number, on: boolean, lbl: string) => {
+        ctx.fillStyle = on ? accent : 'rgba(255,255,255,0.08)';
+        ctx.fillRect(kx + cx * 24, ky + cy * 24, 22, 22);
+        ctx.fillStyle = on ? '#050507' : 'rgba(255,255,255,0.45)';
+        ctx.font = '700 11px "Silkscreen", monospace';
+        ctx.fillText(lbl, kx + cx * 24 + 7, ky + cy * 24 + 15);
+      };
+      pad(1, 0, kd.dy < 0, 'W');
+      pad(0, 1, kd.dx < 0, 'A');
+      pad(1, 1, kd.dy > 0, 'S');
+      pad(2, 1, kd.dx > 0, 'D');
+      if (auto) {
+        ctx.fillStyle = 'rgba(245,184,46,0.85)';
+        ctx.font = '600 9px "JetBrains Mono", monospace';
+        ctx.fillText('AUTOPILOT · PRESS WASD', kx - 40, ky + 70);
+      }
+
+      // HUD
+      ctx.font = '600 12px "JetBrains Mono", monospace';
+      const oneWayFrames = (ping / 2) / TICK_MS;
+      ctx.fillStyle = lagMs < 20 ? '#34d399' : '#f45b7a';
+      ctx.fillText(`INPUT LAG ${Math.round(lagMs)}ms`, 18, ch - 22);
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      if (rbOn) {
+        const avgDepth = st.rollbacks > 0 ? st.resim / st.rollbacks : 0;
+        ctx.fillText(
+          `ROLLBACKS ${st.rollbacks}   AVG DEPTH ${avgDepth.toFixed(1)}f   MAX ${st.maxDepth}f   PREDICTING ${Math.max(0, cur - 1 - lastConfirmed)}f AHEAD   (ONE-WAY ${oneWayFrames.toFixed(1)}f − DELAY ${D}f)`,
+          170,
+          ch - 22
+        );
+      } else {
+        ctx.fillText(
+          `STALLED TICKS ${st.stalls}   SIM BEHIND WALL CLOCK ${Math.max(0, w - cur)}f   (ONE-WAY ${oneWayFrames.toFixed(1)}f vs DELAY ${D}f)`,
+          170,
+          ch - 22
+        );
+      }
+
+      // X-Ray: frame strip
+      if (xOn) {
+        const cell = Math.max(4, Math.min(12, (cw - 60) / 72));
+        const sy = ch - 54;
+        const sx = 18;
+        for (let i = 0; i < strip.length; i++) {
+          const s = strip[i];
+          ctx.fillStyle =
+            s === 'conf' || s === 'sim'
+              ? '#34d399'
+              : s === 'pred'
+                ? '#f5b82e'
+                : s === 'rb'
+                  ? '#f45b7a'
+                  : '#3f3f4a';
+          const hh = s === 'rb' ? 22 : 14;
+          ctx.fillRect(sx + i * (cell + 1), sy + 22 - hh, cell, hh);
+        }
+        ctx.fillStyle = 'rgba(220,218,226,0.7)';
+        ctx.font = '500 9px "JetBrains Mono", monospace';
+        ctx.fillText(
+          rbOn
+            ? 'FRAMES ▸  GREEN confirmed · AMBER predicted · RED re-simulated'
+            : 'FRAMES ▸  GREEN simulated · GREY stalled waiting for remote input',
+          sx,
+          sy - 6
+        );
+      }
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          rbOn
+            ? `LAG ${Math.round(lagMs)}ms · RB ${st.rollbacks} · MAX ${st.maxDepth}f`
+            : `LAG ${Math.round(lagMs)}ms · STALLS ${st.stalls}`
+        );
+      }
+
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      nk.detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 11: NETWORK RUBBER-BANDING (Lossy input channel, hard snap vs exponential blend)
+   ============================================================================ */
+const RubberBandingLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, loss: params.loss ?? 25, xray, onReadout });
+  propsRef.current = { enabled, loss: params.loss ?? 25, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const nk = attachNetKeys();
+
+    const DT = 1 / 60;
+    const TICK_MS = 1000 / 60;
+    const SPEED = 260;
+    const BATCH = 6; // client sends 6 inputs per packet (10Hz)
+    const ONE_WAY = 60; // ms
+    const BLEND_K = 8; // 1/s exponential decay rate of the visual error offset
+    const TELEPORT = 170; // px: above this even smoothing gives up
+    const bounds = { x0: 30, y0: 112, x1: 800, y1: 440 };
+
+    interface Vec {
+      x: number;
+      y: number;
+    }
+    const stepPos = (p: Vec, ix: number, iy: number): Vec => ({
+      x: Math.max(bounds.x0, Math.min(bounds.x1, p.x + ix * SPEED * DT)),
+      y: Math.max(bounds.y0, Math.min(bounds.y1, p.y + iy * SPEED * DT)),
+    });
+
+    interface Inp {
+      tick: number;
+      ix: number;
+      iy: number;
+    }
+    interface Pkt {
+      kind: 'in' | 'snap';
+      sentAt: number; // virtual ms
+      arriveAt: number;
+      lost: boolean;
+      dieFrac: number;
+      done: boolean;
+      inputs?: Inp[];
+      pos?: Vec;
+      ack?: number;
+    }
+
+    let started = false;
+    let tickAcc = 0;
+    let tk = 0;
+    let pos: Vec = { x: 0, y: 0 }; // client predicted (simulation) position
+    let offset: Vec = { x: 0, y: 0 }; // visual error offset (only used when smoothing ON)
+    let serverPos: Vec = { x: 0, y: 0 };
+    let serverLastTick = -1;
+    let snapPos: Vec = { x: 0, y: 0 }; // last authoritative snapshot the client actually got
+    let lastAck = -1;
+    let unacked: Inp[] = [];
+    let batch: Inp[] = [];
+    let pkts: Pkt[] = [];
+    let trail: { x: number; y: number }[] = [];
+    let events: { t: number; x: number; y: number; mag: number; hard: boolean; fx: number; fy: number }[] = [];
+    let heading = 0;
+    let auto = true;
+    let matchEnabled: boolean | null = null;
+    const st = { sent: 0, lost: 0, fixes: 0, lastMag: 0, maxMag: 0, jerk: 0 };
+
+    const startMatch = (cw: number, ch: number) => {
+      bounds.x0 = 30;
+      bounds.x1 = Math.max(200, cw - 30);
+      bounds.y0 = 112;
+      bounds.y1 = Math.max(220, ch - 78);
+      pos = { x: (bounds.x0 + bounds.x1) / 2, y: (bounds.y0 + bounds.y1) / 2 };
+      serverPos = { ...pos };
+      snapPos = { ...pos };
+      offset = { x: 0, y: 0 };
+      serverLastTick = -1;
+      lastAck = -1;
+      unacked = [];
+      batch = [];
+      pkts = [];
+      trail = [];
+      events = [];
+      tk = 0;
+      tickAcc = 0;
+      st.sent = 0;
+      st.lost = 0;
+      st.fixes = 0;
+      st.lastMag = 0;
+      st.maxMag = 0;
+      st.jerk = 0;
+      started = true;
+    };
+
+    const tick = (loss: number, smooth: boolean) => {
+      const tMs = tk * TICK_MS;
+
+      // 1) sample + predict locally (zero-latency response)
+      const ax = nk.axis();
+      auto = performance.now() - nk.state.lastActivity > 3000;
+      let ix: number;
+      let iy: number;
+      if (auto) {
+        const phase = tk % 260;
+        if (phase >= 200) {
+          ix = 0;
+          iy = 0;
+        } else {
+          const th = tk * 0.03;
+          ix = Math.cos(th);
+          iy = Math.sin(th);
+        }
+      } else {
+        const len = Math.hypot(ax.dx, ax.dy) || 1;
+        ix = ax.dx / len;
+        iy = ax.dy / len;
+      }
+      const inp: Inp = { tick: tk, ix, iy };
+      pos = stepPos(pos, ix, iy);
+      unacked.push(inp);
+      batch.push(inp);
+      if (ix !== 0 || iy !== 0) heading = Math.atan2(iy, ix);
+
+      // 2) every BATCH ticks ship the inputs over the lossy uplink
+      if (batch.length >= BATCH) {
+        const lost = Math.random() * 100 < loss;
+        st.sent += 1;
+        if (lost) st.lost += 1;
+        pkts.push({
+          kind: 'in',
+          sentAt: tMs,
+          arriveAt: tMs + ONE_WAY + Math.random() * 12,
+          lost,
+          dieFrac: 0.3 + Math.random() * 0.4,
+          done: false,
+          inputs: batch,
+        });
+        batch = [];
+      }
+
+      // 3) deliver packets whose time has come
+      for (const p of pkts) {
+        if (p.done || p.arriveAt > tMs) continue;
+        p.done = true;
+        if (p.lost) continue;
+        if (p.kind === 'in') {
+          // server integrates only inputs it actually received; a dropped packet is simply never simulated
+          let advanced = false;
+          for (const i of p.inputs!) {
+            if (i.tick <= serverLastTick) continue;
+            serverPos = stepPos(serverPos, i.ix, i.iy);
+            serverLastTick = i.tick;
+            advanced = true;
+          }
+          if (advanced) {
+            const lost = Math.random() * 100 < loss;
+            st.sent += 1;
+            if (lost) st.lost += 1;
+            pkts.push({
+              kind: 'snap',
+              sentAt: p.arriveAt,
+              arriveAt: p.arriveAt + ONE_WAY + Math.random() * 12,
+              lost,
+              dieFrac: 0.3 + Math.random() * 0.4,
+              done: false,
+              pos: { ...serverPos },
+              ack: serverLastTick,
+            });
+          }
+        } else if (p.ack! > lastAck) {
+          // client receives an authoritative snapshot → server reconciliation
+          lastAck = p.ack!;
+          snapPos = { ...p.pos! };
+          unacked = unacked.filter((i) => i.tick > lastAck);
+          let rec: Vec = { ...p.pos! };
+          for (const i of unacked) rec = stepPos(rec, i.ix, i.iy);
+          const ex = rec.x - pos.x;
+          const ey = rec.y - pos.y;
+          const mag = Math.hypot(ex, ey);
+          if (mag > 1.5) {
+            const before = { x: pos.x + (smooth ? offset.x : 0), y: pos.y + (smooth ? offset.y : 0) };
+            st.fixes += 1;
+            st.lastMag = mag;
+            st.maxMag = Math.max(st.maxMag, mag);
+            const hard = !smooth || mag > TELEPORT;
+            if (hard) {
+              offset = { x: 0, y: 0 };
+            } else {
+              // keep what the player SEES unchanged this frame; the error bleeds off over time
+              offset = { x: before.x - rec.x, y: before.y - rec.y };
+            }
+            pos = rec;
+            events.push({ t: performance.now(), x: rec.x, y: rec.y, mag, hard, fx: before.x, fy: before.y });
+          }
+        }
+      }
+      pkts = pkts.filter((p) => tMs - p.arriveAt < 500);
+
+      // 4) exponential error decay: offset *= exp(-k·dt)
+      if (smooth) {
+        const d = Math.exp(-BLEND_K * DT);
+        offset = { x: offset.x * d, y: offset.y * d };
+      } else {
+        offset = { x: 0, y: 0 };
+      }
+
+      const vis = { x: pos.x + offset.x, y: pos.y + offset.y };
+      const prev = trail[trail.length - 1];
+      if (prev) st.jerk = Math.hypot(vis.x - prev.x, vis.y - prev.y);
+      trail.push(vis);
+      if (trail.length > 140) trail.shift();
+      tk += 1;
+    };
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+
+    const loop = (now: number) => {
+      const rawDt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      const { enabled: smooth, loss, xray: xOn, onReadout: report } = propsRef.current;
+      const { w: cw, h: ch } = netPrep(canvas, ctx);
+
+      if (!started || matchEnabled !== smooth) {
+        startMatch(cw, ch);
+        matchEnabled = smooth;
+      }
+      bounds.x1 = Math.max(200, cw - 30);
+      bounds.y1 = Math.max(220, ch - 78);
+
+      tickAcc += rawDt;
+      while (tickAcc >= DT) {
+        tick(loss, smooth);
+        tickAcc -= DT;
+      }
+
+      const vis = { x: pos.x + offset.x, y: pos.y + offset.y };
+      const accent = smooth ? '#06B6D4' : '#f45b7a';
+
+      netBackdrop(
+        ctx,
+        cw,
+        ch,
+        'SCENE · NETWORK RUBBER-BANDING',
+        'LOSSY UPLINK ARENA',
+        'Hold WASD / Arrows and stop-and-go — dropped input packets make the server disagree with you'
+      );
+      ctx.fillStyle = accent;
+      ctx.font = '700 11px "Silkscreen", monospace';
+      ctx.fillText(
+        smooth
+          ? `SMOOTH RECONCILIATION ON · ERROR DECAYS e^(−${BLEND_K}t) · LOSS ${Math.round(loss)}%`
+          : `HARD SNAP TO SERVER · LOSS ${Math.round(loss)}%`,
+        18,
+        100
+      );
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(bounds.x0 - 14, bounds.y0 - 14, bounds.x1 - bounds.x0 + 28, bounds.y1 - bounds.y0 + 28);
+
+      // Trail: red segments are visible jumps
+      for (let i = 1; i < trail.length; i++) {
+        const a = trail[i - 1];
+        const b = trail[i];
+        const d = Math.hypot(b.x - a.x, b.y - a.y);
+        const age = i / trail.length;
+        if (d > 12) {
+          ctx.strokeStyle = `rgba(244,91,122,${0.35 + 0.65 * age})`;
+          ctx.lineWidth = 3;
+        } else {
+          ctx.strokeStyle = `rgba(6,182,212,${0.08 + 0.5 * age})`;
+          ctx.lineWidth = 2;
+        }
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+
+      // Correction events (labels always; vectors in X-Ray)
+      events = events.filter((e) => now - e.t < 1100);
+      for (const e of events) {
+        const a = 1 - (now - e.t) / 1100;
+        const col = e.hard ? '244,91,122' : '6,182,212';
+        if (xOn) {
+          ctx.strokeStyle = `rgba(${col},${a})`;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(e.fx, e.fy);
+          ctx.lineTo(e.x, e.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.fillStyle = `rgba(${col},${a})`;
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.fillText(
+          e.hard ? `SNAP ${Math.round(e.mag)}px` : `BLEND ${Math.round(e.mag)}px`,
+          e.fx + 16,
+          e.fy - 18 - (1 - a) * 16
+        );
+        if (e.hard) {
+          ctx.strokeStyle = `rgba(244,91,122,${a})`;
+          ctx.lineWidth = 2;
+          const r = 14 + (1 - a) * 22;
+          ctx.strokeRect(e.fx - r, e.fy - r, r * 2, r * 2);
+        }
+      }
+
+      // X-Ray: authoritative server ghost + last snapshot
+      if (xOn) {
+        ctx.strokeStyle = '#f5b82e';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect(serverPos.x - 14, serverPos.y - 14, 28, 28);
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#f5b82e';
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        ctx.fillText('SERVER (TRUTH)', serverPos.x - 40, serverPos.y + 28);
+        ctx.strokeStyle = 'rgba(245,184,46,0.4)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(snapPos.x - 8, snapPos.y - 8, 16, 16);
+        ctx.fillStyle = 'rgba(245,184,46,0.65)';
+        ctx.font = '500 9px "JetBrains Mono", monospace';
+        ctx.fillText('LAST SNAPSHOT', snapPos.x - 36, snapPos.y - 14);
+        ctx.strokeStyle = 'rgba(245,184,46,0.35)';
+        ctx.beginPath();
+        ctx.moveTo(vis.x, vis.y);
+        ctx.lineTo(serverPos.x, serverPos.y);
+        ctx.stroke();
+      }
+
+      // Player ship
+      ctx.save();
+      ctx.translate(vis.x, vis.y);
+      ctx.rotate(heading);
+      ctx.fillStyle = smooth ? '#06B6D4' : '#9896a0';
+      ctx.strokeStyle = '#050507';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(18, 0);
+      ctx.lineTo(-13, -12);
+      ctx.lineTo(-8, 0);
+      ctx.lineTo(-13, 12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // Packet lanes (X-Ray): client ─▶ server (cyan), server ─▶ client (amber), lost = red ✕
+      if (xOn) {
+        const ly = ch - 46;
+        const lx0 = 60;
+        const lx1 = cw - 60;
+        ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(lx0, ly);
+        ctx.lineTo(lx1, ly);
+        ctx.moveTo(lx0, ly + 16);
+        ctx.lineTo(lx1, ly + 16);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(220,218,226,0.7)';
+        ctx.font = '600 9px "JetBrains Mono", monospace';
+        ctx.fillText('CLIENT', 8, ly + 4);
+        ctx.fillText('SERVER', lx1 + 6, ly + 4);
+        const tNow = (tk - 1) * TICK_MS;
+        for (const p of pkts) {
+          const span = p.arriveAt - p.sentAt;
+          const frac = Math.min(1, Math.max(0, (tNow - p.sentAt) / Math.max(1, span)));
+          const isIn = p.kind === 'in';
+          const y = isIn ? ly : ly + 16;
+          const f = p.lost ? Math.min(frac, p.dieFrac) : frac;
+          const x = isIn ? lx0 + (lx1 - lx0) * f : lx1 - (lx1 - lx0) * f;
+          if (p.lost && frac >= p.dieFrac) {
+            const fade = Math.max(0, 1 - (frac - p.dieFrac) * 1.5 - Math.max(0, (tNow - p.arriveAt) / 400));
+            ctx.strokeStyle = `rgba(244,91,122,${fade})`;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(x - 5, y - 5);
+            ctx.lineTo(x + 5, y + 5);
+            ctx.moveTo(x + 5, y - 5);
+            ctx.lineTo(x - 5, y + 5);
+            ctx.stroke();
+          } else if (frac < 1) {
+            ctx.fillStyle = isIn ? '#06B6D4' : '#f5b82e';
+            ctx.fillRect(x - 4, y - 4, 8, 8);
+          }
+        }
+      }
+
+      // HUD
+      const actualLoss = st.sent > 0 ? Math.round((st.lost / st.sent) * 100) : 0;
+      const drift = Math.round(Math.hypot(pos.x - serverPos.x, pos.y - serverPos.y));
+      ctx.font = '600 12px "JetBrains Mono", monospace';
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(
+        `PACKETS ${st.sent}   LOST ${st.lost} (${actualLoss}%)   CORRECTIONS ${st.fixes}   LAST ${Math.round(st.lastMag)}px   MAX ${Math.round(st.maxMag)}px   DRIFT ${drift}px`,
+        18,
+        ch - 16
+      );
+      if (auto) {
+        ctx.fillStyle = 'rgba(245,184,46,0.85)';
+        ctx.font = '600 9px "JetBrains Mono", monospace';
+        ctx.fillText('AUTOPILOT · PRESS WASD TO TAKE OVER', cw - 236, 26);
+      }
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          st.fixes === 0
+            ? `LOSS ${Math.round(loss)}% · SYNCED`
+            : smooth
+              ? `LOSS ${Math.round(loss)}% · BLEND ${Math.round(st.lastMag)}px · ${st.fixes} FIXES`
+              : `LOSS ${Math.round(loss)}% · SNAP ${Math.round(st.lastMag)}px · ${st.fixes} SNAPS`
+        );
+      }
+
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      nk.detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
    STAGE ROUTER
    ============================================================================ */
 export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
@@ -2218,6 +3606,12 @@ export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
       return <ProgressiveDisclosureLab {...props} />;
     case 'skeleton-screens-placeholders':
       return <SkeletonScreensLab {...props} />;
+    case 'lag-compensation-rewind':
+      return <LagCompensationLab {...props} />;
+    case 'rollback-netcode':
+      return <RollbackNetcodeLab {...props} />;
+    case 'rubber-banding-network':
+      return <RubberBandingLab {...props} />;
     default:
       return <ClientPredictionLab {...props} />;
   }
