@@ -1,4 +1,4 @@
-import type { Crate, Dummy, Platform } from './api';
+import type { AttackAnim, CounterPulseDef, Crate, Dummy, Platform, Vec2 } from './api';
 
 export interface ZoneLabel {
   x: number;
@@ -13,6 +13,8 @@ export interface DangerZone {
   y: number;
   w: number;
   h: number;
+  /** `spikes` zones are counted as a discovered hazard (Affordance scene). */
+  role?: 'spikes';
 }
 
 export interface SceneDef {
@@ -38,6 +40,12 @@ export interface SceneDef {
   };
   /** Vertical camera follow (baseline = rigid 1:1). `anchorY` is the world Y held at screen-center-ish; clamped to [min, max]. */
   followY?: { anchorY: number; min: number; max: number };
+  /** Frame-based attack timeline (startup → active → recovery). Omitted = the legacy 0.14s/0.24s swing. */
+  attackAnim?: AttackAnim;
+  /** Counter-wave hazard armed whenever the dummy is struck. */
+  counterPulse?: CounterPulseDef;
+  /** Piecewise-linear ground replacing a flat floor (slope scenes). Sorted by x. */
+  terrain?: Vec2[];
   createCrates: () => Crate[];
   createDummy: () => Dummy | null;
 }
@@ -775,6 +783,140 @@ export const SCENES_WAVE3: Record<string, SceneDef> = {
 };
 
 Object.assign(SCENES, SCENES_WAVE3);
+
+/** Hillside run course for Slope Handling: flat → 18° up → landing → 26.6° up → plateau → 32° down → landing → 18° down. */
+export const SLOPE_TERRAIN: Vec2[] = [
+  { x: 0, y: 420 },
+  { x: 320, y: 420 },
+  { x: 560, y: 342 },
+  { x: 700, y: 342 },
+  { x: 900, y: 242 },
+  { x: 1040, y: 242 },
+  { x: 1200, y: 342 },
+  { x: 1340, y: 342 },
+  { x: 1580, y: 420 },
+  { x: 2200, y: 420 },
+];
+
+/** Floor y of the Animation Cancelling arena (shared with the burst hazard). */
+export const CANCEL_ARENA_FLOOR_Y = 420;
+
+export const SCENES_WAVE4: Record<string, SceneDef> = {
+  'input-buffering': {
+    id: 'input-buffering',
+    worldWidth: 960,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 462,
+    spawnY: 340,
+    // 6 active frames, then 20 frames of recovery where fresh presses are ignored
+    attackAnim: { startup: 0, active: 6, recovery: 20, lockMovement: false },
+    platforms: [
+      { x: 0, y: 420, w: 960, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 960, y: 0, w: 40, h: 540, kind: 'solid' },
+      { x: 250, y: 330, w: 130, h: 18, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · INPUT BUFFERING',
+        title: 'THE COMBO DUMMY',
+        hint: 'Mash J / Z / Click — mash a little EARLY and see if the next swing still fires',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => makeDummy(520, 356),
+  },
+
+  'animation-cancelling': {
+    id: 'animation-cancelling',
+    worldWidth: 960,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 505,
+    spawnY: 340,
+    // 3f startup, 5f active, 20f recovery — and you are rooted for all of it
+    attackAnim: { startup: 3, active: 5, recovery: 20, lockMovement: true },
+    // Hitting the dummy arms a ground burst that goes live 22 frames later (before the 28-frame swing ends)
+    counterPulse: { delayFrames: 22, activeFrames: 18, halfWidth: 150, height: 62, floorY: CANCEL_ARENA_FLOOR_Y },
+    platforms: [
+      { x: 0, y: 420, w: 960, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 960, y: 0, w: 40, h: 540, kind: 'solid' },
+      // Safe refuge beyond the burst's reach
+      { x: 250, y: 332, w: 120, h: 18, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · ANIMATION CANCELLING',
+        title: 'THE COUNTER-WAVE PIT',
+        hint: 'Strike the dummy (J / Z / Click) — a ground burst erupts 22 frames later. Jump out of it!',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => makeDummy(560, 356),
+  },
+
+  'slope-handling': {
+    id: 'slope-handling',
+    worldWidth: 2200,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 90,
+    spawnY: 340,
+    terrain: SLOPE_TERRAIN,
+    platforms: [
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 2200, y: 0, w: 40, h: 540, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 160,
+        code: 'SCENE · SLOPE HANDLING',
+        title: 'THE HILLSIDE RUN',
+        hint: 'Run up & down the ramps, then let go of the keys mid-slope and see if you stay put',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  affordance: {
+    id: 'affordance',
+    worldWidth: 1500,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 90,
+    spawnY: 340,
+    lethalDanger: true,
+    platforms: [
+      { x: 0, y: 420, w: 1500, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1500, y: 0, w: 40, h: 540, kind: 'solid' },
+      // (a) Spring pad — the only way over the tall pillar behind it
+      { x: 250, y: 406, w: 60, h: 14, kind: 'bounce', role: 'spring', squash: 0 },
+      { x: 400, y: 240, w: 130, h: 180, kind: 'solid' },
+      // (b) Cracked barrier — blocks the corridor until it is struck open
+      { x: 700, y: 300, w: 36, h: 120, kind: 'solid', role: 'barrier', hp: 3, maxHp: 3, homeX: 700, respawn: 0, hitFlash: 0 },
+    ],
+    // (c) Spike strip — touching it resets you
+    dangerZones: [{ x: 920, y: 398, w: 130, h: 22, role: 'spikes' }],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · AFFORDANCE',
+        title: 'THE MYSTERY ROOM',
+        hint: 'Spring pad, cracked wall, spikes — which block does what? Reach the far end.',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+};
+
+Object.assign(SCENES, SCENES_WAVE4);
 
 export function getScene(sceneId: string): SceneDef {
   return SCENES[sceneId] ?? SCENES.sandbox;

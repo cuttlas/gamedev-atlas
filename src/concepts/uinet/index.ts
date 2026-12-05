@@ -463,6 +463,122 @@ export const BUILT_UINET_CONCEPTS: UiNetConceptModule[] = [
         'Implement spatial focus navigation: on a directional press choose the candidate whose centre lies in that direction with minimal (primary distance + 2× perpendicular offset), wrap at edges optionally, and always render a high-contrast visible focus ring plus an active/pressed state.',
     },
   },
+  {
+    id: 'tick-rate',
+    shortName: 'Tick Rate',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'hz',
+        label: 'Server Tick Rate',
+        min: 10,
+        max: 128,
+        step: 2,
+        defaultValue: 64,
+        unit: 'Hz',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'At 10Hz the strafing target visibly steps forward in coarse jumps and your clicks land a beat late and behind it; at 64–128Hz the same target glides and shots register almost the instant you click.',
+      whyItWorks:
+        'An authoritative server only advances the world and judges shots on discrete ticks, every 1000/Hz ms (100ms at 10Hz, 15.6ms at 64Hz, 7.8ms at 128Hz). Between ticks nothing changes, so a fast target jumps speed × interval pixels at once and a click waits up to one full interval for its verdict. Higher tick rates shrink both the positional gap and the wait, at the cost of CPU and bandwidth.',
+      tryThis:
+        'Click the moving target with Tick Rate OFF (locked 10Hz) and watch the hit ratio and shot delay, then switch it ON and drag the slider between 10 and 128Hz. Enable X-Ray to see the amber snapshot dots and the live tick-pulse waveform.',
+      examples: ['Valorant (128 tick)', 'Counter-Strike 2 sub-tick', 'Overwatch', 'Fortnite'],
+      promptTip:
+        'Run the authoritative simulation on a fixed tick (accumulate dt, step at 1000/tickRate ms), process queued player inputs and hit tests only inside the tick, and expose the tick rate as a tunable so you can trade CPU and bandwidth against responsiveness.',
+    },
+  },
+  {
+    id: 'extrapolation-dead-reckoning',
+    shortName: 'Dead Reckoning',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'interval',
+        label: 'Packet Interval',
+        min: 80,
+        max: 500,
+        step: 20,
+        defaultValue: 220,
+        unit: 'ms',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The remote craft keeps flowing through packet gaps and dropouts instead of freezing in place and then teleporting forward every time a packet finally lands.',
+      whyItWorks:
+        'Each packet carries position, velocity and acceleration. Between packets the client extrapolates p + v·dt + ½·a·dt² from the packet timestamp, so motion continues. When the next authoritative packet arrives, the difference between the old prediction and the new one is kept as an offset that decays exponentially, bleeding the error away instead of snapping.',
+      tryThis:
+        'Watch the craft with Dead Reckoning OFF — it freezes then jumps. Turn it ON, stretch Packet Interval to 400ms and press Trigger Packet Dropout to see prediction error grow. Enable X-Ray for the true ghost, prediction cone and correction tether.',
+      examples: ['Racing games (Forza, Mario Kart)', 'Flight sims', 'Battlefield vehicles', 'Starcraft-style unit movement'],
+      promptTip:
+        'Include position, velocity and acceleration in each snapshot, extrapolate from the packet timestamp with a capped horizon (~1s), and on each new packet store the visual-versus-predicted difference as an offset that decays with exp(-k·dt) rather than snapping.',
+    },
+  },
+  {
+    id: 'instant-feedback',
+    shortName: 'Instant Feedback',
+    category: 'responsiveness',
+    color: '#84CC16',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'delay',
+        label: 'Feedback Delay (OFF)',
+        min: 120,
+        max: 600,
+        step: 20,
+        defaultValue: 280,
+        unit: 'ms',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Every skill press visibly answers inside a single frame — the button drops, a ring bursts, the cooldown sweeps and damage numbers fly — so you never wonder whether your input registered.',
+      whyItWorks:
+        'Below roughly 100ms an input feels directly connected to its result, and one display frame (~16ms) is the gold standard. Stacking several cheap cues (depress, shockwave, cooldown sweep, floating numbers, a click sound) on the same frame confirms the action immediately, even before heavier gameplay results settle.',
+      tryThis:
+        'Press 1–4 or click skills with Instant Feedback OFF and feel the dead silence until the delayed flip, then turn it ON. Enable X-Ray to read the input-to-photon meter against the 16ms and 100ms marks, and try Rapid-Fire Combo.',
+      examples: ['Diablo / Path of Exile hotbars', 'League of Legends abilities', 'Fighting-game input flashes', 'Destiny 2 ability cooldowns'],
+      promptTip:
+        'Acknowledge every input on the same frame: pressed state, hover state, a short shockwave or flash, an immediate cooldown sweep, floating numbers and a subtle click sound — and drive them from the input event, never from the server response.',
+    },
+  },
+  {
+    id: 'loading-masking-corridors-elevators-fades',
+    shortName: 'Loading Masking',
+    category: 'responsiveness',
+    color: '#84CC16',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'stream',
+        label: 'Asset Stream Time',
+        min: 1,
+        max: 4,
+        step: 0.2,
+        defaultValue: 2.4,
+        unit: 's',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Entering the vault feels like one continuous trip — a sealing airlock and descending elevator — instead of the world freezing into a black loading screen.',
+      whyItWorks:
+        'Streaming the next zone still takes the same wall-clock time; masking hides it inside a diegetic transition (corridor, elevator, airlock, door) that keeps motion, sound and HUD alive. The player experiences travel instead of waiting, and no immersion break occurs.',
+      tryThis:
+        'Walk into the airlock (or press Enter Vault Sector) with Loading Masking OFF and watch the hard cut to 0–100%, then ON. Stretch Asset Stream Time to 4s and enable X-Ray to see the same GEOMETRY / TEXTURES / NAV_MESH / AUDIO_BANK chunks streaming behind the walls.',
+      examples: ['Mass Effect elevators', 'God of War (2018) corridors', 'The Last of Us squeeze gaps', 'Resident Evil door animations'],
+      promptTip:
+        'Begin async streaming of the next zone the moment the player commits to the transition, play an interactive airlock/elevator sequence at least as long as the expected stream, and only open the doors when every required chunk reports ready.',
+    },
+  },
 ];
 
 export const BUILT_UINET_MAP = new Map<string, UiNetConceptModule>(

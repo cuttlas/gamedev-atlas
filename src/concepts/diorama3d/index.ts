@@ -510,6 +510,126 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'Call RectAreaLightUniformsLib.init() once (three/examples/jsm/lights/RectAreaLightUniformsLib.js), create THREE.RectAreaLight(color, intensity, width, height), orient it with lookAt(), and use MeshStandardMaterial / MeshPhysicalMaterial. Match the visible emissive quad to the light size. RectAreaLight casts no shadows, so add fill light or baked contact shadows if you need them.',
     },
   },
+  {
+    id: 'shadow-bias-acne-peter-panning',
+    shortName: 'Shadow Bias',
+    category: 'shadows',
+    color: '#8B5CF6',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'depthBias',
+        label: 'Depth Bias',
+        min: -0.005,
+        max: 0.005,
+        step: 0.0001,
+        defaultValue: -0.0006,
+        unit: '',
+        format: (v) => v.toFixed(4),
+      },
+      {
+        id: 'normalBias',
+        label: 'Normal Bias',
+        min: 0,
+        max: 0.12,
+        step: 0.005,
+        defaultValue: 0.025,
+        unit: 'm',
+        format: (v) => `${v.toFixed(3)} m`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With bias OFF (both forced to 0) the curved sphere, the cube faces and the floor crawl with dark zebra stripes — shadow acne, the surface shadowing itself. With calibrated bias ON the stripes vanish and the contact is clean. Crank either slider too far and the shadow slides away from the base of the plinth, so the object looks like it is floating: Peter Panning.',
+      whyItWorks:
+        'A shadow map stores the depth of the nearest surface per texel, but each texel covers a patch of surface that is sloped relative to the light. The fragment being shaded can be a hair farther from the light than the stored depth, so it fails the depth comparison and shadows itself — acne. Depth Bias shifts the compared depth toward the light; Normal Bias pushes the sample position out along the surface normal (scaling with slope). Both push the test away from the surface, so overdoing it lets light leak in at the contact line: the shadow starts late and detaches from the caster. Calibrate to the smallest value that clears the acne at your shadow-map resolution and light angle.',
+      tryThis:
+        'Toggle OFF and watch the zebra stripes crawl as the light drifts. Back ON, drag Depth Bias to 0 and then positive to bring acne back, then push it toward −0.005 and Normal Bias to 0.12 until a bright gap opens under the plinth. Turn X-Ray ON to see the contact-seam ring, the light-space texel grid and the live ACNE / CALIBRATED / PETER PANNING state.',
+      examples: ['Unity & Unreal directional-light shadow bias settings', 'three.js shadow.bias / shadow.normalBias', 'Cascaded shadow maps in open-world games', 'Slope-scaled depth bias in D3D / OpenGL'],
+      promptTip:
+        'Set light.shadow.bias (small negative, e.g. -0.0005) and light.shadow.normalBias (0.02–0.05 world units) together, keep the shadow camera frustum as tight as possible so each texel covers less surface, and raise light.shadow.mapSize before raising bias. Watch for acne on grazing surfaces and for detached contact shadows under props.',
+    },
+  },
+  {
+    id: 'clear-coat',
+    shortName: 'Clear Coat',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'coat',
+        label: 'Clearcoat Strength',
+        min: 0,
+        max: 1,
+        step: 0.05,
+        defaultValue: 1,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'coatRoughness',
+        label: 'Clearcoat Roughness',
+        min: 0.02,
+        max: 0.5,
+        step: 0.01,
+        defaultValue: 0.05,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With the clear coat OFF the metallic-flake paint shows a single broad satin lobe — soft, slightly dull highlights. Switch it ON and razor-sharp studio reflections float on top of the soft metallic base, exactly like freshly lacquered car paint, with a brighter mirror-like sheen toward grazing angles.',
+      whyItWorks:
+        'Car paint is two layers: a metallic base coat (flakes under a rough-ish surface) and a thin transparent dielectric lacquer on top. MeshPhysicalMaterial models this as a second specular lobe: the coat adds a GGX lobe with its own roughness, weighted by a Schlick Fresnel term with F0 ≈ 0.04 (IOR 1.5), F = F0 + (1 − F0)(1 − N·V)⁵, so the coat reflects only ~4% head-on but much more at grazing angles. The base lobe is attenuated by whatever the coat reflects, preserving energy.',
+      tryThis:
+        'Toggle OFF/ON and compare the softbox reflections on the hood. Raise Clearcoat Roughness from 0.02 to 0.5 and watch the coat lobe melt back toward the base lobe. Turn X-Ray ON to see the base lobe (broad, blue), the coat lobe (sharp, white) and the grazing-angle Fresnel boost (magenta).',
+      examples: ['Forza Horizon & Gran Turismo car paint', 'Unreal Engine Clear Coat shading model', 'glTF KHR_materials_clearcoat', 'Lacquered wood, carbon fibre and varnished props'],
+      promptTip:
+        'Use THREE.MeshPhysicalMaterial with a metallic base (metalness ~0.75, roughness ~0.45) and set clearcoat (0–1) plus clearcoatRoughness (0.02–0.1 for gloss). Light it with a PMREM studio environment so the coat reflects crisp softboxes. Add a flake normalMap for the base only; leave clearcoatNormalMap unset so the lacquer stays smooth.',
+    },
+  },
+  {
+    id: 'pcf-pcss-soft-shadows',
+    shortName: 'Soft Shadows',
+    category: 'shadows',
+    color: '#8B5CF6',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'softness',
+        label: 'Shadow Softness',
+        min: 1,
+        max: 12,
+        step: 0.5,
+        defaultValue: 6,
+        unit: 'px',
+        format: (v) => `${v.toFixed(1)} px`,
+      },
+      {
+        id: 'elevation',
+        label: 'Light Elevation',
+        min: 20,
+        max: 75,
+        step: 1,
+        defaultValue: 42,
+        unit: '°',
+        format: (v) => `${v.toFixed(0)}°`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With filtering OFF every shadow edge is stark, razor-sharp and blocky from the base of the obelisk all the way to its tip. With soft shadows ON the shadow is crisp where the obelisk touches the floor and fans out into a wide, smooth penumbra far away — and the floating rings, which are far from the floor, cast the softest shadows of all.',
+      whyItWorks:
+        'A hard shadow map does one depth comparison per pixel, so each shadow-map texel becomes a visible square. Percentage-Closer Filtering takes many comparisons around the pixel and averages them. PCSS goes further: it first searches for blockers to estimate how far the occluder is from the receiver, then scales the filter radius by that distance (penumbra ≈ distance × light size). That is contact hardening — sharp at the contact point, soft far away — just like a real area light. Receiver-plane depth bias keeps wide kernels from shadowing the floor itself.',
+      tryThis:
+        'Toggle OFF for the hard 1-tap shadow, then ON and raise Shadow Softness from 1 to 12. Lower Light Elevation to 20° to stretch the shadows and widen the far penumbra. Turn X-Ray ON to see the sample kernel rings and the contact-to-penumbra gradient along the shadow.',
+      examples: ['Unreal Engine PCSS / contact shadows', 'Unity HDRP soft shadow filtering quality', 'NVIDIA PCSS in AAA titles', 'three.js PCFShadowMap with shadow.radius'],
+      promptTip:
+        'Use THREE.PCFShadowMap with a multi-tap Vogel-disk kernel (and light.shadow.radius) for soft edges. For contact hardening, add a blocker search that estimates occluder–receiver distance and scale the kernel by it (PCSS), combined with receiver-plane depth bias. Keep shadow.mapSize as high as the budget allows.',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

@@ -29,8 +29,106 @@ export interface PlatformMotion {
 }
 
 export interface Platform extends Rect {
+  /** `ledge` = one-way deck, `bounce` = one-way spring pad that launches the player upward on landing. */
   kind: 'solid' | 'ledge' | 'bounce';
   motion?: PlatformMotion;
+  /** Special interactive role (Affordance scene). `barrier` = solid wall that breaks after `maxHp` strikes. */
+  role?: 'barrier' | 'spring';
+  hp?: number;
+  maxHp?: number;
+  /** Original x of a broken barrier (it is parked off-world while broken, then restored). */
+  homeX?: number;
+  respawn?: number;
+  hitFlash?: number;
+  /** Visual spring compression (0..1) after a launch. */
+  squash?: number;
+}
+
+/** Piecewise-linear ground surface (slope scenes). Points are sorted by x. */
+export interface TerrainSample {
+  /** Surface y at the sampled x. */
+  y: number;
+  /** Unit tangent pointing toward +x. `ty > 0` means the surface falls to the right (downhill → right). */
+  tx: number;
+  ty: number;
+  /** Unit surface normal (points up out of the ground). */
+  nx: number;
+  ny: number;
+  /** Signed surface angle in radians (`atan2(ty, tx)`); 0 = flat. */
+  angle: number;
+}
+
+export function terrainSample(terrain: Vec2[], x: number): TerrainSample {
+  let a = terrain[0];
+  let b = terrain[terrain.length - 1];
+  if (x <= terrain[0].x) {
+    b = terrain[1];
+  } else if (x >= terrain[terrain.length - 1].x) {
+    a = terrain[terrain.length - 2];
+  } else {
+    for (let i = 0; i < terrain.length - 1; i++) {
+      if (x >= terrain[i].x && x <= terrain[i + 1].x) {
+        a = terrain[i];
+        b = terrain[i + 1];
+        break;
+      }
+    }
+  }
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const tx = dx / len;
+  const ty = dy / len;
+  const t = dx === 0 ? 0 : Math.max(0, Math.min(1, (x - a.x) / dx));
+  return { y: a.y + dy * t, tx, ty, nx: ty, ny: -tx, angle: Math.atan2(ty, tx) };
+}
+
+/** Scene-defined attack timeline (frames @60Hz): startup → active (hitbox live) → recovery. */
+export interface AttackAnim {
+  startup: number;
+  active: number;
+  recovery: number;
+  /** While an attack is in progress the player cannot walk or jump (commitment). */
+  lockMovement: boolean;
+}
+
+export type AttackPhase = 'idle' | 'startup' | 'active' | 'recovery';
+
+/** Attack age (ticks) meaning "no attack in progress". */
+export const ATTACK_IDLE_AGE = 9999;
+
+export function attackPhaseOf(p: Pick<PlayerState, 'attackAge' | 'attackStartupF' | 'attackActiveF' | 'attackRecoveryF'>): AttackPhase {
+  const a = p.attackAge;
+  if (a < p.attackStartupF) return 'startup';
+  if (a < p.attackStartupF + p.attackActiveF) return 'active';
+  if (a < p.attackStartupF + p.attackActiveF + p.attackRecoveryF) return 'recovery';
+  return 'idle';
+}
+
+/** Counter-wave / ground-burst hazard armed when the target is struck (Animation Cancelling scene). */
+export interface CounterPulseDef {
+  /** Frames between the hit and the burst going live. */
+  delayFrames: number;
+  /** Frames the burst stays lethal. */
+  activeFrames: number;
+  halfWidth: number;
+  height: number;
+  floorY: number;
+}
+
+export interface PulseState {
+  age: number;
+  /** World x the burst is centred on. */
+  x: number;
+  hit: boolean;
+}
+
+/** Slope-solver parameters handed to the sim by an enabled Slope Handling concept. */
+export interface SlopeSolver {
+  /** 0..1 — ground-stick probe strength. */
+  snap: number;
+  /** Multiplier on ground speed measured along the slope surface. */
+  speedMult: number;
 }
 
 /** Linear ping-pong phase t ∈ [0,1] of a moving platform at a given clock (what OFF feels like). */
@@ -132,6 +230,23 @@ export interface PlayerState {
   jumpCutArmed: boolean;
   /** Visual-only downward offset (px) that decays to 0 — lets step-ups / ledge mantles glide instead of teleporting. */
   stepVisualY: number;
+  /** Ticks since the current attack started (only advanced in scenes with an `attackAnim`). */
+  attackAge: number;
+  attackStartupF: number;
+  attackActiveF: number;
+  attackRecoveryF: number;
+  /** Slope scenes: speed along the surface tangent (px/s, + = toward +x). */
+  tanSpeed: number;
+  /** Slope scenes: true when the feet are in contact with the terrain surface this tick. */
+  onTerrain: boolean;
+  /** Surface sampled under the feet (unit tangent / normal, signed angle in radians). */
+  slopeTx: number;
+  slopeTy: number;
+  groundNx: number;
+  groundNy: number;
+  slopeAngle: number;
+  /** Distance (px) from the feet down to the terrain surface (≥ 0 airborne, < 0 never persists). */
+  groundGap: number;
 }
 
 export interface WorldSnapshot {
@@ -160,6 +275,14 @@ export interface WorldSnapshot {
   platforms: Platform[];
   /** Seconds of moving-platform time elapsed (advances only while unfrozen, scaled by `platformRate`). */
   platformClock: number;
+  /** Live reference to the scene's piecewise-linear ground (slope scenes), else null. */
+  terrain: Vec2[] | null;
+  /** Live reference to the scene's lethal zones (spikes / pits). */
+  dangerZones: (Rect & { role?: 'spikes' })[];
+  /** Active counter-wave hazard (Animation Cancelling scene), else null. */
+  pulse: PulseState | null;
+  /** Lifetime counts of interactive-element uses (Affordance scene). */
+  interactions: { spring: number; barrier: number; spikes: number };
 }
 
 /** Everything a concept needs to re-integrate horizontal velocity for one fixed tick. */
@@ -190,6 +313,16 @@ export type PlatformerEventMap = {
   ledgeSaved: { dy: number; vx: number; x: number; y: number };
   /** Step-up lifted a grounded player over a low obstacle (rise = px climbed). */
   steppedUp: { rise: number; vx: number; x: number; y: number };
+  /** Attack pressed this tick; `ready` is false when the press landed during an unfinished swing. */
+  attackPressed: { ready: boolean };
+  /** A cancel pipeline broke out of attack recovery early (`framesSaved` = recovery frames skipped). */
+  attackCancelled: { framesSaved: number; x: number; y: number };
+  /** The counter-wave burst hit the player. */
+  pulseHit: { x: number; y: number };
+  /** The player landed on a spring pad and was launched. */
+  springBounced: { x: number; y: number };
+  /** A breakable barrier took a hit (`broke` = it shattered). */
+  barrierHit: { broke: boolean; x: number; y: number };
 };
 
 export interface SfxMod {
@@ -222,6 +355,14 @@ export interface PlatformerPipelines {
   platformRate: (base: number, world: WorldSnapshot) => number;
   /** Remaps a moving platform's linear ping-pong phase t ∈ [0,1] to its eased position (identity = linear). */
   platformEase: (t: number, world: WorldSnapshot) => number;
+  /** Attack recovery length in frames for scenes with an `attackAnim`. */
+  attackRecovery: (base: number, world: WorldSnapshot) => number;
+  /** Whether an attack should fire this tick (lets a concept inject buffered presses). */
+  wantAttack: (base: boolean, world: WorldSnapshot) => boolean;
+  /** Whether the current recovery may be cancelled right now. */
+  attackCancel: (base: boolean, world: WorldSnapshot) => boolean;
+  /** Enables the slope solver (null = naive axis-aligned stepping). */
+  slopeSolver: (base: SlopeSolver | null, world: WorldSnapshot) => SlopeSolver | null;
 }
 
 /** Screen-space frame info handed to `renderOverlay` (always-on, independent of X-Ray). */
@@ -280,6 +421,10 @@ export interface PlatformerConceptModule<S extends object = Record<string, unkno
     stepHeight: (px: number, ctx: ConceptRuntimeContext<S>) => number;
     platformRate: (mult: number, ctx: ConceptRuntimeContext<S>) => number;
     platformEase: (t: number, ctx: ConceptRuntimeContext<S>) => number;
+    attackRecovery: (frames: number, ctx: ConceptRuntimeContext<S>) => number;
+    wantAttack: (want: boolean, ctx: ConceptRuntimeContext<S>) => boolean;
+    attackCancel: (can: boolean, ctx: ConceptRuntimeContext<S>) => boolean;
+    slopeSolver: (base: SlopeSolver | null, ctx: ConceptRuntimeContext<S>) => SlopeSolver | null;
   }>;
   /**
    * Always-on screen-space overlay drawn on top of the finished world (before the HUD labels),

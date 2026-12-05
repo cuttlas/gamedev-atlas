@@ -1,5 +1,314 @@
-import { WORLD_HEIGHT } from './level';
+import type { Platform, Vec2, WorldSnapshot } from './api';
+import { WORLD_HEIGHT, type SceneDef } from './level';
 import type { PlatformerSim } from './sim';
+
+/** Solid hillside polygon + glowing top trim for slope scenes. */
+function drawTerrain(ctx: CanvasRenderingContext2D, terrain: Vec2[], camX: number, viewW: number) {
+  const x0 = camX - 20;
+  const x1 = camX + viewW + 20;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(terrain[0].x, WORLD_HEIGHT + 260);
+  for (const pt of terrain) ctx.lineTo(pt.x, pt.y);
+  ctx.lineTo(terrain[terrain.length - 1].x, WORLD_HEIGHT + 260);
+  ctx.closePath();
+  ctx.fillStyle = '#1B1B22';
+  ctx.fill();
+
+  // Subtle vertical panel lines, clipped to the hill body
+  ctx.save();
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+  ctx.lineWidth = 1;
+  for (let tx = Math.floor(x0 / 36) * 36; tx < x1; tx += 36) {
+    ctx.beginPath();
+    ctx.moveTo(tx, 0);
+    ctx.lineTo(tx, WORLD_HEIGHT + 260);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(terrain[0].x, terrain[0].y);
+  for (const pt of terrain) ctx.lineTo(pt.x, pt.y);
+  ctx.strokeStyle = '#050507';
+  ctx.lineWidth = 12;
+  ctx.stroke();
+  ctx.strokeStyle = '#34D399';
+  ctx.lineWidth = 8;
+  ctx.stroke();
+  ctx.strokeStyle = '#A7F3D0';
+  ctx.lineWidth = 2.5;
+  ctx.translate(0, -2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Counter-wave telegraph + burst (Animation Cancelling scene). */
+function drawPulse(ctx: CanvasRenderingContext2D, scene: SceneDef, world: WorldSnapshot) {
+  const cp = scene.counterPulse;
+  const pulse = world.pulse;
+  if (!cp || !pulse) return;
+  const x = pulse.x - cp.halfWidth;
+  const y = cp.floorY - cp.height;
+  const w = cp.halfWidth * 2;
+  const burstEnd = cp.delayFrames + cp.activeFrames;
+  ctx.save();
+  if (pulse.age < cp.delayFrames) {
+    const t = pulse.age / cp.delayFrames;
+    ctx.fillStyle = `rgba(255, 51, 102, ${0.1 + t * 0.28})`;
+    ctx.fillRect(x, cp.floorY - cp.height * t, w, cp.height * t);
+    ctx.strokeStyle = `rgba(255, 51, 102, ${0.45 + 0.45 * Math.abs(Math.sin(world.time * 22))})`;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.strokeRect(x, y, w, cp.height);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#FF3366';
+    ctx.font = '700 11px "JetBrains Mono", monospace';
+    ctx.fillText(`COUNTER-WAVE  T-${cp.delayFrames - pulse.age}f`, pulse.x - 62, y - 8);
+  } else if (pulse.age < burstEnd) {
+    // Live burst: jagged crest of fire columns across the whole zone
+    ctx.fillStyle = 'rgba(255, 51, 102, 0.55)';
+    ctx.fillRect(x, y, w, cp.height);
+    ctx.fillStyle = '#FF3366';
+    const step = 14;
+    for (let cx = x; cx < x + w; cx += step) {
+      const jag = 10 + ((Math.floor(cx / step) * 37 + Math.floor(world.time * 30) * 11) % 18);
+      ctx.beginPath();
+      ctx.moveTo(cx, y);
+      ctx.lineTo(cx + step / 2, y - jag);
+      ctx.lineTo(cx + step, y);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#FFD426';
+    ctx.fillRect(x, cp.floorY - 8, w, 8);
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, y, w, cp.height);
+  } else {
+    const fade = Math.max(0, 1 - (pulse.age - burstEnd) / 10);
+    ctx.fillStyle = `rgba(255, 51, 102, ${0.35 * fade})`;
+    ctx.fillRect(x, y, w, cp.height);
+  }
+  ctx.restore();
+}
+
+const GREY_FILL = '#34343C';
+const GREY_TOP = '#4C4C57';
+
+/** Flat, signifier-free block — what every interactive element looks like with Affordance OFF. */
+function drawGreyBlock(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, alpha: number) {
+  if (alpha <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = GREY_FILL;
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = GREY_TOP;
+  ctx.fillRect(x, y, w, Math.min(4, h));
+  ctx.strokeStyle = '#050507';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(x, y, w, h);
+  ctx.restore();
+}
+
+/**
+ * Affordance scene elements. `clarity` ∈ [0,1] cross-fades from identical grey blocks (0) to unmistakable
+ * game-design signifiers (1): coiled amber spring + rising chevrons, glowing fissures, red-striped spike teeth.
+ */
+function drawAffordanceElements(ctx: CanvasRenderingContext2D, scene: SceneDef, world: WorldSnapshot, clarity: number) {
+  const t = world.time;
+  const grey = 1 - clarity * 0.96;
+
+  for (const pl of scene.platforms) {
+    if (pl.role === 'spring') {
+      drawGreyBlock(ctx, pl.x, pl.y, pl.w, pl.h, grey);
+      if (clarity > 0.01) drawSpring(ctx, pl, t, clarity);
+    } else if (pl.role === 'barrier' && pl.x >= 0) {
+      drawGreyBlock(ctx, pl.x, pl.y, pl.w, pl.h, grey);
+      if (clarity > 0.01) drawBarrier(ctx, pl, t, clarity);
+    } else if (pl.role === 'barrier' && pl.homeX !== undefined) {
+      // Broken: faint outline where it will regrow
+      ctx.save();
+      ctx.strokeStyle = 'rgba(200, 200, 215, 0.22)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 5]);
+      ctx.strokeRect(pl.homeX + 2, pl.y + 2, pl.w - 4, pl.h - 4);
+      ctx.restore();
+    }
+  }
+  for (const dz of scene.dangerZones ?? []) {
+    if (dz.role !== 'spikes') continue;
+    drawGreyBlock(ctx, dz.x, dz.y, dz.w, dz.h, grey);
+    if (clarity > 0.01) drawSpikes(ctx, dz.x, dz.y, dz.w, dz.h, t, clarity);
+  }
+}
+
+function drawSpring(ctx: CanvasRenderingContext2D, pl: Platform, t: number, clarity: number) {
+  const squash = pl.squash ?? 0;
+  const bob = Math.sin(t * 6) * 1.2 * (1 - squash);
+  const plateY = pl.y + 2 + squash * 5 + bob;
+  const baseY = pl.y + pl.h - 3;
+  ctx.save();
+  ctx.globalAlpha = clarity;
+  // Warm glow pool
+  const glow = ctx.createRadialGradient(pl.x + pl.w / 2, pl.y, 2, pl.x + pl.w / 2, pl.y, 56);
+  glow.addColorStop(0, 'rgba(245, 158, 11, 0.38)');
+  glow.addColorStop(1, 'rgba(245, 158, 11, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(pl.x - 40, pl.y - 56, pl.w + 80, 70);
+  // Base plate
+  ctx.fillStyle = '#92400E';
+  ctx.fillRect(pl.x + 2, baseY, pl.w - 4, 3);
+  // Coil
+  ctx.strokeStyle = '#FBBF24';
+  ctx.lineWidth = 3;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  const coils = 4;
+  const cx0 = pl.x + 10;
+  const cx1 = pl.x + pl.w - 10;
+  ctx.moveTo(cx0, baseY);
+  for (let i = 0; i < coils; i++) {
+    const a = cx0 + ((cx1 - cx0) * (i + 0.5)) / coils;
+    const b = cx0 + ((cx1 - cx0) * (i + 1)) / coils;
+    ctx.lineTo(a, i % 2 === 0 ? plateY + 4 : baseY - 1);
+    ctx.lineTo(b, i % 2 === 0 ? baseY - 1 : plateY + 4);
+  }
+  ctx.stroke();
+  // Top plate
+  ctx.fillStyle = '#F59E0B';
+  ctx.fillRect(pl.x, plateY, pl.w, 4);
+  ctx.fillStyle = '#FDE68A';
+  ctx.fillRect(pl.x + 2, plateY, pl.w - 4, 1.5);
+  ctx.strokeStyle = '#050507';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(pl.x, plateY, pl.w, 4);
+  // Rising upward chevrons
+  const cxm = pl.x + pl.w / 2;
+  for (let k = 0; k < 3; k++) {
+    const phase = (t * 1.4 + k / 3) % 1;
+    const cy = pl.y - 8 - phase * 40;
+    ctx.globalAlpha = clarity * Math.sin(phase * Math.PI) * 0.95;
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cxm - 11, cy + 6);
+    ctx.lineTo(cxm, cy - 4);
+    ctx.lineTo(cxm + 11, cy + 6);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawBarrier(ctx: CanvasRenderingContext2D, pl: Platform, t: number, clarity: number) {
+  const hp = pl.hp ?? 3;
+  const maxHp = pl.maxHp ?? 3;
+  const damage = 1 - hp / maxHp; // 0 fresh … ~0.67 nearly broken
+  const pulse = 0.6 + 0.4 * Math.sin(t * 3.2);
+  ctx.save();
+  ctx.globalAlpha = clarity;
+  // Cracked masonry body
+  ctx.fillStyle = '#6B4A35';
+  ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+  ctx.lineWidth = 1.5;
+  for (let by = pl.y + 20; by < pl.y + pl.h; by += 20) {
+    ctx.beginPath();
+    ctx.moveTo(pl.x, by);
+    ctx.lineTo(pl.x + pl.w, by);
+    ctx.stroke();
+  }
+  // Glowing fissures — more and wider as it takes damage
+  const cx = pl.x + pl.w / 2;
+  const crack: [number, number][] = [
+    [0, 0.05], [-0.18, 0.2], [0.14, 0.34], [-0.1, 0.5], [0.2, 0.66], [-0.14, 0.82], [0.04, 0.97],
+  ];
+  const drawCrack = (offX: number, width: number, color: string) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineJoin = 'miter';
+    ctx.beginPath();
+    crack.forEach(([dx, fy], i) => {
+      const px = cx + dx * pl.w + offX;
+      const py = pl.y + fy * pl.h;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+  };
+  drawCrack(0, 5 + damage * 5, `rgba(255, 140, 40, ${0.28 * pulse})`);
+  drawCrack(0, 2 + damage * 2.5, `rgba(255, 190, 70, ${0.7 + 0.3 * pulse})`);
+  drawCrack(0, 0.9, '#FFF1B8');
+  if (damage > 0.3) {
+    drawCrack(-7, 1.6, `rgba(255, 190, 70, ${0.55 * pulse})`);
+  }
+  if (damage > 0.6) {
+    drawCrack(7, 1.6, `rgba(255, 190, 70, ${0.55 * pulse})`);
+  }
+  if ((pl.hitFlash ?? 0) > 0) {
+    ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1, (pl.hitFlash ?? 0) * 6)})`;
+    ctx.fillRect(pl.x, pl.y, pl.w, pl.h);
+  }
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = '#050507';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(pl.x, pl.y, pl.w, pl.h);
+  ctx.restore();
+}
+
+function drawSpikes(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, t: number, clarity: number) {
+  ctx.save();
+  ctx.globalAlpha = clarity;
+  // Red/black hazard base band
+  const bandH = 7;
+  ctx.fillStyle = '#FF3366';
+  ctx.fillRect(x, y + h - bandH, w, bandH);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y + h - bandH, w, bandH);
+  ctx.clip();
+  ctx.fillStyle = '#12121A';
+  for (let sx = x - 14; sx < x + w + 14; sx += 14) {
+    ctx.beginPath();
+    ctx.moveTo(sx, y + h);
+    ctx.lineTo(sx + 5, y + h);
+    ctx.lineTo(sx + 12, y + h - bandH);
+    ctx.lineTo(sx + 7, y + h - bandH);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+  // Sharp teeth with stripes
+  const toothW = 13;
+  const n = Math.floor(w / toothW);
+  const tw = w / n;
+  for (let i = 0; i < n; i++) {
+    const tx = x + i * tw;
+    const tipPulse = 0.5 + 0.5 * Math.sin(t * 4 + i * 0.9);
+    ctx.beginPath();
+    ctx.moveTo(tx, y + h - bandH);
+    ctx.lineTo(tx + tw / 2, y - 2);
+    ctx.lineTo(tx + tw, y + h - bandH);
+    ctx.closePath();
+    ctx.fillStyle = i % 2 === 0 ? '#E11D48' : '#FF3366';
+    ctx.fill();
+    ctx.strokeStyle = '#050507';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    // Glint on the tip
+    ctx.fillStyle = `rgba(255, 255, 255, ${0.35 + tipPulse * 0.55})`;
+    ctx.fillRect(tx + tw / 2 - 1, y, 2, 4);
+  }
+  // Warning glow above the strip
+  const glow = ctx.createLinearGradient(0, y - 22, 0, y);
+  glow.addColorStop(0, 'rgba(255, 51, 102, 0)');
+  glow.addColorStop(1, `rgba(255, 51, 102, ${0.16 + 0.1 * Math.sin(t * 5)})`);
+  ctx.fillStyle = glow;
+  ctx.fillRect(x, y - 22, w, 22);
+  ctx.restore();
+}
 
 export interface RenderOptions {
   width: number;
@@ -118,9 +427,12 @@ export function renderPlatformer(
     }
   }
 
+  if (scene.terrain) drawTerrain(ctx, scene.terrain, camX, viewWorldW);
+
   // Danger pit hazard stripes (Coyote Gap)
   if (scene.dangerZones) {
     for (const dz of scene.dangerZones) {
+      if (dz.role === 'spikes') continue; // drawn by the Affordance element pass
       ctx.fillStyle = 'rgba(255, 51, 102, 0.14)';
       ctx.fillRect(dz.x, dz.y + 12, dz.w, dz.h - 12);
 
@@ -149,6 +461,7 @@ export function renderPlatformer(
   // Chunky video-game platforms with bold ink outlines & glowing top trim
   for (const plat of scene.platforms) {
     if (plat.x < 0 || plat.x >= scene.worldWidth) continue; // skip invisible boundary walls
+    if (plat.role) continue; // interactive elements are drawn by the Affordance pass
 
     if (plat.kind === 'ledge') {
       // Floating deck
@@ -188,6 +501,15 @@ export function renderPlatformer(
       ctx.strokeRect(plat.x, plat.y, plat.w, plat.h);
     }
   }
+
+  // Affordance scene: spring / barrier / spikes cross-fade from grey blocks to real signifiers
+  if (scene.id === 'affordance') {
+    const aff = sim.runtimes.get('affordance');
+    const clarity = aff && aff.enabled ? Math.max(0, Math.min(1, (aff.params.clarity ?? 100) / 100)) : 0;
+    drawAffordanceElements(ctx, scene, world, clarity);
+  }
+
+  drawPulse(ctx, scene, world);
 
   // Crates (juicy stylized arcade crates!)
   for (const c of world.crates) {
@@ -293,6 +615,8 @@ export function renderPlatformer(
 
   ctx.save();
   ctx.translate(p.x + p.w / 2, p.y + p.h + p.stepVisualY);
+  // Slope scenes: lean the hero onto the surface so the feet sit flush on the incline
+  if (p.grounded && p.onTerrain && p.slopeAngle !== 0) ctx.rotate(p.slopeAngle);
   ctx.scale(s.x, s.y);
 
   // Ground shadow

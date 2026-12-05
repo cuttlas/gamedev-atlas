@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 export interface Diorama3DStageProps {
   conceptId: string;
@@ -96,6 +97,24 @@ const SCENE_META: Record<string, { code: string; title: string; hint: string; ac
     hint: 'Toggle OFF for a pinpoint bulb — resize the Panel Width and watch the floor highlight stretch (X-Ray draws the quad, normal & falloff rings)',
     accent: '#FACC15',
   },
+  'shadow-bias-acne-peter-panning': {
+    code: 'SCENE · SHADOW BIAS',
+    title: 'ACNE vs PETER PANNING',
+    hint: 'Toggle OFF for zebra-stripe shadow acne — then push Depth / Normal Bias too high and watch the shadow detach from the plinth (X-Ray: seam ring + texel grid)',
+    accent: '#8B5CF6',
+  },
+  'clear-coat': {
+    code: 'SCENE · CLEAR COAT',
+    title: 'LACQUERED SHOWROOM PAINT',
+    hint: 'Toggle OFF for one satin lobe — ON adds a razor-sharp lacquer lobe (X-Ray: base lobe, coat lobe & Fresnel boost)',
+    accent: '#EC4899',
+  },
+  'pcf-pcss-soft-shadows': {
+    code: 'SCENE · SOFT SHADOWS',
+    title: 'OBELISK CONTACT HARDENING',
+    hint: 'Toggle OFF for a 1-tap hard shadow — ON adds PCF/PCSS filtering: crisp at the base, soft far away (X-Ray: kernel rings + penumbra gradient)',
+    accent: '#8B5CF6',
+  },
 };
 
 const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
@@ -108,6 +127,9 @@ const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
   vignetting: { radius: 8.8, targetY: 1.6 },
   'bloom-glare': { radius: 10.5, targetY: 2.0 },
   'chromatic-aberration': { radius: 9.5, targetY: 1.8 },
+  'shadow-bias-acne-peter-panning': { radius: 9.2, targetY: 0.9 },
+  'clear-coat': { radius: 9.8, targetY: 1.1 },
+  'pcf-pcss-soft-shadows': { radius: 13.5, targetY: 1.8 },
 };
 
 const FSQ_VERT = `
@@ -207,13 +229,68 @@ function acesGray(v: number, exposure: number): number {
   return Math.max(0, Math.min(1, a / b));
 }
 
+function disposeMaterial(m: THREE.Material) {
+  // Free every texture the material owns (maps, normal maps, ShaderMaterial uniform textures)
+  for (const v of Object.values(m)) {
+    if (v && (v as THREE.Texture).isTexture) (v as THREE.Texture).dispose();
+  }
+  const uniforms = (m as THREE.ShaderMaterial).uniforms;
+  if (uniforms) {
+    for (const k of Object.keys(uniforms)) {
+      const val = uniforms[k]?.value as THREE.Texture | undefined;
+      if (val && val.isTexture) val.dispose();
+    }
+  }
+  m.dispose();
+}
+
 function disposeObject(root: THREE.Object3D) {
   root.traverse((obj) => {
     const o = obj as THREE.Mesh;
     o.geometry?.dispose();
-    if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
-    else o.material?.dispose();
+    if (Array.isArray(o.material)) o.material.forEach(disposeMaterial);
+    else if (o.material) disposeMaterial(o.material);
+    // Release shadow-map render targets owned by lights
+    (obj as THREE.DirectionalLight).shadow?.dispose();
   });
+}
+
+/** Canvas-backed HUD label drawn in the screen-space overlay pass (texture freed by disposeObject). */
+function createLabelSprite(width: number, height: number) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 720;
+  canvas.height = Math.round((720 * height) / width);
+  const ctx = canvas.getContext('2d');
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, height),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, toneMapped: false })
+  );
+  let last = '';
+  const setText = (lines: string[], color: string) => {
+    const key = color + '|' + lines.join('|');
+    if (!ctx || key === last) return;
+    last = key;
+    const W = canvas.width;
+    const H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(5,5,8,0.82)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, W - 4, H - 4);
+    ctx.fillStyle = color;
+    ctx.textBaseline = 'middle';
+    const rowH = H / lines.length;
+    lines.forEach((ln, i) => {
+      ctx.font = `${i === 0 ? 'bold 44px' : '30px'} ui-monospace, Menlo, Consolas, monospace`;
+      ctx.fillStyle = i === 0 ? color : '#c9c9d6';
+      ctx.fillText(ln, 24, rowH * (i + 0.5));
+    });
+    tex.needsUpdate = true;
+  };
+  return { mesh, setText };
 }
 
 function createStudioEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
@@ -419,6 +496,7 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
     let renderFrame: (() => void) | null = null;
     let resizePost: (pw: number, ph: number) => void = () => {};
     let disposePost: () => void = () => {};
+    let disposeExtra: () => void = () => {};
     let autoOrbit = true;
     let placeCamera: (() => void) | null = null;
     const postSize = new THREE.Vector2(0, 0);
@@ -2497,6 +2575,658 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         }
         return `PointLight · AREA ≈ 0 m² · I ${(inten * 7).toFixed(0)} cd · SPREAD ~0° (pinpoint)`;
       };
+    } else if (conceptId === 'shadow-bias-acne-peter-panning') {
+      scene.environment = null;
+      scene.background = new THREE.Color(0x07070b);
+      floorGrid.visible = false;
+      hemi.intensity = 0.3;
+      // Nearest-compare map: each texel is a crisp step, so acne reads as hard zebra stripes
+      renderer.shadowMap.type = THREE.BasicShadowMap;
+
+      const SM = 1024;
+      const EXT = 5.5;
+      const NEAR = 2;
+      const FAR = 31;
+      const RANGE = FAR - NEAR; // metres spanned by the 0..1 shadow depth
+      const TEXEL = (2 * EXT) / SM; // metres per shadow texel in the light plane
+      const ELEV = (32 * Math.PI) / 180; // slightly grazing light
+      const DIST = 14;
+      const FLOOR_R = 4.8;
+
+      keyLight.color.set(0xfff4e6);
+      keyLight.intensity = 2.8;
+      keyLight.shadow.mapSize.set(SM, SM);
+      const sc = keyLight.shadow.camera;
+      sc.left = -EXT;
+      sc.right = EXT;
+      sc.top = EXT;
+      sc.bottom = -EXT;
+      sc.near = NEAR;
+      sc.far = FAR;
+      sc.updateProjectionMatrix();
+
+      // FrontSide shadow pass stores the lit surface itself (classic acne setup) — back-face
+      // rendering would hide most of the artifact on closed meshes.
+      const mk = (color: number, rough: number) => {
+        const m = new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0.02 });
+        m.shadowSide = THREE.FrontSide;
+        return m;
+      };
+
+      const floor = new THREE.Mesh(new THREE.CircleGeometry(FLOOR_R, 96), mk(0xd7d8e0, 0.65));
+      floor.rotation.x = -Math.PI / 2;
+      floor.castShadow = true;
+      floor.receiveShadow = true;
+      scene.add(floor);
+
+      const sphere = new THREE.Mesh(new THREE.SphereGeometry(1.15, 96, 64), mk(0xe6e2ea, 0.45));
+      sphere.position.set(-1.9, 1.15, 0.5);
+      sphere.castShadow = true;
+      sphere.receiveShadow = true;
+      scene.add(sphere);
+
+      const PLINTH = 1.7;
+      const plinth = new THREE.Mesh(new RoundedBoxGeometry(PLINTH, 1.3, PLINTH, 5, 0.1), mk(0x8b5cf6, 0.5));
+      plinth.position.set(1.8, 0.65, -0.4);
+      plinth.rotation.y = 0.35;
+      plinth.castShadow = true;
+      plinth.receiveShadow = true;
+      scene.add(plinth);
+
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 1.7, 24), mk(0xf5b82e, 0.4));
+      post.position.set(0.0, 0.85, 2.1);
+      post.castShadow = true;
+      post.receiveShadow = true;
+      scene.add(post);
+
+      // X-Ray: contact-seam rings at the base of every caster
+      const seamMat = new THREE.LineBasicMaterial({ color: 0x22d3ee, depthTest: false, transparent: true });
+      const seams = new THREE.Group();
+      const half = PLINTH / 2 + 0.04;
+      const seamSquare = new THREE.LineLoop(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(-half, 0, -half),
+          new THREE.Vector3(half, 0, -half),
+          new THREE.Vector3(half, 0, half),
+          new THREE.Vector3(-half, 0, half),
+        ]),
+        seamMat
+      );
+      seamSquare.position.set(plinth.position.x, 0.03, plinth.position.z);
+      seamSquare.rotation.y = plinth.rotation.y;
+      seams.add(seamSquare);
+      const circlePts = (r: number) =>
+        Array.from({ length: 48 }, (_, i) => new THREE.Vector3(Math.cos((i / 48) * Math.PI * 2) * r, 0, Math.sin((i / 48) * Math.PI * 2) * r));
+      const seamPost = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(circlePts(0.2)), seamMat);
+      seamPost.position.set(post.position.x, 0.03, post.position.z);
+      seams.add(seamPost);
+      const seamSphere = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(circlePts(0.32)), seamMat);
+      seamSphere.position.set(sphere.position.x, 0.03, sphere.position.z);
+      seams.add(seamSphere);
+      seams.renderOrder = 5;
+      scene.add(seams);
+
+      // X-Ray: light-space shadow-texel grid (every 16 texels) projected onto the floor
+      const gridU = {
+        uShadowMatrix: { value: new THREE.Matrix4() },
+        uSize: { value: SM },
+        uCell: { value: 16 },
+      };
+      const texelGrid = new THREE.Mesh(
+        new THREE.CircleGeometry(FLOOR_R, 96),
+        new THREE.ShaderMaterial({
+          uniforms: gridU,
+          transparent: true,
+          depthWrite: false,
+          vertexShader: `
+            varying vec3 vW;
+            void main() {
+              vec4 w = modelMatrix * vec4(position, 1.0);
+              vW = w.xyz;
+              gl_Position = projectionMatrix * viewMatrix * w;
+            }
+          `,
+          fragmentShader: `
+            uniform mat4 uShadowMatrix;
+            uniform float uSize;
+            uniform float uCell;
+            varying vec3 vW;
+            void main() {
+              vec4 sc = uShadowMatrix * vec4(vW, 1.0);
+              vec2 uv = sc.xy / sc.w * uSize / uCell;
+              vec2 fw = max(fwidth(uv), vec2(1e-5));
+              vec2 g = abs(fract(uv - 0.5) - 0.5) / fw;
+              float line = 1.0 - min(min(g.x, g.y), 1.0);
+              float fade = 1.0 - smoothstep(0.3, 0.6, max(fw.x, fw.y));
+              float a = line * fade * 0.6;
+              if (a < 0.01) discard;
+              gl_FragColor = vec4(0.13, 0.83, 0.93, a);
+            }
+          `,
+        })
+      );
+      texelGrid.rotation.x = -Math.PI / 2;
+      texelGrid.position.y = 0.02;
+      texelGrid.renderOrder = 4;
+      scene.add(texelGrid);
+
+      // X-Ray: live diagnostic label (screen-space overlay)
+      overlayScene = new THREE.Scene();
+      const diag = createLabelSprite(1.05, 0.3);
+      overlayScene.add(diag.mesh);
+      layoutOverlay = (aspect) => diag.mesh.position.set(aspect - 0.6, 0.78, 0);
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const db = on ? (p.depthBias ?? -0.0006) : 0;
+        const nb = on ? (p.normalBias ?? 0.025) : 0;
+        keyLight.shadow.bias = db;
+        keyLight.shadow.normalBias = nb;
+
+        // Drifting light so the stripes visibly crawl
+        const az = 0.75 + Math.sin(t * 0.45) * 0.28;
+        keyLight.position.set(
+          Math.cos(ELEV) * Math.cos(az) * DIST,
+          Math.sin(ELEV) * DIST,
+          Math.cos(ELEV) * Math.sin(az) * DIST
+        );
+        keyLight.updateMatrixWorld();
+        keyLight.target.updateMatrixWorld();
+        keyLight.shadow.updateMatrices(keyLight);
+        gridU.uShadowMatrix.value.copy(keyLight.shadow.matrix);
+
+        // Shift of the compared depth along the light ray (m) vs what the texel slope demands
+        const cosN = Math.sin(ELEV); // floor normal · light direction
+        const cover = -db * RANGE + nb * cosN;
+        const required = TEXEL / Math.tan(ELEV); // texel × tan(angle between normal and light)
+        const gap = Math.max(0, cover) * Math.cos(ELEV); // contact detachment on the floor (m)
+        let status: 'ACNE' | 'CALIBRATED' | 'PETER PANNING' = 'CALIBRATED';
+        if (!on || cover < required) status = 'ACNE';
+        else if (gap > 0.05) status = 'PETER PANNING';
+        const artifact = status === 'ACNE' ? 'Acne' : status === 'PETER PANNING' ? 'Detached' : 'Clean';
+
+        seams.visible = xOn;
+        texelGrid.visible = xOn;
+        diag.mesh.visible = xOn;
+        if (xOn) {
+          const color = status === 'ACNE' ? '#f87171' : status === 'CALIBRATED' ? '#4ade80' : '#fbbf24';
+          diag.setText(
+            [status, `shift ${(cover * 100).toFixed(1)} cm · need ${(required * 100).toFixed(1)} cm`, `contact gap ${(gap * 100).toFixed(1)} cm`],
+            color
+          );
+        }
+        return `Depth Bias ${db.toFixed(4)} · Normal Bias ${nb.toFixed(3)} · Artifact ${artifact}${gap > 0.005 ? ` (gap ${(gap * 100).toFixed(1)} cm)` : ''}`;
+      };
+    } else if (conceptId === 'clear-coat') {
+      scene.background = new THREE.Color(0x07070b);
+      floorGrid.visible = false;
+      hemi.visible = false;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+
+      const iblRT = createIblEnvironment(renderer);
+      scene.environment = iblRT.texture;
+      disposeExtra = () => iblRT.dispose();
+
+      // Warm key (casts the contact shadows) + cool cyan rim
+      keyLight.color.set(0xffc98a);
+      keyLight.intensity = 1.5;
+      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.02;
+      const rim = new THREE.DirectionalLight(0x22d3ee, 2.4);
+      rim.position.set(-6, 3.5, -5);
+      scene.add(rim);
+
+      const floor = new THREE.Mesh(
+        new THREE.CircleGeometry(9, 64),
+        new THREE.MeshStandardMaterial({ color: 0x14141c, roughness: 0.4, metalness: 0.2 })
+      );
+      floor.rotation.x = -Math.PI / 2;
+      floor.receiveShadow = true;
+      scene.add(floor);
+
+      // Procedural metallic-flake normal map: random micro-facets under the lacquer
+      const FLAKE = 256;
+      const flakeData = new Uint8Array(FLAKE * FLAKE * 4);
+      let seed = 1337;
+      const rnd = () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+      for (let i = 0; i < FLAKE * FLAKE; i++) {
+        const nx = (rnd() - 0.5) * 1.1;
+        const ny = (rnd() - 0.5) * 1.1;
+        const nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
+        flakeData[i * 4] = Math.round((nx * 0.5 + 0.5) * 255);
+        flakeData[i * 4 + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+        flakeData[i * 4 + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+        flakeData[i * 4 + 3] = 255;
+      }
+      const flakeTex = new THREE.DataTexture(flakeData, FLAKE, FLAKE, THREE.RGBAFormat);
+      flakeTex.wrapS = THREE.RepeatWrapping;
+      flakeTex.wrapT = THREE.RepeatWrapping;
+      flakeTex.repeat.set(6, 6);
+      flakeTex.magFilter = THREE.LinearFilter;
+      flakeTex.minFilter = THREE.LinearMipmapLinearFilter;
+      flakeTex.generateMipmaps = true;
+      flakeTex.needsUpdate = true;
+
+      // X-Ray: analytic two-lobe visualisation (GGX base lobe, GGX coat lobe, Schlick Fresnel boost)
+      const keyDir = new THREE.Vector3();
+      const rimDir = new THREE.Vector3();
+      const makeXray = (hex: number) =>
+        new THREE.ShaderMaterial({
+          uniforms: {
+            uBase: { value: new THREE.Color(hex) },
+            uCoat: { value: 1 },
+            uBaseRough: { value: 0.45 },
+            uCoatRough: { value: 0.05 },
+            uKeyDir: { value: keyDir },
+            uRimDir: { value: rimDir },
+          },
+          side: THREE.DoubleSide,
+          vertexShader: `
+            varying vec3 vN;
+            varying vec3 vP;
+            void main() {
+              vec4 w = modelMatrix * vec4(position, 1.0);
+              vP = w.xyz;
+              vN = normalize(mat3(modelMatrix) * normal);
+              gl_Position = projectionMatrix * viewMatrix * w;
+            }
+          `,
+          fragmentShader: `
+            uniform vec3 uBase;
+            uniform float uCoat;
+            uniform float uBaseRough;
+            uniform float uCoatRough;
+            uniform vec3 uKeyDir;
+            uniform vec3 uRimDir;
+            varying vec3 vN;
+            varying vec3 vP;
+            // GGX D normalised to its peak so the lobe WIDTH is what you see
+            float lobe(vec3 N, vec3 V, vec3 L, float rough) {
+              vec3 H = normalize(L + V);
+              float a2 = pow(max(rough * rough, 0.0008), 2.0);
+              float nh = max(dot(N, H), 0.0);
+              float d = nh * nh * (a2 - 1.0) + 1.0;
+              float dn = (a2 / d) * (a2 / d);
+              return dn * step(0.0, dot(N, L));
+            }
+            void main() {
+              vec3 N = normalize(vN);
+              vec3 V = normalize(cameraPosition - vP);
+              if (dot(N, V) < 0.0) N = -N;
+              float nv = max(dot(N, V), 0.0);
+              float F = 0.04 + 0.96 * pow(1.0 - nv, 5.0); // Schlick, clearcoat IOR 1.5
+              float coatF = F * uCoat;
+              float baseL = max(lobe(N, V, uKeyDir, uBaseRough), lobe(N, V, uRimDir, uBaseRough) * 0.8);
+              float coatL = max(lobe(N, V, uKeyDir, uCoatRough), lobe(N, V, uRimDir, uCoatRough));
+              vec3 col = uBase * (0.1 + 0.2 * max(dot(N, uKeyDir), 0.0));
+              col += vec3(0.2, 0.45, 1.0) * pow(baseL, 0.7) * (1.0 - coatF);        // broad base lobe (blue)
+              col += vec3(1.0, 0.18, 0.62) * coatF * 1.6;                           // grazing Fresnel boost (magenta)
+              col += vec3(1.0) * pow(coatL, 0.2) * step(0.001, uCoat) * (0.35 + 0.65 * uCoat); // sharp coat lobe (white)
+              gl_FragColor = vec4(col, 1.0);
+            }
+          `,
+        });
+
+      const crimson = new THREE.MeshPhysicalMaterial({
+        color: 0x9b1230,
+        metalness: 0.75,
+        roughness: 0.45,
+        clearcoat: 1,
+        clearcoatRoughness: 0.05,
+        normalMap: flakeTex,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        side: THREE.DoubleSide,
+      });
+      const cobalt = crimson.clone();
+      cobalt.color.set(0x1c3fae);
+
+      const items: Array<{ mesh: THREE.Mesh; paint: THREE.MeshPhysicalMaterial; xray: THREE.ShaderMaterial }> = [];
+      const addItem = (geo: THREE.BufferGeometry, paint: THREE.MeshPhysicalMaterial, hex: number) => {
+        const xray = makeXray(hex);
+        const mesh = new THREE.Mesh(geo, paint);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        scene.add(mesh);
+        items.push({ mesh, paint, xray });
+        return mesh;
+      };
+
+      // Sculpted bonnet: curved hood with a raised centre power-bulge
+      const hoodGeo = new THREE.PlaneGeometry(4.6, 2.8, 120, 64);
+      const hp = hoodGeo.getAttribute('position');
+      for (let i = 0; i < hp.count; i++) {
+        const u = hp.getX(i) / 2.3;
+        const v = hp.getY(i) / 1.4;
+        const dome = Math.pow(Math.max(0, 1 - u * u), 0.75);
+        const h = 0.85 * dome * (1 - 0.38 * v * v) + 0.16 * Math.exp(-(u * u) / 0.045) * (1 - 0.4 * v * v);
+        hp.setZ(i, h);
+      }
+      hoodGeo.rotateX(-Math.PI / 2);
+      hoodGeo.computeVertexNormals();
+      const hood = addItem(hoodGeo, crimson, 0x9b1230);
+      hood.position.set(0, 1.0, -0.8);
+
+      const flakeSpheres: Array<[number, number, number, number, boolean]> = [
+        [-2.6, 0.6, 1.9, 0.6, false],
+        [-0.9, 0.42, 2.6, 0.42, true],
+        [1.2, 0.72, 2.0, 0.72, false],
+      ];
+      for (const [x, y, z, r, blue] of flakeSpheres) {
+        const m = addItem(new THREE.SphereGeometry(r, 72, 48), blue ? cobalt : crimson, blue ? 0x1c3fae : 0x9b1230);
+        m.position.set(x, y, z);
+      }
+      const knot = addItem(new THREE.TorusKnotGeometry(0.5, 0.17, 160, 24), cobalt, 0x1c3fae);
+      knot.position.set(3.1, 0.95, 0.4);
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const coat = on ? (p.coat ?? 1) : 0;
+        const coatR = p.coatRoughness ?? 0.05;
+        keyDir.copy(keyLight.position).normalize();
+        rimDir.copy(rim.position).normalize();
+        for (const it of items) {
+          it.paint.clearcoat = coat;
+          it.paint.clearcoatRoughness = coatR;
+          it.xray.uniforms.uCoat.value = coat;
+          it.xray.uniforms.uCoatRough.value = coatR;
+          it.xray.uniforms.uBaseRough.value = it.paint.roughness;
+          it.mesh.material = xOn ? it.xray : it.paint;
+        }
+        hood.rotation.y = Math.sin(t * 0.3) * 0.22;
+        knot.rotation.y = t * 0.5;
+        knot.rotation.x = t * 0.31;
+        const dual = coat > 0.01;
+        return `Clearcoat ${coat.toFixed(2)} · Coat Roughness ${coatR.toFixed(2)} · Lobes ${dual ? 'Dual (Base + Coat)' : 'Single Base'}`;
+      };
+    } else if (conceptId === 'pcf-pcss-soft-shadows') {
+      scene.environment = null;
+      scene.background = new THREE.Color(0x0b0b10);
+      floorGrid.visible = false;
+      hemi.intensity = 0.55;
+
+      const SM_SOFT = 2048;
+      const SM_HARD = 512;
+      const EXT = 8;
+      const NEAR = 2;
+      const FAR = 46;
+      const RANGE = FAR - NEAR;
+      const DIST = 24;
+      const AZ = 0.9;
+      const OBELISK_H = 4.68;
+      const TAN_PER_PX = 0.01; // light angular size per px of Shadow Softness
+
+      keyLight.color.set(0xfff3e0);
+      keyLight.intensity = 2.2;
+      keyLight.shadow.bias = -0.0003;
+      keyLight.shadow.normalBias = 0.01;
+      const sc = keyLight.shadow.camera;
+      sc.left = -EXT;
+      sc.right = EXT;
+      sc.top = EXT;
+      sc.bottom = -EXT;
+      sc.near = NEAR;
+      sc.far = FAR;
+      sc.updateProjectionMatrix();
+
+      // Floor: stock three.js PCF, with its getShadow() swapped for a real PCSS kernel
+      // (blocker search by bisection on the comparison sampler → penumbra ∝ occluder distance).
+      const pcssU = {
+        uTanPerPx: { value: TAN_PER_PX },
+        uTexelWorld: { value: (2 * EXT) / SM_SOFT },
+        uDepthRange: { value: RANGE },
+      };
+      const PCSS_GLSL = `
+        uniform float uTanPerPx;
+        uniform float uTexelWorld;
+        uniform float uDepthRange;
+
+        float getShadow( sampler2DShadow shadowMap, vec2 shadowMapSize, float shadowIntensity, float shadowBias, float shadowRadius, vec4 shadowCoord ) {
+
+          float shadow = 1.0;
+          shadowCoord.xyz /= shadowCoord.w;
+          shadowCoord.z += shadowBias;
+
+          bool inFrustum = shadowCoord.x >= 0.0 && shadowCoord.x <= 1.0 && shadowCoord.y >= 0.0 && shadowCoord.y <= 1.0;
+          bool frustumTest = inFrustum && shadowCoord.z <= 1.0;
+
+          if ( frustumTest ) {
+
+            vec2 texel = 1.0 / shadowMapSize;
+            float phi = interleavedGradientNoise( gl_FragCoord.xy ) * PI2;
+
+            // 1) Blocker search: bisection on the depth-compare sampler recovers the occluder depth per tap
+            float maxR = shadowRadius * 4.0;
+            float span = 14.0 / uDepthRange;
+            float sumDz = 0.0;
+            float cnt = 0.0;
+            for ( int i = 0; i < 12; i ++ ) {
+              vec2 uv = shadowCoord.xy + vogelDiskSample( i, 12, phi ) * maxR * texel;
+              if ( texture( shadowMap, vec3( uv, shadowCoord.z ) ) < 0.5 ) {
+                float lo = shadowCoord.z - span;
+                float hi = shadowCoord.z;
+                for ( int j = 0; j < 8; j ++ ) {
+                  float mid = 0.5 * ( lo + hi );
+                  if ( texture( shadowMap, vec3( uv, mid ) ) > 0.5 ) lo = mid; else hi = mid;
+                }
+                sumDz += shadowCoord.z - lo;
+                cnt += 1.0;
+              }
+            }
+
+            if ( cnt > 0.5 ) {
+              // 2) Penumbra width = occluder distance × light angular size → kernel radius in texels
+              float dz = ( sumDz / cnt ) * uDepthRange;
+              float rTex = clamp( 0.5 * dz * uTanPerPx * shadowRadius / uTexelWorld, 1.0, maxR );
+
+              // 3) Filter: 16 Vogel taps, each a hardware 2×2 PCF comparison
+              float acc = 0.0;
+              for ( int k = 0; k < 16; k ++ ) {
+                acc += texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( k, 16, phi ) * rTex * texel, shadowCoord.z ) );
+              }
+              shadow = acc / 16.0;
+            }
+
+          }
+
+          return mix( 1.0, shadow, shadowIntensity );
+
+        }
+      `;
+      const stockChunk = THREE.ShaderChunk.shadowmap_pars_fragment;
+      const iStart = stockChunk.indexOf('float getShadow( sampler2DShadow shadowMap');
+      const iRet = iStart >= 0 ? stockChunk.indexOf('return mix( 1.0, shadow, shadowIntensity );', iStart) : -1;
+      const iEnd = iRet >= 0 ? stockChunk.indexOf('}', iRet) + 1 : -1;
+      const patchedChunk = iStart >= 0 && iEnd > 0 ? stockChunk.slice(0, iStart) + PCSS_GLSL + stockChunk.slice(iEnd) : null;
+
+      const floorMat = new THREE.MeshStandardMaterial({ color: 0xe6e5ec, roughness: 0.95, metalness: 0 });
+      floorMat.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, pcssU);
+        if (patchedChunk) {
+          shader.fragmentShader = shader.fragmentShader.replace('#include <shadowmap_pars_fragment>', patchedChunk);
+        }
+      };
+      floorMat.customProgramCacheKey = () => 'soft-shadow-pcss-floor';
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(36, 36), floorMat);
+      floor.rotation.x = -Math.PI / 2;
+      floor.receiveShadow = true;
+      scene.add(floor);
+
+      // Obelisk: stone base, square tapered shaft, pyramidion
+      const stone = new THREE.MeshStandardMaterial({ color: 0xf2f0f6, roughness: 0.5, metalness: 0.05 });
+      const base = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.18, 1.0), stone);
+      base.position.y = 0.09;
+      const shaftGeo = new THREE.CylinderGeometry(0.16, 0.3, 4.0, 4, 1);
+      shaftGeo.rotateY(Math.PI / 4);
+      const shaft = new THREE.Mesh(shaftGeo, stone);
+      shaft.position.y = 2.18;
+      const tipGeo = new THREE.ConeGeometry(0.16, 0.5, 4);
+      tipGeo.rotateY(Math.PI / 4);
+      const tip = new THREE.Mesh(tipGeo, stone);
+      tip.position.y = 4.43;
+      for (const m of [base, shaft, tip]) {
+        m.castShadow = true;
+        scene.add(m);
+      }
+
+      // Elevated floating rings → long, very soft shadows
+      const ringMat = new THREE.MeshStandardMaterial({ color: 0x8b5cf6, roughness: 0.35, metalness: 0.3 });
+      const rings: Array<{ mesh: THREE.Mesh; y: number; phase: number }> = [];
+      [
+        [0.95, 2.1],
+        [0.75, 3.1],
+        [0.55, 4.0],
+      ].forEach(([r, y], i) => {
+        const mesh = new THREE.Mesh(new THREE.TorusGeometry(r, 0.06, 16, 80), ringMat);
+        mesh.position.y = y;
+        mesh.castShadow = true;
+        scene.add(mesh);
+        rings.push({ mesh, y, phase: i * 1.7 });
+      });
+
+      // X-Ray: distance gradient ribbon along the shadow axis (cyan = contact, magenta = far penumbra)
+      const N_SEG = 24;
+      const ribbonGeo = new THREE.BufferGeometry();
+      ribbonGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((N_SEG + 1) * 2 * 3), 3));
+      const ribbonCol = new Float32Array((N_SEG + 1) * 2 * 3);
+      for (let k = 0; k <= N_SEG; k++) {
+        const f = k / N_SEG;
+        for (let side = 0; side < 2; side++) {
+          const o = (k * 2 + side) * 3;
+          ribbonCol[o] = f;
+          ribbonCol[o + 1] = 0.9 - 0.7 * f;
+          ribbonCol[o + 2] = 1.0 - 0.2 * f;
+        }
+      }
+      ribbonGeo.setAttribute('color', new THREE.BufferAttribute(ribbonCol, 3));
+      const ribbonIdx: number[] = [];
+      for (let k = 0; k < N_SEG; k++) {
+        const a = k * 2;
+        ribbonIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+      ribbonGeo.setIndex(ribbonIdx);
+      const ribbon = new THREE.Mesh(
+        ribbonGeo,
+        new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.6, depthTest: false, side: THREE.DoubleSide, toneMapped: false })
+      );
+      ribbon.renderOrder = 4;
+      scene.add(ribbon);
+
+      // X-Ray: sample-kernel rings (+ the 16 Vogel taps) at base / mid / tip of the shadow
+      const STATIONS = [0.12, 0.5, 0.95];
+      const kernelGroup = new THREE.Group();
+      kernelGroup.renderOrder = 5;
+      const kernels = STATIONS.map((_, i) => {
+        const f = i / (STATIONS.length - 1);
+        const col = new THREE.Color(f, 0.9 - 0.7 * f, 1.0 - 0.2 * f);
+        const g = new THREE.Group();
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(0.94, 1, 64),
+          new THREE.MeshBasicMaterial({ color: col, depthTest: false, side: THREE.DoubleSide, transparent: true, opacity: 0.95, toneMapped: false })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        g.add(ring);
+        const ptsGeo = new THREE.BufferGeometry();
+        ptsGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(16 * 3), 3));
+        const pts = new THREE.Points(ptsGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 5, sizeAttenuation: false, depthTest: false, toneMapped: false }));
+        pts.frustumCulled = false;
+        g.add(pts);
+        kernelGroup.add(g);
+        return { g, ring, pts };
+      });
+      scene.add(kernelGroup);
+
+      overlayScene = new THREE.Scene();
+      const info = createLabelSprite(1.15, 0.3);
+      overlayScene.add(info.mesh);
+      layoutOverlay = (aspect) => info.mesh.position.set(aspect - 0.66, 0.78, 0);
+
+      const axisX = -Math.cos(AZ);
+      const axisZ = -Math.sin(AZ);
+      const axisYaw = Math.atan2(axisX, axisZ);
+      const GOLDEN = 2.399963229728653;
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const soft = p.softness ?? 6;
+        const elevDeg = p.elevation ?? 42;
+        const e = (elevDeg * Math.PI) / 180;
+
+        // Real filter-mode switch: nearest 1-tap compare on a coarse map vs PCF/PCSS on a fine map
+        const wantType = on ? THREE.PCFShadowMap : THREE.BasicShadowMap;
+        if (renderer.shadowMap.type !== wantType) renderer.shadowMap.type = wantType;
+        const size = on ? SM_SOFT : SM_HARD;
+        if (keyLight.shadow.mapSize.x !== size) keyLight.shadow.mapSize.set(size, size);
+        keyLight.shadow.radius = soft;
+        const texelWorld = (2 * EXT) / size;
+        pcssU.uTexelWorld.value = texelWorld;
+
+        keyLight.position.set(Math.cos(e) * Math.cos(AZ) * DIST, Math.sin(e) * DIST, Math.cos(e) * Math.sin(AZ) * DIST);
+
+        rings.forEach((r, i) => {
+          r.mesh.position.y = r.y + Math.sin(t * 0.8 + r.phase) * 0.12;
+          r.mesh.rotation.x = Math.PI / 2 + Math.sin(t * 0.6 + r.phase) * 0.3;
+          r.mesh.rotation.y = Math.cos(t * 0.5 + r.phase) * 0.25;
+          r.mesh.rotation.z = t * (0.3 + i * 0.12);
+        });
+
+        // Kernel radius (texels) at floor distance s along the shadow axis: occluder distance dz = s / cos(e)
+        const maxR = soft * 4;
+        const kernelPx = (s: number) => Math.min(maxR, Math.max(1, (0.5 * (s / Math.cos(e)) * TAN_PER_PX * soft) / texelWorld));
+        const tipLen = OBELISK_H / Math.tan(e);
+        const rBase = kernelPx(0.35);
+        const rTip = kernelPx(tipLen);
+        const widthCm = (r: number) => 2 * r * texelWorld * 100;
+
+        ribbon.visible = xOn;
+        kernelGroup.visible = xOn && on;
+        info.mesh.visible = xOn;
+        if (xOn) {
+          const rp = ribbonGeo.getAttribute('position') as THREE.BufferAttribute;
+          const s0 = 0.35;
+          for (let k = 0; k <= N_SEG; k++) {
+            const s = s0 + ((tipLen - s0) * k) / N_SEG;
+            const cx = axisX * s;
+            const cz = axisZ * s;
+            const w = 0.07;
+            rp.setXYZ(k * 2, cx - axisZ * w, 0.03, cz + axisX * w);
+            rp.setXYZ(k * 2 + 1, cx + axisZ * w, 0.03, cz - axisX * w);
+          }
+          rp.needsUpdate = true;
+          ribbonGeo.computeBoundingSphere();
+
+          kernels.forEach((kn, i) => {
+            const s = Math.max(0.35, tipLen * STATIONS[i]);
+            kn.g.position.set(axisX * s, 0.035, axisZ * s);
+            kn.g.rotation.y = axisYaw;
+            const across = kernelPx(s) * texelWorld;
+            const along = across / Math.sin(e);
+            kn.ring.scale.set(across, along, 1);
+            const pp = kn.pts.geometry.getAttribute('position') as THREE.BufferAttribute;
+            for (let k = 0; k < 16; k++) {
+              const rr = Math.sqrt((k + 0.5) / 16);
+              const th = k * GOLDEN;
+              pp.setXYZ(k, Math.cos(th) * rr * across, 0, Math.sin(th) * rr * along);
+            }
+            pp.needsUpdate = true;
+          });
+
+          if (on) {
+            info.setText(
+              ['PCF + PCSS KERNEL', `contact ${widthCm(rBase).toFixed(1)} cm → far ${widthCm(rTip).toFixed(1)} cm`, `penumbra = occluder dist × light size`],
+              '#a78bfa'
+            );
+          } else {
+            info.setText(['1-TAP HARD', `edge = 1 texel = ${(texelWorld * 100).toFixed(1)} cm`, `no filtering · no penumbra`], '#f87171');
+          }
+        }
+
+        return on
+          ? `Filter PCF Soft (PCSS) · Blur Radius ${soft.toFixed(1)} px (max ${maxR.toFixed(0)}) · Penumbra Spread ${widthCm(rBase).toFixed(1)} → ${widthCm(rTip).toFixed(0)} cm`
+          : `Filter 1-Tap Hard · Blur Radius 0 px · Penumbra Spread 0 cm (texel ${(texelWorld * 100).toFixed(1)} cm)`;
+      };
     }
 
     let rafId = 0;
@@ -2573,6 +3303,8 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       disposePost();
+      disposeExtra();
+      keyLight.shadow.dispose();
       disposeObject(scene);
       if (overlayScene) disposeObject(overlayScene);
       envTex.dispose();

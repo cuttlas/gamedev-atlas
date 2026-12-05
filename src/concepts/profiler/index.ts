@@ -443,6 +443,93 @@ export const BUILT_PROFILER_CONCEPTS: ProfilerConceptModule[] = [
         'Never allocate in the hot loop: preallocate N projectile objects at load, keep a free-list stack or ring buffer of indices, acquire/release slots in O(1), reuse temporary vectors, and assert zero allocations per frame in a profiler.',
     },
   },
+  {
+    id: 'state-changes',
+    shortName: 'State Changes',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      {
+        id: 'objects',
+        label: 'Scene Objects',
+        min: 40,
+        max: 400,
+        step: 10,
+        defaultValue: 180,
+        unit: ' obj',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'A courtyard packed with metal, foliage, glass and glowing props that holds a steady 60fps instead of choking on invisible driver overhead — the same pixels, a fraction of the cost.',
+      whyItWorks:
+        'Every time two consecutive draw calls use a different shader program, texture set or blend state, the driver must validate and flush that part of the GPU pipeline. In scene-graph order, four materials are interleaved so ~75% of draws trigger a flush (~135 switches for 180 objects, 20+ ms). Sorting the draw queue by a packed key (Shader → Texture → Blend) before submission groups each material into one pass: 4 clean switches, same image, a few ms.',
+      tryThis:
+        'With Sorting OFF, watch the red flush ticks carpet the pipeline timeline and the frame graph blow past 16.6ms. Flip Sorting ON: the timeline collapses into 4 solid colour blocks. Raise Scene Objects to 400, then turn X-Ray on to see the numbered submission path jump across the courtyard versus clean per-material passes with switch badges.',
+      examples: ['Unreal Engine mesh draw command sorting', 'Unity SRP Batcher & render queues', 'Source engine material sort keys', 'Mobile GPU tilers (Mali / Adreno) draw ordering'],
+      promptTip:
+        'Build a 64-bit sort key per draw (pass | shader/program id | texture/material id | blend | depth) and radix-sort the queue before submission; sort opaques front-to-back within a material and transparents back-to-front, and count state changes per frame in your profiler.',
+    },
+  },
+  {
+    id: 'data-oriented-design-cache-locality',
+    shortName: 'Cache Locality',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      {
+        id: 'entities',
+        label: 'Active Entities',
+        min: 500,
+        max: 8000,
+        step: 500,
+        defaultValue: 3000,
+        unit: ' ents',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Thousands of simulated entities updating every frame without the CPU stalling — the loop simply finishes 4–5× sooner, leaving room for AI, physics and rendering.',
+      whyItWorks:
+        'A CPU fetches memory in 64-byte cache lines. An Array-of-Structs update chases a pointer to a scattered ~200-byte heap object whose hot x/y/vx/vy floats sit between cold metadata, so each entity drags in 2–3 mostly-useless lines (~65% miss rate, long memory stalls). Structure-of-Arrays packs each hot field into its own contiguous buffer: one fill serves 16 entities, the prefetcher streams the rest, and the hit rate climbs to ~94%+.',
+      tryThis:
+        'With Data-Oriented layout OFF, watch the L1 hit meter sag and the red memory-stall slice dominate the update cost. Flip it ON: hit rate jumps, update cost drops ~4×. Push Active Entities to 8000, then turn X-Ray on to compare fragmented hot/cold bytes with red miss flashes against fully-blue 64-byte lines.',
+      examples: ['Unity DOTS / ECS', 'Unreal Mass Entity', 'Overwatch ECS', 'Mike Acton’s data-oriented design talks'],
+      promptTip:
+        'Store per-frame hot data as Structure-of-Arrays (separate contiguous x[], y[], vx[], vy[] buffers), keep cold fields (names, inventories, AI blackboards) in separate tables, iterate linearly by index, and avoid per-entity pointers in hot loops.',
+    },
+  },
+  {
+    id: 'kill-switches-feature-flags',
+    shortName: 'Kill Switches',
+    category: 'production',
+    color: '#F43F5E',
+    stage: 'profiler',
+    params: [
+      {
+        id: 'canary',
+        label: 'Canary Rollout',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 100,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'When a new feature turns out to be broken in the wild, you switch it off in a heartbeat and players barely notice — instead of watching crash reports climb while a hotfix crawls through build and store review.',
+      whyItWorks:
+        'Compiled-in features can only be removed by shipping a new build: build, sign, certify, store review, staged rollout — hours to days while the crash rate stays red. Remote feature flags move that decision to a config service: each subsystem sits behind a runtime gate evaluated from a cached CDN config, so flipping the flag (or lowering the canary percentage) bypasses the broken code on live clients within ~100ms, with no redeploy and no downtime.',
+      tryThis:
+        'Let the auto-incident hit (or press Simulate Live Incident). With Flags OFF, watch crash rate and frame time spike while the hotfix countdown crawls. Switch Flags ON, trigger again, and flip Volumetric Fog off: recovery in ~100ms. Then drop Canary Rollout to 20% before the incident to shrink the blast radius. X-Ray shows the Config CDN → Flag Gate → Subsystem graph and the affected cohort.',
+      examples: ['LaunchDarkly / Unleash style flags', 'Fortnite & Call of Duty live-ops hotfix configs', 'Supercell remote config', 'Staged canary rollouts on Steam / console'],
+      promptTip:
+        'Wrap every risky subsystem in a runtime feature flag read from cached remote config (with a safe local default), roll new builds out to a canary cohort first, and add a one-click kill switch that bypasses the code path without redeploying.',
+    },
+  },
 ];
 
 export const BUILT_PROFILER_MAP = new Map<string, ProfilerConceptModule>(

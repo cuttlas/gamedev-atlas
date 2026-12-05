@@ -3779,6 +3779,1332 @@ const MemoryPoolLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
   return <canvas ref={canvasRef} className="stage-canvas" />;
 };
 
+/* ============================================================================
+   LAB 15: STATE CHANGES (sorting the draw queue by Shader → Texture → Blend)
+   ============================================================================ */
+// Every time consecutive draw calls use a different shader program / texture set /
+// blend state, the driver must validate + flush that piece of pipeline state.
+const SC_MATS = [
+  { name: 'METAL', shader: 0, tex: 0, blend: 0, color: '#9aa4b2', blendName: 'OPAQUE' },
+  { name: 'FOLIAGE', shader: 1, tex: 1, blend: 1, color: '#34d399', blendName: 'ALPHA-TEST' },
+  { name: 'GLASS', shader: 2, tex: 2, blend: 2, color: '#22d3ee', blendName: 'ALPHA-BLEND' },
+  { name: 'EMISSIVE', shader: 3, tex: 0, blend: 3, color: '#f59e0b', blendName: 'ADDITIVE' },
+];
+const SC_SHADER_MS = 0.1; // program switch + uniform rebind
+const SC_TEX_MS = 0.04; // texture / sampler rebind
+const SC_BLEND_MS = 0.02; // blend + depth state change
+const SC_BASE_MS = 3.0;
+const SC_DRAW_MS = 0.015;
+const SC_SORT_MS = 0.00018; // per n·log2(n) comparisons
+const SC_MAX = 400;
+const SC_HIST = 240;
+const SC_FIXED = 1 / 60;
+
+interface SCStats {
+  switches: number;
+  shaderSw: number;
+  texSw: number;
+  blendSw: number;
+  flushMs: number;
+  passes: { mat: number; start: number; count: number }[];
+}
+
+const StateChangesLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cur = { enabled, n: Math.round(params.objects ?? 180), xray, onReadout };
+  const propsRef = useRef(cur);
+  propsRef.current = cur;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const matOf = new Uint8Array(SC_MAX);
+    const nx = new Float32Array(SC_MAX);
+    const ny = new Float32Array(SC_MAX);
+    for (let i = 0; i < SC_MAX; i++) {
+      matOf[i] = Math.min(3, Math.floor(hash01(i * 3.7 + 0.5) * 4));
+      nx[i] = 0.03 + 0.94 * hash01(i * 5.1 + 2.0);
+      ny[i] = 0.06 + 0.88 * hash01(i * 9.3 + 4.0);
+    }
+
+    // Scene-graph order = object id order. Sorted order = stable sort by (shader, tex, blend).
+    const keyOf = (m: number) => SC_MATS[m].shader * 100 + SC_MATS[m].tex * 10 + SC_MATS[m].blend;
+    let cacheN = -1;
+    let unsortedOrder: number[] = [];
+    let sortedOrder: number[] = [];
+    const ensureOrders = (n: number) => {
+      if (n === cacheN) return;
+      cacheN = n;
+      unsortedOrder = Array.from({ length: n }, (_, i) => i);
+      sortedOrder = unsortedOrder
+        .slice()
+        .sort((a, b) => keyOf(matOf[a]) - keyOf(matOf[b]) || a - b);
+    };
+
+    const analyse = (order: number[]): SCStats => {
+      const st: SCStats = { switches: 0, shaderSw: 0, texSw: 0, blendSw: 0, flushMs: 0, passes: [] };
+      let prev = -1;
+      for (let k = 0; k < order.length; k++) {
+        const m = matOf[order[k]];
+        if (m === prev) {
+          st.passes[st.passes.length - 1].count += 1;
+          continue;
+        }
+        const a = SC_MATS[m];
+        const p = prev < 0 ? null : SC_MATS[prev];
+        const dS = !p || p.shader !== a.shader;
+        const dT = !p || p.tex !== a.tex;
+        const dB = !p || p.blend !== a.blend;
+        st.switches += 1;
+        if (dS) st.shaderSw += 1;
+        if (dT) st.texSw += 1;
+        if (dB) st.blendSw += 1;
+        st.flushMs += (dS ? SC_SHADER_MS : 0) + (dT ? SC_TEX_MS : 0) + (dB ? SC_BLEND_MS : 0);
+        st.passes.push({ mat: m, start: k, count: 1 });
+        prev = m;
+      }
+      return st;
+    };
+
+    const intervals: number[] = [];
+    const work: number[] = [];
+    let acc = 0;
+    let last = performance.now();
+    let frame = 0;
+    let rafId = 0;
+    let frameMs = 8;
+
+    const drawObj = (m: number, x: number, y: number) => {
+      if (m === 0) {
+        ctx.fillStyle = '#7d8798';
+        ctx.fillRect(x - 5, y - 5, 10, 10);
+        ctx.fillStyle = '#d5dbe5';
+        ctx.fillRect(x - 5, y - 5, 10, 3);
+      } else if (m === 1) {
+        ctx.fillStyle = '#1fa876';
+        ctx.beginPath();
+        ctx.moveTo(x, y - 7);
+        ctx.lineTo(x + 6, y + 5);
+        ctx.lineTo(x - 6, y + 5);
+        ctx.closePath();
+        ctx.fill();
+      } else if (m === 2) {
+        ctx.fillStyle = 'rgba(34,211,238,0.22)';
+        ctx.strokeStyle = 'rgba(103,232,249,0.95)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(x, y, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(245,158,11,0.22)';
+        ctx.beginPath();
+        ctx.arc(x, y, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fde68a';
+        ctx.beginPath();
+        ctx.moveTo(x, y - 6);
+        ctx.lineTo(x + 5, y);
+        ctx.lineTo(x, y + 6);
+        ctx.lineTo(x - 5, y);
+        ctx.closePath();
+        ctx.fill();
+      }
+    };
+
+    const loop = (now: number) => {
+      const { enabled: sorted, n, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h, dpr } = fitCanvas(canvas);
+      ensureOrders(n);
+      const order = sorted ? sortedOrder : unsortedOrder;
+      const st = analyse(order);
+      const sortMs = sorted ? n * Math.log2(Math.max(2, n)) * SC_SORT_MS : 0;
+
+      acc += Math.min(0.1, (now - last) / 1000);
+      last = now;
+      let guard = 0;
+      while (acc >= SC_FIXED && guard < 4) {
+        const jitter = 1 + (hash01(frame * 1.7 + 3.1) - 0.5) * 0.06;
+        const wk = (SC_BASE_MS + n * SC_DRAW_MS + st.flushMs + sortMs) * jitter;
+        frameMs = wk;
+        work.push(wk);
+        intervals.push(Math.max(FRAME_BUDGET_MS, wk));
+        if (intervals.length > SC_HIST) {
+          intervals.shift();
+          work.shift();
+        }
+        acc -= SC_FIXED;
+        guard += 1;
+        frame += 1;
+      }
+      if (guard === 4) acc = 0;
+
+      const t = now / 1000;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- layout ---
+      const stripH = 56;
+      const stripY = h - stripH - 16;
+      const tlBottom = stripY - 26;
+      const tlY = tlBottom - 36;
+      const sceneTop = 92;
+      const sceneBot = tlY - 22;
+      const sceneH = Math.max(120, sceneBot - sceneTop);
+      const sx0 = 18;
+      const sw = w - 36;
+
+      // --- courtyard ---
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(sx0, sceneTop, sw, sceneH);
+      ctx.clip();
+      ctx.fillStyle = '#0d0d12';
+      ctx.fillRect(sx0, sceneTop, sw, sceneH);
+      ctx.strokeStyle = '#17171f';
+      ctx.lineWidth = 1;
+      for (let gx = sx0; gx < sx0 + sw; gx += 40) {
+        ctx.beginPath();
+        ctx.moveTo(gx, sceneTop);
+        ctx.lineTo(gx, sceneTop + sceneH);
+        ctx.stroke();
+      }
+      for (let gy = sceneTop; gy < sceneTop + sceneH; gy += 40) {
+        ctx.beginPath();
+        ctx.moveTo(sx0, gy);
+        ctx.lineTo(sx0 + sw, gy);
+        ctx.stroke();
+      }
+      const posX = new Float32Array(n);
+      const posY = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        posX[i] = sx0 + nx[i] * sw + Math.sin(t * 0.9 + i) * 3;
+        posY[i] = sceneTop + ny[i] * sceneH + Math.cos(t * 1.3 + i * 1.7) * 3;
+      }
+      // painter's order == submission order
+      for (let k = 0; k < n; k++) {
+        const i = order[k];
+        drawObj(matOf[i], posX[i], posY[i]);
+      }
+
+      if (xOn) {
+        // submission-order path: red = state switch, dim = same-state continuation
+        const segMax = sorted ? n : Math.min(n, 110);
+        ctx.lineWidth = 1;
+        if (sorted) {
+          for (let k = 1; k < segMax; k++) {
+            const a = order[k - 1];
+            const b = order[k];
+            ctx.strokeStyle = SC_MATS[matOf[b]].color + '55';
+            ctx.beginPath();
+            ctx.moveTo(posX[a], posY[a]);
+            ctx.lineTo(posX[b], posY[b]);
+            ctx.stroke();
+          }
+        } else {
+          ctx.strokeStyle = 'rgba(244,91,122,0.5)';
+          ctx.beginPath();
+          for (let k = 1; k < segMax; k++) {
+            const a = order[k - 1];
+            const b = order[k];
+            if (matOf[a] === matOf[b]) continue;
+            ctx.moveTo(posX[a], posY[a]);
+            ctx.lineTo(posX[b], posY[b]);
+          }
+          ctx.stroke();
+          ctx.strokeStyle = 'rgba(150,152,165,0.35)';
+          ctx.beginPath();
+          for (let k = 1; k < segMax; k++) {
+            const a = order[k - 1];
+            const b = order[k];
+            if (matOf[a] !== matOf[b]) continue;
+            ctx.moveTo(posX[a], posY[a]);
+            ctx.lineTo(posX[b], posY[b]);
+          }
+          ctx.stroke();
+        }
+        ctx.font = '700 9px "JetBrains Mono", monospace';
+        for (let k = 0; k < Math.min(n, 16); k++) {
+          const i = order[k];
+          ctx.fillStyle = 'rgba(9,9,12,0.85)';
+          ctx.fillRect(posX[i] + 5, posY[i] - 14, 15, 11);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(String(k + 1), posX[i] + 7, posY[i] - 5);
+        }
+        // pass / switch badges
+        const bx = sx0 + sw - 232;
+        const rows = sorted ? st.passes.length : 4;
+        const bh = 26 + rows * 16;
+        ctx.fillStyle = 'rgba(9,9,12,0.92)';
+        ctx.fillRect(bx, sceneTop + 8, 224, bh);
+        ctx.strokeStyle = '#282834';
+        ctx.strokeRect(bx, sceneTop + 8, 224, bh);
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillStyle = '#9896a0';
+        ctx.fillText(sorted ? 'MATERIAL PASSES (SORTED)' : 'STATE CHANGES / FRAME', bx + 8, sceneTop + 22);
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        if (sorted) {
+          st.passes.forEach((p, idx) => {
+            const yy = sceneTop + 40 + idx * 16;
+            ctx.fillStyle = SC_MATS[p.mat].color;
+            ctx.fillRect(bx + 8, yy - 8, 8, 8);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(`PASS ${idx + 1} · ${SC_MATS[p.mat].name} ×${p.count}`, bx + 22, yy);
+            ctx.fillStyle = '#34d399';
+            ctx.textAlign = 'right';
+            ctx.fillText('1 SWITCH', bx + 216, yy);
+            ctx.textAlign = 'left';
+          });
+        } else {
+          const lines: [string, number, string][] = [
+            ['SHADER PROGRAM', st.shaderSw, '#f45b7a'],
+            ['TEXTURE BIND', st.texSw, '#f5b82e'],
+            ['BLEND STATE', st.blendSw, '#fb923c'],
+            ['TOTAL SWITCHES', st.switches, '#ffffff'],
+          ];
+          lines.forEach(([label, val, col], idx) => {
+            const yy = sceneTop + 40 + idx * 16;
+            ctx.fillStyle = '#c9c7d0';
+            ctx.fillText(label, bx + 8, yy);
+            ctx.fillStyle = col;
+            ctx.textAlign = 'right';
+            ctx.fillText(`${val} / ${n}`, bx + 216, yy);
+            ctx.textAlign = 'left';
+          });
+        }
+      }
+      ctx.restore();
+      ctx.strokeStyle = !sorted && frameMs > 33 ? '#f45b7a' : '#282834';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(sx0, sceneTop, sw, sceneH);
+
+      // material legend (always visible)
+      ctx.font = '700 10px "Silkscreen", monospace';
+      SC_MATS.forEach((m, idx) => {
+        const lx = sx0 + 10 + idx * 104;
+        ctx.fillStyle = 'rgba(9,9,12,0.88)';
+        ctx.fillRect(lx - 4, sceneTop + sceneH - 24, 98, 18);
+        ctx.fillStyle = m.color;
+        ctx.fillRect(lx, sceneTop + sceneH - 19, 8, 8);
+        ctx.fillStyle = '#e6e4ec';
+        ctx.fillText(m.name, lx + 14, sceneTop + sceneH - 11);
+      });
+
+      // --- GPU pipeline state-switch timeline ---
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText(`GPU PIPELINE TIMELINE · ${n} DRAWS IN SUBMISSION ORDER · RED = STATE FLUSH`, 18, tlY - 8);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = sorted ? '#34d399' : '#f45b7a';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(`${st.switches} STATE SWITCHES`, w - 18, tlY - 8);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#0f0f14';
+      ctx.fillRect(sx0, tlY, sw, 22);
+      const cw = sw / Math.max(1, n);
+      let prevM = -1;
+      for (let k = 0; k < n; k++) {
+        const m = matOf[order[k]];
+        ctx.fillStyle = shadeHex(SC_MATS[m].color, 0.62);
+        ctx.fillRect(sx0 + k * cw, tlY, Math.max(1, cw - 0.3), 22);
+        if (m !== prevM) {
+          ctx.fillStyle = '#f45b7a';
+          ctx.fillRect(sx0 + k * cw, tlY - 3, Math.max(1.5, cw * 0.55), 28);
+          prevM = m;
+        }
+      }
+      const head = ((t * 0.7) % 1) * sw;
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fillRect(sx0 + head, tlY - 3, 2, 28);
+      ctx.strokeStyle = '#282834';
+      ctx.strokeRect(sx0, tlY, sw, 22);
+      // flush overhead bar (share of a 16.6ms budget)
+      ctx.fillStyle = '#1a1a22';
+      ctx.fillRect(sx0, tlY + 28, sw, 8);
+      const flushFrac = Math.min(1, st.flushMs / FRAME_BUDGET_MS);
+      ctx.fillStyle = st.flushMs > FRAME_BUDGET_MS ? '#f45b7a' : st.flushMs > 3 ? '#f5b82e' : '#34d399';
+      ctx.fillRect(sx0, tlY + 28, sw * flushFrac, 8);
+
+      // --- frame strip ---
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText('FRAME TIME (ms) · DASHED = 60 FPS' + (xOn ? ' · CYAN = CPU+DRIVER WORK' : ''), 18, stripY - 8);
+      drawFrameStrip(ctx, 18, stripY, w - 36, stripH, intervals, work, 60, SC_HIST, xOn);
+      const fps = Math.min(60, 1000 / Math.max(1, frameMs));
+      ctx.textAlign = 'right';
+      ctx.fillStyle = frameMs > FRAME_BUDGET_MS ? '#f45b7a' : '#34d399';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(`${frameMs.toFixed(1)}ms · ${fps.toFixed(0)} FPS`, w - 18, stripY - 8);
+      ctx.textAlign = 'left';
+
+      drawLabHeader(
+        ctx,
+        'SCENE · STATE CHANGES',
+        sorted ? 'SORTED BY SHADER → TEXTURE → BLEND' : 'SCENE-GRAPH ORDER · PIPELINE THRASH',
+        sorted
+          ? `${n} draws regrouped into ${st.switches} material passes; the GPU rebinds state once per pass.`
+          : `${n} draws submitted in scene order: ~75% of calls change shader, texture or blend state.`
+      );
+
+      if (frame % 6 === 0) {
+        const recent = work.slice(-20);
+        const avg = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : frameMs;
+        report(
+          `SWITCHES ${st.switches} · FLUSH ${st.flushMs.toFixed(1)}ms · FRAME ${avg.toFixed(1)}ms · ${Math.min(60, 1000 / avg).toFixed(0)} FPS`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 16: DATA-ORIENTED DESIGN · CACHE LOCALITY (AoS vs SoA)
+   ============================================================================ */
+// A real 32KB / 8-way / 64B-line LRU cache is simulated against the *addresses*
+// each layout touches. AoS: pointer array → scattered 208B heap objects (hot fields
+// buried between cold metadata). SoA: four contiguous float arrays.
+const CL_SETS = 64;
+const CL_WAYS = 8;
+const CL_OBJ = 208;
+const CL_MAX = 8000;
+const CL_PASSES = 80; // physics + steering + collision sub-steps per frame
+const CL_BASE_MS = 5.0;
+const CL_HIT_NS = 1;
+const CL_AOS_MISS_NS = 22;
+const CL_SOA_MISS_NS = 14;
+const CL_AOS_ALU_NS = 14;
+const CL_SOA_ALU_NS = 5; // contiguous floats vectorize 4-wide
+const CL_HIST = 240;
+const CL_FIXED = 1 / 60;
+const CL_PTR_BASE = 0;
+const CL_HEAP_BASE = 1 << 20;
+const CL_SOA_BASE = [1 << 25, (1 << 25) + (1 << 20) + 4096, (1 << 25) + (2 << 20) + 8192, (1 << 25) + (3 << 20) + 12288];
+
+const CacheLocalityLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cur = { enabled, n: Math.round(params.entities ?? 3000), xray, onReadout };
+  const propsRef = useRef(cur);
+  propsRef.current = cur;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // physics state (hot data, shared so both layouts show the same motion)
+    const px = new Float32Array(CL_MAX);
+    const py = new Float32Array(CL_MAX);
+    const vx = new Float32Array(CL_MAX);
+    const vy = new Float32Array(CL_MAX);
+    const kk = new Float32Array(CL_MAX);
+    for (let i = 0; i < CL_MAX; i++) {
+      px[i] = 0.05 + 0.9 * hash01(i * 1.3 + 0.2);
+      py[i] = 0.05 + 0.9 * hash01(i * 2.9 + 1.1);
+      vx[i] = (hash01(i * 4.1 + 2.2) - 0.5) * 0.5;
+      vy[i] = (hash01(i * 6.7 + 3.3) - 0.5) * 0.5;
+      kk[i] = 4 + hash01(i * 8.3 + 5.5) * 18;
+    }
+    // scattered heap slots: shuffled so neighbours in the loop are far apart in memory
+    const slot = Array.from({ length: CL_MAX }, (_, i) => i);
+    for (let i = CL_MAX - 1; i > 0; i--) {
+      const j = Math.floor(hash01(i * 7.77 + 0.5) * (i + 1));
+      const tmp = slot[i];
+      slot[i] = slot[j];
+      slot[j] = tmp;
+    }
+
+    // --- 32KB 8-way LRU L1 ---
+    const tags = new Int32Array(CL_SETS * CL_WAYS).fill(-1);
+    const stamp = new Float64Array(CL_SETS * CL_WAYS);
+    let tick = 0;
+    const lookup = (line: number): boolean => {
+      const base = (line % CL_SETS) * CL_WAYS;
+      tick += 1;
+      let lru = base;
+      for (let w = 0; w < CL_WAYS; w++) {
+        const k = base + w;
+        if (tags[k] === line) {
+          stamp[k] = tick;
+          return true;
+        }
+        if (stamp[k] < stamp[lru]) lru = k;
+      }
+      tags[lru] = line;
+      stamp[lru] = tick;
+      return false;
+    };
+    let lastLine = -1;
+    let reqs = 0;
+    let misses = 0;
+    const touch = (addr: number) => {
+      const line = Math.floor(addr / 64);
+      if (line === lastLine) return; // same-line accesses coalesce into one request
+      lastLine = line;
+      reqs += 1;
+      if (!lookup(line)) misses += 1;
+    };
+
+    let mode = propsRef.current.enabled;
+    let hitSm = mode ? 0.94 : 0.32;
+    let reqPerEnt = mode ? 4 : 2.5;
+    let missPerEnt = mode ? 0.25 : 1.6;
+    const intervals: number[] = [];
+    const work: number[] = [];
+    let acc = 0;
+    let last = performance.now();
+    let frame = 0;
+    let rafId = 0;
+    let frameMs = 10;
+    let updateMs = 4;
+    let stallMs = 1;
+
+    const simulateCache = (n: number, soa: boolean) => {
+      reqs = 0;
+      misses = 0;
+      for (let i = 0; i < n; i++) {
+        lastLine = -1;
+        if (soa) {
+          for (let a = 0; a < 4; a++) touch(CL_SOA_BASE[a] + i * 4);
+        } else {
+          touch(CL_PTR_BASE + i * 8); // pointer array (contiguous)
+          const base = CL_HEAP_BASE + slot[i] * CL_OBJ;
+          touch(base); // flags
+          touch(base + 8); // x
+          touch(base + 12); // y
+          touch(base + 24); // hp
+          touch(base + 40); // vx (can straddle into the next line)
+          touch(base + 44); // vy
+        }
+      }
+      return { reqs, misses };
+    };
+
+    const loop = (now: number) => {
+      const { enabled: soa, n, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h, dpr } = fitCanvas(canvas);
+
+      if (soa !== mode) {
+        mode = soa;
+        tags.fill(-1);
+        stamp.fill(0);
+      }
+
+      acc += Math.min(0.1, (now - last) / 1000);
+      last = now;
+      let guard = 0;
+      while (acc >= CL_FIXED && guard < 3) {
+        // real physics integration (symplectic Euler, spring toward the arena centre)
+        for (let i = 0; i < n; i++) {
+          vx[i] += -(px[i] - 0.5) * kk[i] * CL_FIXED;
+          vy[i] += -(py[i] - 0.5) * kk[i] * 0.8 * CL_FIXED;
+          px[i] += vx[i] * CL_FIXED;
+          py[i] += vy[i] * CL_FIXED;
+        }
+        // cache simulation of the layout's memory traffic for this update pass
+        const r = simulateCache(n, soa);
+        const rpe = r.reqs / n;
+        const mpe = r.misses / n;
+        reqPerEnt += (rpe - reqPerEnt) * 0.25;
+        missPerEnt += (mpe - missPerEnt) * 0.25;
+        hitSm += (1 - r.misses / Math.max(1, r.reqs) - hitSm) * 0.25;
+        const alu = soa ? CL_SOA_ALU_NS : CL_AOS_ALU_NS;
+        const missNs = soa ? CL_SOA_MISS_NS : CL_AOS_MISS_NS;
+        const hitsPerEnt = Math.max(0, reqPerEnt - missPerEnt);
+        const perEntNs = alu + hitsPerEnt * CL_HIT_NS + missPerEnt * missNs;
+        updateMs = (CL_PASSES * n * perEntNs) / 1e6;
+        stallMs = (CL_PASSES * n * missPerEnt * missNs) / 1e6;
+        const jitter = 1 + (hash01(frame * 1.9 + 7.1) - 0.5) * 0.05;
+        const wk = (CL_BASE_MS + updateMs) * jitter;
+        frameMs = wk;
+        work.push(wk);
+        intervals.push(Math.max(FRAME_BUDGET_MS, wk));
+        if (intervals.length > CL_HIST) {
+          intervals.shift();
+          work.shift();
+        }
+        acc -= CL_FIXED;
+        guard += 1;
+        frame += 1;
+      }
+      if (guard === 3) acc = 0;
+
+      const hitPct = hitSm * 100;
+      const wasted = Math.max(0, 64 - (soa ? 16 : 32) / Math.max(0.05, missPerEnt));
+      const fps = Math.min(60, 1000 / Math.max(1, frameMs));
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- layout ---
+      const stripH = 52;
+      const stripY = h - stripH - 14;
+      const meterY = stripY - 46;
+      const panelH = xOn ? 150 : 0;
+      const panelY = meterY - 26 - panelH;
+      const sceneTop = 92;
+      const sceneBot = xOn ? panelY - 22 : meterY - 22;
+      const sceneH = Math.max(100, sceneBot - sceneTop);
+      const ax0 = 18;
+      const aw = w - 36;
+
+      // --- particle arena ---
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(ax0, sceneTop, aw, sceneH);
+      ctx.clip();
+      ctx.fillStyle = '#0d0d12';
+      ctx.fillRect(ax0, sceneTop, aw, sceneH);
+      ctx.fillStyle = soa ? '#60a5fa' : '#fb923c';
+      for (let i = 0; i < n; i++) {
+        ctx.fillRect(ax0 + px[i] * aw - 1, sceneTop + py[i] * sceneH - 1, 2.2, 2.2);
+      }
+      ctx.restore();
+      ctx.strokeStyle = !soa && frameMs > 33 ? '#f45b7a' : '#282834';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ax0, sceneTop, aw, sceneH);
+      ctx.fillStyle = 'rgba(9,9,12,0.9)';
+      ctx.fillRect(ax0 + 8, sceneTop + sceneH - 24, 238, 18);
+      ctx.fillStyle = '#e6e4ec';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.fillText(`${n} ENTITIES × ${CL_PASSES} UPDATE SUB-STEPS`, ax0 + 14, sceneTop + sceneH - 11);
+
+      // --- X-Ray: 64-byte L1 cache line visualizer ---
+      if (xOn) {
+        const lx0 = 18;
+        const lw = w - 36;
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 10px "Silkscreen", monospace';
+        ctx.fillText(
+          soa
+            ? 'L1 CACHE LINES · SoA · EVERY BYTE FETCHED IS HOT (BLUE)'
+            : 'L1 CACHE LINES · AoS · HOT (BLUE) VS COLD METADATA (GREY) · RED = MISS',
+          lx0,
+          panelY - 6
+        );
+        ctx.fillStyle = '#0f0f14';
+        ctx.fillRect(lx0, panelY, lw, panelH);
+        ctx.strokeStyle = '#282834';
+        ctx.strokeRect(lx0, panelY, lw, panelH);
+        const labelW = 170;
+        const cellW = Math.max(3, (lw - labelW - 150) / 64);
+        const rowH = 20;
+        const beat = now / 170;
+        const focus = Math.floor(beat) % Math.max(1, n);
+        const phase = beat - Math.floor(beat);
+        type LineRow = { label: string; hot: number[]; flash: boolean; used: number };
+        const rows: LineRow[] = [];
+        const range = (a: number, b: number) => {
+          const r: number[] = [];
+          for (let k = a; k < b; k++) r.push(k);
+          return r;
+        };
+        if (soa) {
+          const idx = focus % 16;
+          ['X[ ] ARRAY', 'Y[ ] ARRAY', 'VX[ ] ARRAY', 'VY[ ] ARRAY'].forEach((label) => {
+            rows.push({ label, hot: range(0, 64), flash: idx === 0, used: 64 });
+          });
+        } else {
+          rows.push({ label: 'PTR ARRAY LINE', hot: range(0, 8), flash: true, used: 8 });
+          rows.push({
+            label: 'OBJECT LINE A',
+            hot: [...range(32, 36), ...range(40, 48), ...range(56, 60)],
+            flash: true,
+            used: 16,
+          });
+          rows.push({ label: 'OBJECT LINE B (STRADDLE)', hot: range(8, 16), flash: true, used: 8 });
+        }
+        rows.forEach((row, ri) => {
+          const ry = panelY + 14 + ri * (rowH + 6);
+          ctx.fillStyle = '#c9c7d0';
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText(row.label, lx0 + 8, ry + 13);
+          const hotSet = new Set(row.hot);
+          for (let b = 0; b < 64; b++) {
+            const hot = hotSet.has(b);
+            ctx.fillStyle = hot ? (soa ? '#3b82f6' : '#2f6fd6') : '#2a2a33';
+            ctx.fillRect(lx0 + labelW + b * cellW, ry, Math.max(1, cellW - 1), rowH);
+          }
+          if (soa) {
+            // 4-byte float cells: highlight the one the current entity is reading
+            const idx = focus % 16;
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(lx0 + labelW + idx * 4 * cellW - 0.5, ry - 1, 4 * cellW, rowH + 2);
+            ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+            ctx.lineWidth = 1;
+            for (let g = 1; g < 16; g++) {
+              ctx.beginPath();
+              ctx.moveTo(lx0 + labelW + g * 4 * cellW - 0.5, ry);
+              ctx.lineTo(lx0 + labelW + g * 4 * cellW - 0.5, ry + rowH);
+              ctx.stroke();
+            }
+          }
+          if (row.flash && phase < 0.6) {
+            ctx.fillStyle = `rgba(244,91,122,${(0.5 * (1 - phase / 0.6)).toFixed(3)})`;
+            ctx.fillRect(lx0 + labelW, ry, 64 * cellW, rowH);
+          }
+          ctx.strokeStyle = row.flash && phase < 0.6 ? '#f45b7a' : '#3a3a46';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(lx0 + labelW - 0.5, ry - 0.5, 64 * cellW + 1, rowH + 1);
+          ctx.fillStyle = soa ? '#34d399' : '#f5b82e';
+          ctx.font = '700 10px "JetBrains Mono", monospace';
+          ctx.fillText(`${row.used}/64B used`, lx0 + labelW + 64 * cellW + 10, ry + 14);
+        });
+        ctx.fillStyle = soa ? '#34d399' : '#f45b7a';
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.fillText(
+          soa
+            ? '1 line fill serves 16 entities · prefetcher streams the next line'
+            : `${reqPerEnt.toFixed(1)} line requests / entity · ${missPerEnt.toFixed(1)} fills of mostly-cold bytes`,
+          lx0 + 8,
+          panelY + panelH - 8
+        );
+      }
+
+      // --- L1 hit-rate + stall meter ---
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText('L1 HIT RATE · 32KB 8-WAY · 64B LINES', 18, meterY - 6);
+      ctx.fillStyle = '#1a1a22';
+      ctx.fillRect(18, meterY, aw, 12);
+      ctx.fillStyle = hitPct > 85 ? '#3b82f6' : hitPct > 55 ? '#f5b82e' : '#f45b7a';
+      ctx.fillRect(18, meterY, aw * (hitPct / 100), 12);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.fillText(`${hitPct.toFixed(0)}% HIT · ${(100 - hitPct).toFixed(0)}% MISS`, 24, meterY + 10);
+      // compute vs memory-stall split of the update loop
+      const stallFrac = Math.min(1, stallMs / Math.max(0.01, updateMs));
+      ctx.fillStyle = '#1a1a22';
+      ctx.fillRect(18, meterY + 18, aw, 8);
+      ctx.fillStyle = '#22d3ee';
+      ctx.fillRect(18, meterY + 18, aw * (1 - stallFrac), 8);
+      ctx.fillStyle = '#f45b7a';
+      ctx.fillRect(18 + aw * (1 - stallFrac), meterY + 18, aw * stallFrac, 8);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#c9c7d0';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.fillText(`UPDATE ${updateMs.toFixed(1)}ms · MEMORY STALL ${stallMs.toFixed(1)}ms (RED)`, w - 18, meterY - 6);
+      ctx.textAlign = 'left';
+
+      // --- frame strip ---
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText('FRAME TIME (ms) · DASHED = 60 FPS' + (xOn ? ' · CYAN = UPDATE+RENDER WORK' : ''), 18, stripY - 8);
+      drawFrameStrip(ctx, 18, stripY, w - 36, stripH, intervals, work, 60, CL_HIST, xOn);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = frameMs > FRAME_BUDGET_MS ? '#f45b7a' : '#34d399';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(`${frameMs.toFixed(1)}ms · ${fps.toFixed(0)} FPS`, w - 18, stripY - 8);
+      ctx.textAlign = 'left';
+
+      drawLabHeader(
+        ctx,
+        'SCENE · CACHE LOCALITY',
+        soa ? 'STRUCTURE OF ARRAYS · CONTIGUOUS HOT DATA' : 'ARRAY OF STRUCTS · POINTER CHASING',
+        soa
+          ? 'x, y, vx, vy live in four tight buffers: every 64-byte line feeds 16 entities.'
+          : 'Each entity is a scattered 208B heap object; hot floats are buried between cold metadata.'
+      );
+
+      if (frame % 6 === 0) {
+        report(
+          `L1 HIT ${hitPct.toFixed(0)}% · UPDATE ${updateMs.toFixed(1)}ms · WASTE ${wasted.toFixed(0)}B/LINE · ${fps.toFixed(0)} FPS`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 17: KILL SWITCHES & FEATURE FLAGS (live-ops incident response)
+   ============================================================================ */
+const KS_SUBS = [
+  { name: 'PARTICLES', ms: 1.6, color: '#fb923c' },
+  { name: 'VOLUMETRIC FOG', ms: 2.4, color: '#22d3ee' },
+  { name: 'AI CROWD', ms: 1.8, color: '#34d399' },
+  { name: 'POST-FX', ms: 1.2, color: '#e879f9' },
+];
+const KS_BASE_MS = 3.0;
+const KS_HIST = 240;
+const KS_FIXED = 1 / 60;
+const KS_AUTO_MS = 4500;
+const KS_DETECT_S = 1.2;
+const KS_HOTFIX_S = 12;
+const KS_PEAK_CRASH = 46;
+const KS_COHORT_U = 0.37; // this device's fixed rollout bucket
+
+const KillSwitchLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cur = { enabled, canary: Math.round(params.canary ?? 100), xray, onReadout };
+  const propsRef = useRef(cur);
+  propsRef.current = cur;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const flagLive = [true, true, true, true];
+    const flagPendAt = [0, 0, 0, 0];
+    const flagPendVal = [true, true, true, true];
+    let canaryLive = propsRef.current.canary;
+    let canaryPendAt = 0;
+    let canaryPendVal = canaryLive;
+    let lastParamCanary = canaryLive;
+    let actionAt = 0;
+    let incident = false;
+    let incStart = 0;
+    let incCanary = 100;
+    let patched = false;
+    let wasBad = false;
+    let recoveryMs: number | null = null;
+    let recoveryUnit: 'ms' | 's' = 'ms';
+    let crash = 0.2;
+    let leakMs = 0;
+    let autoAt = -1;
+    let autoDone = false;
+    let mode = propsRef.current.enabled;
+    let btnFlash = 0;
+    const btn = { x: 0, y: 0, w: 0, h: 0 };
+    const rowRects = KS_SUBS.map(() => ({ x: 0, y: 0, w: 0, h: 0 }));
+    const intervals: number[] = [];
+    const work: number[] = [];
+    let acc = 0;
+    let last = performance.now();
+    let frame = 0;
+    let rafId = 0;
+    let frameMs = 10;
+
+    const trigger = (now: number) => {
+      if (incident) return;
+      incident = true;
+      incStart = now;
+      patched = false;
+      recoveryMs = null;
+      incCanary = canaryLive;
+      btnFlash = now;
+    };
+
+    const inRect = (r: { x: number; y: number; w: number; h: number }, mx: number, my: number) =>
+      mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
+
+    const onDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const now = performance.now();
+      if (inRect(btn, mx, my)) {
+        trigger(now);
+        return;
+      }
+      if (!propsRef.current.enabled) return;
+      rowRects.forEach((r, i) => {
+        if (!inRect(r, mx, my)) return;
+        flagPendVal[i] = !(flagPendAt[i] > 0 ? flagPendVal[i] : flagLive[i]);
+        flagPendAt[i] = now + 62 + Math.random() * 30;
+        if (i === 1) actionAt = now;
+      });
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const loop = (now: number) => {
+      const { enabled: flagsOn, canary: canaryParam, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h, dpr } = fitCanvas(canvas);
+      if (autoAt < 0) autoAt = now + KS_AUTO_MS;
+      if (!autoDone && now >= autoAt) {
+        autoDone = true;
+        trigger(now);
+      }
+
+      // --- mode switch: leaving the compiled-in world cancels the pending hotfix ---
+      if (flagsOn !== mode) {
+        mode = flagsOn;
+        if (!flagsOn) {
+          for (let i = 0; i < 4; i++) {
+            flagLive[i] = true;
+            flagPendAt[i] = 0;
+          }
+        }
+      }
+
+      // --- remote config propagation (Config CDN → client, ~60–95ms) ---
+      if (canaryParam !== lastParamCanary) {
+        lastParamCanary = canaryParam;
+        canaryPendVal = canaryParam;
+        canaryPendAt = now + (flagsOn ? 70 : 0);
+        actionAt = now;
+      }
+      if (canaryPendAt > 0 && now >= canaryPendAt) {
+        canaryLive = canaryPendVal;
+        canaryPendAt = 0;
+      }
+      for (let i = 0; i < 4; i++) {
+        if (flagPendAt[i] > 0 && now >= flagPendAt[i]) {
+          flagLive[i] = flagPendVal[i];
+          flagPendAt[i] = 0;
+        }
+      }
+      const isLive = (i: number) => (flagsOn ? flagLive[i] : true);
+
+      // --- hotfix pipeline (OFF) ---
+      const hotElapsed = incident && !patched && !flagsOn ? (now - incStart) / 1000 : 0;
+      const hotProg = Math.max(0, Math.min(1, (hotElapsed - KS_DETECT_S) / KS_HOTFIX_S));
+      if (incident && !patched && !flagsOn && hotElapsed - KS_DETECT_S >= KS_HOTFIX_S) {
+        patched = true;
+      }
+
+      const f = (flagsOn ? canaryLive : incCanary) / 100;
+      const bad = incident && !patched && isLive(1) && f > 0;
+      const inCohort = KS_COHORT_U < f;
+      if (wasBad && !bad && recoveryMs === null) {
+        if (flagsOn) {
+          recoveryMs = Math.max(1, now - (actionAt || now));
+          recoveryUnit = 'ms';
+        } else {
+          recoveryMs = (now - incStart) / 1000;
+          recoveryUnit = 's';
+        }
+      }
+      wasBad = bad;
+      const mitigated = incident && !bad;
+
+      // --- fixed-step health model ---
+      acc += Math.min(0.1, (now - last) / 1000);
+      last = now;
+      let guard = 0;
+      while (acc >= KS_FIXED && guard < 4) {
+        const target = bad ? KS_PEAK_CRASH * f * (0.94 + 0.06 * Math.sin(now / 90)) : 0.2;
+        if (bad) crash += (target - crash) * (1 - Math.exp(-KS_FIXED * 2.4));
+        else crash += (target - crash) * (1 - Math.exp(-KS_FIXED * (flagsOn ? 80 : 2.2)));
+        if (bad && inCohort) leakMs = Math.min(42, leakMs + KS_FIXED * 9);
+        else leakMs = Math.max(0, leakMs - KS_FIXED * (flagsOn ? 600 : 40));
+        let ms = KS_BASE_MS;
+        for (let i = 0; i < 4; i++) if (isLive(i)) ms += KS_SUBS[i].ms;
+        ms = (ms + leakMs) * (1 + (hash01(frame * 1.3 + 9.1) - 0.5) * 0.05);
+        frameMs = ms;
+        work.push(ms);
+        intervals.push(Math.max(FRAME_BUDGET_MS, ms));
+        if (intervals.length > KS_HIST) {
+          intervals.shift();
+          work.shift();
+        }
+        acc -= KS_FIXED;
+        guard += 1;
+        frame += 1;
+      }
+      if (guard === 4) acc = 0;
+      const crashOn = crash > 5;
+      const t = now / 1000;
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- layout ---
+      const stripH = 50;
+      const stripY = h - stripH - 14;
+      const rightW = Math.max(250, Math.min(380, w * 0.38));
+      const vTop = 92;
+      const vx0 = 18;
+      const vw = Math.max(200, w - 36 - rightW - 14);
+      const vh = Math.max(150, stripY - 28 - vTop);
+      const rx = vx0 + vw + 14;
+
+      // --- viewport: running mini-game with 4 subsystems ---
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(vx0, vTop, vw, vh);
+      ctx.clip();
+      const shake = bad && inCohort ? (hash01(frame * 2.1) - 0.5) * 5 : 0;
+      ctx.translate(shake, shake * 0.6);
+      ctx.fillStyle = '#0d0d12';
+      ctx.fillRect(vx0 - 6, vTop - 6, vw + 12, vh + 12);
+      ctx.strokeStyle = '#17171f';
+      ctx.lineWidth = 1;
+      for (let gx = vx0; gx < vx0 + vw; gx += 36) {
+        ctx.beginPath();
+        ctx.moveTo(gx, vTop);
+        ctx.lineTo(gx, vTop + vh);
+        ctx.stroke();
+      }
+      for (let gy = vTop; gy < vTop + vh; gy += 36) {
+        ctx.beginPath();
+        ctx.moveTo(vx0, gy);
+        ctx.lineTo(vx0 + vw, gy);
+        ctx.stroke();
+      }
+      const cx = vx0 + vw / 2;
+      const cy = vTop + vh / 2;
+      // core game: player cube
+      const pxp = cx + Math.cos(t * 0.8) * vw * 0.22;
+      const pyp = cy + Math.sin(t * 1.1) * vh * 0.2;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(pxp - 7, pyp - 7, 14, 14);
+      ctx.fillStyle = '#3b82f6';
+      ctx.fillRect(pxp - 7, pyp - 7, 14, 4);
+      // AI crowd
+      if (isLive(2)) {
+        ctx.fillStyle = '#34d399';
+        for (let k = 0; k < 22; k++) {
+          const ax = cx + Math.sin(t * (0.3 + hash01(k) * 0.5) + k) * vw * 0.42;
+          const ay = cy + Math.cos(t * (0.25 + hash01(k + 40) * 0.5) + k * 2) * vh * 0.4;
+          ctx.fillRect(ax - 3, ay - 3, 6, 6);
+        }
+      }
+      // particles
+      if (isLive(0)) {
+        for (let e = 0; e < 3; e++) {
+          const ex = vx0 + vw * (0.2 + e * 0.3);
+          const ey = vTop + vh * 0.86;
+          for (let k = 0; k < 28; k++) {
+            const ph = (t * 0.9 + k / 28 + e * 0.33) % 1;
+            const spread = (hash01(k * 3.3 + e) - 0.5) * 120;
+            ctx.fillStyle = `rgba(251,146,60,${(1 - ph).toFixed(2)})`;
+            ctx.fillRect(ex + spread * ph, ey - ph * vh * 0.5 + 90 * ph * ph, 2.5, 2.5);
+          }
+        }
+      }
+      // volumetric fog (the leaky one)
+      if (isLive(1)) {
+        const inflate = bad && inCohort ? 1 + leakMs / 9 : 1;
+        for (let k = 0; k < 7; k++) {
+          const fx = cx + Math.sin(t * 0.25 + k * 1.9) * vw * 0.35;
+          const fy = cy + Math.cos(t * 0.21 + k * 2.3) * vh * 0.3;
+          const r = (46 + hash01(k * 5.5) * 30) * inflate;
+          ctx.fillStyle = bad && inCohort ? 'rgba(232,121,249,0.16)' : 'rgba(150,200,230,0.09)';
+          ctx.beginPath();
+          ctx.arc(fx, fy, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (bad && inCohort) {
+          for (let k = 0; k < 16; k++) {
+            const gx = vx0 + hash01(frame * 0.7 + k * 3.1) * vw;
+            const gy = vTop + hash01(frame * 1.3 + k * 5.7) * vh;
+            ctx.fillStyle = hash01(frame + k) > 0.5 ? '#e879f9' : '#000000';
+            ctx.fillRect(gx, gy, 20 + hash01(k + frame) * 60, 4 + hash01(k * 2 + frame) * 14);
+          }
+        }
+      }
+      // post-fx: vignette + scanlines
+      if (isLive(3)) {
+        const vg = ctx.createRadialGradient(cx, cy, Math.min(vw, vh) * 0.25, cx, cy, Math.max(vw, vh) * 0.65);
+        vg.addColorStop(0, 'rgba(0,0,0,0)');
+        vg.addColorStop(1, 'rgba(0,0,0,0.6)');
+        ctx.fillStyle = vg;
+        ctx.fillRect(vx0, vTop, vw, vh);
+        ctx.fillStyle = 'rgba(255,255,255,0.025)';
+        for (let sy = vTop; sy < vTop + vh; sy += 4) ctx.fillRect(vx0, sy, vw, 1);
+      }
+      if (crashOn && inCohort) {
+        ctx.fillStyle = `rgba(244,91,122,${Math.min(0.2, crash / 200).toFixed(3)})`;
+        ctx.fillRect(vx0, vTop, vw, vh);
+        ctx.fillStyle = '#f45b7a';
+        ctx.textAlign = 'center';
+        ctx.font = '700 20px "Chakra Petch", sans-serif';
+        ctx.fillText('⚠ DRIVER CRASH · LEAK IN VOLUMETRIC FOG', cx, cy - 6);
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.fillText(`FLEET CRASH RATE ${crash.toFixed(1)}% · GPU MEM +${(leakMs * 38).toFixed(0)}MB`, cx, cy + 16);
+        ctx.textAlign = 'left';
+      } else if (crashOn) {
+        ctx.fillStyle = '#f5b82e';
+        ctx.textAlign = 'center';
+        ctx.font = '700 13px "JetBrains Mono", monospace';
+        ctx.fillText(`YOUR DEVICE IS SAFE (BUCKET ${(KS_COHORT_U * 100).toFixed(0)}%) · FLEET CRASHING ${crash.toFixed(0)}%`, cx, cy + vh * 0.38);
+        ctx.textAlign = 'left';
+      } else if (mitigated) {
+        ctx.fillStyle = '#34d399';
+        ctx.textAlign = 'center';
+        ctx.font = '700 15px "Chakra Petch", sans-serif';
+        ctx.fillText(flagsOn ? '✔ ISOLATED · ZERO DOWNTIME' : '✔ HOTFIX ROLLED OUT', cx, vTop + vh - 18);
+        ctx.textAlign = 'left';
+      }
+      ctx.restore();
+      ctx.strokeStyle = crashOn && inCohort ? '#f45b7a' : '#282834';
+      ctx.lineWidth = crashOn && inCohort ? 2 : 1;
+      ctx.strokeRect(vx0, vTop, vw, vh);
+
+      // subsystem status chips (top-left of viewport)
+      ctx.font = '700 9px "Silkscreen", monospace';
+      KS_SUBS.forEach((s, i) => {
+        const chipX = vx0 + 8 + i * 0;
+        const chipY = vTop + 8 + i * 16;
+        ctx.fillStyle = 'rgba(9,9,12,0.88)';
+        ctx.fillRect(chipX, chipY, 128, 14);
+        ctx.fillStyle = isLive(i) ? s.color : '#4a4a55';
+        ctx.fillRect(chipX + 4, chipY + 3, 8, 8);
+        ctx.fillStyle = isLive(i) ? '#e6e4ec' : '#6b6b76';
+        ctx.fillText(`${s.name}${isLive(i) ? '' : ' · OFF'}`, chipX + 18, chipY + 11);
+      });
+
+      // incident button
+      btn.w = 196;
+      btn.h = 30;
+      btn.x = vx0 + vw - btn.w - 8;
+      btn.y = vTop + 8;
+      ctx.globalAlpha = incident && !patched && bad ? 0.45 : 1;
+      drawLabButton(ctx, btn, 'SIMULATE LIVE INCIDENT', now - btnFlash < 160);
+      ctx.globalAlpha = 1;
+
+      // --- control plane panel ---
+      const panH = 236;
+      ctx.fillStyle = '#0f0f14';
+      ctx.fillRect(rx, vTop, rightW, panH);
+      ctx.strokeStyle = '#282834';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(rx, vTop, rightW, panH);
+      ctx.fillStyle = flagsOn ? '#3b82f6' : '#f45b7a';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText(flagsOn ? 'REMOTE FEATURE FLAGS · LIVE CONFIG' : 'NO KILL SWITCHES · FLAGS COMPILED IN', rx + 10, vTop + 18);
+      KS_SUBS.forEach((s, i) => {
+        const ry = vTop + 28 + i * 32;
+        rowRects[i] = { x: rx + 8, y: ry, w: rightW - 16, h: 26 };
+        ctx.fillStyle = '#14141b';
+        ctx.fillRect(rx + 8, ry, rightW - 16, 26);
+        ctx.fillStyle = s.color;
+        ctx.fillRect(rx + 8, ry, 3, 26);
+        ctx.fillStyle = flagsOn ? '#ffffff' : '#7d7d88';
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.fillText(s.name, rx + 18, ry + 17);
+        const tx = rx + rightW - 62;
+        const on = isLive(i);
+        const pending = flagsOn && flagPendAt[i] > 0;
+        ctx.fillStyle = !flagsOn ? '#2a2a33' : on ? '#2563eb' : '#3a3a46';
+        ctx.fillRect(tx, ry + 5, 44, 16);
+        ctx.fillStyle = flagsOn ? '#ffffff' : '#55555f';
+        ctx.fillRect(on ? tx + 26 : tx + 2, ry + 7, 16, 12);
+        if (pending) {
+          ctx.fillStyle = '#f5b82e';
+          ctx.font = '700 8px "Silkscreen", monospace';
+          ctx.textAlign = 'right';
+          ctx.fillText('SYNC…', tx - 6, ry + 16);
+          ctx.textAlign = 'left';
+        } else if (!flagsOn) {
+          ctx.fillStyle = '#55555f';
+          ctx.font = '700 8px "Silkscreen", monospace';
+          ctx.textAlign = 'right';
+          ctx.fillText('LOCKED', tx - 6, ry + 16);
+          ctx.textAlign = 'left';
+        }
+      });
+      // status / hotfix area
+      const sy = vTop + 28 + 4 * 32 + 6;
+      if (!flagsOn) {
+        const showHot = incident && !patched;
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText(
+          showHot ? 'BUILD & DEPLOY HOTFIX ROLLBACK' : patched ? 'HOTFIX LIVE · INCIDENT CLOSED' : 'STANDBY · NO INCIDENT',
+          rx + 10,
+          sy + 8
+        );
+        ctx.fillStyle = '#1a1a22';
+        ctx.fillRect(rx + 10, sy + 16, rightW - 20, 12);
+        const prog = patched ? 1 : hotProg;
+        ctx.fillStyle = patched ? '#34d399' : '#f45b7a';
+        ctx.fillRect(rx + 10, sy + 16, (rightW - 20) * prog, 12);
+        ctx.fillStyle = '#c9c7d0';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        const stage = prog < 0.25 ? 'BUILD' : prog < 0.5 ? 'SIGN + CERTIFY' : prog < 0.8 ? 'STORE REVIEW' : 'STAGED ROLLOUT';
+        ctx.fillText(
+          showHot
+            ? hotElapsed < KS_DETECT_S
+              ? 'PAGING ON-CALL…'
+              : `${stage} · T-${Math.max(0, KS_HOTFIX_S * (1 - hotProg)).toFixed(1)}s (≈45 min compressed)`
+            : '—',
+          rx + 10,
+          sy + 44
+        );
+      } else {
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText('CANARY ROLLOUT', rx + 10, sy + 8);
+        ctx.fillStyle = '#1a1a22';
+        ctx.fillRect(rx + 10, sy + 16, rightW - 20, 12);
+        ctx.fillStyle = '#3b82f6';
+        ctx.fillRect(rx + 10, sy + 16, (rightW - 20) * (canaryLive / 100), 12);
+        ctx.fillStyle = '#c9c7d0';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText(
+          bad
+            ? 'INCIDENT LIVE → FLIP FOG FLAG OFF, OR DIAL CANARY DOWN'
+            : mitigated
+              ? `ISOLATED · ${recoveryMs !== null ? recoveryMs.toFixed(0) : '—'}ms · NO REDEPLOY`
+              : `${canaryLive}% OF PLAYERS ON THE NEW BUILD`,
+          rx + 10,
+          sy + 44
+        );
+      }
+
+      // cohort line
+      ctx.fillStyle = inCohort ? '#f5b82e' : '#34d399';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.fillText(
+        `CANARY ${(flagsOn ? canaryLive : incCanary)}% · YOUR DEVICE: ${inCohort ? 'IN COHORT' : 'NOT IN COHORT'}`,
+        rx,
+        vTop + panH + 18
+      );
+
+      // --- X-Ray: runtime flag-evaluation gate graph ---
+      const gTop = vTop + panH + 32;
+      const gH = vTop + vh - gTop;
+      if (xOn && gH > 110) {
+        ctx.fillStyle = '#0f0f14';
+        ctx.fillRect(rx, gTop, rightW, gH);
+        ctx.strokeStyle = '#282834';
+        ctx.strokeRect(rx, gTop, rightW, gH);
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText('FLAG EVALUATION · CONFIG CDN → FLAG GATE → SUBSYSTEM', rx + 8, gTop + 14);
+        const laneTop = gTop + 26;
+        const laneH = Math.min(26, (gH - 70) / 4);
+        const cdnX = rx + 8;
+        const cdnW = 52;
+        const gateX = rx + rightW * 0.42;
+        const subX = rx + rightW * 0.64;
+        ctx.fillStyle = '#1d2a44';
+        ctx.fillRect(cdnX, laneTop, cdnW, laneH * 4 - 6);
+        ctx.fillStyle = '#93c5fd';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText('CDN', cdnX + 14, laneTop + (laneH * 4 - 6) / 2 + 3);
+        KS_SUBS.forEach((s, i) => {
+          const ly = laneTop + i * laneH + (laneH - 6) / 2;
+          const live = isLive(i);
+          const pend = flagsOn && flagPendAt[i] > 0;
+          const lineCol = !live ? '#f45b7a' : bad && i === 1 ? '#f5b82e' : '#3b82f6';
+          ctx.strokeStyle = lineCol;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash(live ? [] : [4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(cdnX + cdnW, laneTop + (laneH * 4 - 6) / 2);
+          ctx.lineTo(gateX, ly);
+          ctx.stroke();
+          // gate → subsystem branch is cut when bypassed
+          ctx.beginPath();
+          ctx.moveTo(gateX + 14, ly);
+          ctx.lineTo(live ? subX : gateX + 30, ly);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          if (live) {
+            const dp = (t * 0.9 + i * 0.23) % 1;
+            ctx.fillStyle = lineCol;
+            ctx.fillRect(gateX + 14 + dp * (subX - gateX - 14) - 2, ly - 2, 4, 4);
+          }
+          // gate diamond
+          ctx.fillStyle = pend ? '#f5b82e' : live ? '#2563eb' : '#7f1d2d';
+          ctx.beginPath();
+          ctx.moveTo(gateX + 7, ly - 8);
+          ctx.lineTo(gateX + 15, ly);
+          ctx.lineTo(gateX + 7, ly + 8);
+          ctx.lineTo(gateX - 1, ly);
+          ctx.closePath();
+          ctx.fill();
+          // subsystem box
+          ctx.fillStyle = live ? s.color : '#2a2a33';
+          ctx.fillRect(subX, ly - 8, 6, 16);
+          ctx.fillStyle = live ? '#e6e4ec' : '#6b6b76';
+          ctx.font = '700 9px "JetBrains Mono", monospace';
+          ctx.fillText(`${s.name.replace('VOLUMETRIC ', '')}${live ? '' : ' ✕'}`, subX + 11, ly + 3);
+        });
+        // affected cohort grid (100 players)
+        const gridY = laneTop + laneH * 4 + 4;
+        const cells = 50;
+        const cellW = (rightW - 16) / cells;
+        const affected = bad ? Math.round(f * 100) : 0;
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText(`AFFECTED PLAYER COHORT · ${affected}%`, rx + 8, gridY + 8);
+        for (let c = 0; c < cells; c++) {
+          const inFrac = ((c + 0.5) / cells) * 100 <= f * 100;
+          ctx.fillStyle = inFrac ? (bad ? '#f45b7a' : flagsOn ? '#3b82f6' : '#2f9e76') : '#1a1a22';
+          ctx.fillRect(rx + 8 + c * cellW, gridY + 14, Math.max(1, cellW - 1), 10);
+        }
+      }
+
+      // --- frame strip ---
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText('FRAME TIME (ms) · DASHED = 60 FPS' + (xOn ? ' · CYAN = CPU+GPU WORK' : ''), 18, stripY - 8);
+      drawFrameStrip(ctx, 18, stripY, w - 36, stripH, intervals, work, 60, KS_HIST, xOn);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = crash > 5 ? '#f45b7a' : '#34d399';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(`CRASH RATE ${crash.toFixed(1)}% · ${frameMs.toFixed(1)}ms`, w - 18, stripY - 8);
+      ctx.textAlign = 'left';
+
+      drawLabHeader(
+        ctx,
+        'SCENE · KILL SWITCHES',
+        flagsOn ? 'REMOTE FLAGS · INSTANT ISOLATION' : 'COMPILED-IN FEATURES · HOTFIX OR BUST',
+        flagsOn
+          ? 'Flip the broken subsystem off over the wire (<100ms), or dial the canary down. No redeploy.'
+          : 'The leak ships inside the build: the only fix is a rebuild, store review and staged rollout.'
+      );
+
+      if (frame % 6 === 0) {
+        const liveCount = flagLive.filter(Boolean).length;
+        report(
+          `CRASH ${crash.toFixed(1)}% · FLAGS ${flagsOn ? `${liveCount}/4` : 'STATIC'} · RECOVERY ${
+            recoveryMs === null ? '—' : recoveryUnit === 'ms' ? `${recoveryMs.toFixed(0)}ms` : `${recoveryMs.toFixed(1)}s`
+          } · ${frameMs.toFixed(1)}ms`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
 export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
   switch (props.conceptId) {
     case 'percentile-frame-times-p99-1-lows':
@@ -3809,6 +5135,12 @@ export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
       return <TimeSlicingLab {...props} />;
     case 'memory-pools-allocation-free-frames':
       return <MemoryPoolLab {...props} />;
+    case 'state-changes':
+      return <StateChangesLab {...props} />;
+    case 'data-oriented-design-cache-locality':
+      return <CacheLocalityLab {...props} />;
+    case 'kill-switches-feature-flags':
+      return <KillSwitchLab {...props} />;
     default:
       return <CullingLab {...props} />;
   }

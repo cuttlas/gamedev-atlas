@@ -32,6 +32,10 @@ Status legend:
 | 58 | `ledge-forgiveness` | Ledge Forgiveness | `Pending` | Added in Wave 3 |
 | 59 | `step-up-step-offset` | Step-Up / Step Offset | `Pending` | Added in Wave 3 |
 | 60 | `easing-curves` | Easing Curves | `Pending` | Added in Wave 3 |
+| 71 | `input-buffering` | Input Buffering | `Pending` | Added in Wave 4 |
+| 72 | `animation-cancelling` | Animation Cancelling | `Pending` | Added in Wave 4 |
+| 73 | `slope-handling` | Slope Handling | `Pending` | Added in Wave 4 |
+| 74 | `affordance` | Affordance | `Pending` | Added in Wave 4 |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -52,6 +56,10 @@ Status legend:
 | 62 | `prefetching` | Prefetching | `Pending` | Added in Wave 3 |
 | 63 | `visual-hierarchy` | Visual Hierarchy | `Pending` | Added in Wave 3 |
 | 64 | `focus-states-controller-navigation` | Focus & Controller Nav | `Pending` | Added in Wave 3 |
+| 75 | `tick-rate` | Tick Rate | `Pending` | Added in Wave 4 |
+| 76 | `extrapolation-dead-reckoning` | Dead Reckoning | `Pending` | Added in Wave 4 |
+| 77 | `instant-feedback` | Instant Feedback | `Pending` | Added in Wave 4 |
+| 78 | `loading-masking-corridors-elevators-fades` | Loading Masking | `Pending` | Added in Wave 4 |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
@@ -71,6 +79,9 @@ Status legend:
 | 65 | `hdr-rendering` | HDR Rendering | `Pending` | Added in Wave 3 |
 | 66 | `image-based-lighting-ibl` | Image-Based Lighting (IBL) | `Pending` | Added in Wave 3 |
 | 67 | `area-lights` | Area Lights | `Pending` | Added in Wave 3 |
+| 79 | `shadow-bias-acne-peter-panning` | Shadow Bias (Acne & Peter Panning) | `Pending` | Added in Wave 4 |
+| 80 | `clear-coat` | Clear Coat | `Pending` | Added in Wave 4 |
+| 81 | `pcf-pcss-soft-shadows` | Soft Shadows (PCF/PCSS) | `Pending` | Added in Wave 4 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 
@@ -103,3 +114,6 @@ Status legend:
 | 68 | `draw-calls` | Draw Calls | `Pending` | Added in Wave 3 |
 | 69 | `time-slicing-amortization` | Time Slicing | `Pending` | Added in Wave 3 |
 | 70 | `memory-pools-allocation-free-frames` | Memory Pools | `Pending` | Added in Wave 3 |
+| 82 | `state-changes` | State Changes | `Pending` | Added in Wave 4 |
+| 83 | `data-oriented-design-cache-locality` | Cache Locality (DOD) | `Pending` | Added in Wave 4 |
+| 84 | `kill-switches-feature-flags` | Kill Switches & Feature Flags | `Pending` | Added in Wave 4 |

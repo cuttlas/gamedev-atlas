@@ -5041,6 +5041,1398 @@ const FocusNavLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 
 
 /* ============================================================================
+   WAVE 4 SHARED
+   ============================================================================ */
+const NET_CYAN = '#06B6D4';
+const NET_PANEL = '#131318';
+const NET_PANEL_2 = '#1C1C24';
+const NET_BG = '#09090C';
+const NET_LINE = '#3a3a4a';
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
+/* ============================================================================
+   LAB 16: TICK RATE (Server only simulates + judges shots on discrete ticks)
+   ============================================================================ */
+const TickRateLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hz = params.hz ?? 64;
+  const propsRef = useRef({ enabled, hz, xray, onReadout });
+  propsRef.current = { enabled, hz, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const HALF = 20;
+    interface Snap {
+      t: number;
+      x: number;
+      y: number;
+    }
+    interface TShot {
+      t: number;
+      x: number;
+      y: number;
+      done: boolean;
+      hit: boolean;
+      doneT: number;
+      tx: number;
+      ty: number;
+    }
+    const snaps: Snap[] = [];
+    const pulses: number[] = [];
+    let shots: TShot[] = [];
+    const stats = { shots: 0, hits: 0, delaySum: 0, resolved: 0 };
+    let nextTick = -1;
+    let lastTick = 0;
+    let tickNo = 0;
+    let server = { x: -999, y: -999 };
+    const start = performance.now();
+
+    canvas.style.cursor = 'crosshair';
+    canvas.style.touchAction = 'none';
+    const onPointerDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      shots.push({
+        t: performance.now(),
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+        done: false,
+        hit: false,
+        doneT: 0,
+        tx: 0,
+        ty: 0,
+      });
+      stats.shots += 1;
+      soundEngine.playKnobTick(0.9);
+    };
+    canvas.addEventListener('pointerdown', onPointerDown);
+
+    // Fast strafing target (peak ≈ 900 px/s)
+    const truePos = (sec: number, w: number, h: number) => {
+      const amp = Math.min(w * 0.4, 340);
+      return {
+        x: w / 2 + amp * (0.7 * Math.sin(2.3 * sec) + 0.3 * Math.sin(4.1 * sec + 1)),
+        y: h / 2 + 10 + 60 * Math.sin(1.7 * sec + 0.5),
+      };
+    };
+
+    let rafId = 0;
+    let frame = 0;
+    const loop = (now: number) => {
+      const { enabled: on, hz: chosen, xray: xOn, onReadout: report } = propsRef.current;
+      const effHz = on ? chosen : 10;
+      const interval = 1000 / effHz;
+      const { w, h } = netPrep(canvas, ctx);
+
+      if (nextTick < 0) nextTick = now;
+      if (now - nextTick > 300) nextTick = now; // tab was hidden: resync
+      while (nextTick <= now) {
+        const tp = truePos((nextTick - start) / 1000, w, h);
+        for (const s of shots) {
+          if (!s.done && s.t <= nextTick) {
+            s.done = true;
+            s.doneT = nextTick;
+            s.tx = tp.x;
+            s.ty = tp.y;
+            s.hit = Math.abs(s.x - tp.x) <= HALF && Math.abs(s.y - tp.y) <= HALF;
+            stats.resolved += 1;
+            stats.delaySum += nextTick - s.t;
+            if (s.hit) {
+              stats.hits += 1;
+              soundEngine.playJump(1.3, 0.6);
+            }
+          }
+        }
+        server = tp;
+        snaps.push({ t: nextTick, x: tp.x, y: tp.y });
+        pulses.push(nextTick);
+        lastTick = nextTick;
+        tickNo += 1;
+        nextTick += interval;
+      }
+      while (snaps.length && snaps[0].t < now - 900) snaps.shift();
+      while (pulses.length && pulses[0] < now - 700) pulses.shift();
+      shots = shots.filter((s) => !s.done || now - s.doneT < 1400);
+
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · TICK RATE',
+        'STRAFING TARGET RANGE',
+        'Click the target where you see it — the server only judges the shot on its next tick'
+      );
+
+      const accent = on ? NET_CYAN : '#f45b7a';
+      ctx.fillStyle = accent;
+      ctx.font = '700 11px "Silkscreen", monospace';
+      ctx.fillText(
+        on
+          ? `SERVER ${effHz}Hz · ${interval.toFixed(1)}ms TICKS`
+          : 'SERVER LOCKED 10Hz · 100ms TICKS',
+        18,
+        100
+      );
+
+      if (xOn) {
+        // Discrete snapshot ghost trail
+        for (const s of snaps) {
+          const a = clamp01(1 - (now - s.t) / 700);
+          ctx.fillStyle = `rgba(245,184,46,${0.15 + a * 0.7})`;
+          ctx.fillRect(s.x - 2.5, s.y - 2.5, 5, 5);
+        }
+        // Continuous truth the server is sampling
+        const tp = truePos((now - start) / 1000, w, h);
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(tp.x - HALF, tp.y - HALF, HALF * 2, HALF * 2);
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(255,255,255,0.55)';
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.fillText('TRUE POSITION (between ticks)', tp.x - 70, tp.y - HALF - 8);
+        ctx.fillStyle = '#f5b82e';
+        ctx.fillText(`GAP ${Math.round(Math.hypot(tp.x - server.x, tp.y - server.y))}px`, server.x - 22, server.y + HALF + 14);
+      }
+
+      // The target as the client sees it: last server snapshot
+      ctx.fillStyle = on ? NET_CYAN : '#9896a0';
+      ctx.strokeStyle = '#050507';
+      ctx.lineWidth = 2.5;
+      ctx.fillRect(server.x - HALF, server.y - HALF, HALF * 2, HALF * 2);
+      ctx.strokeRect(server.x - HALF, server.y - HALF, HALF * 2, HALF * 2);
+      ctx.fillStyle = NET_BG;
+      ctx.fillRect(server.x - 12, server.y - 4, 24, 8);
+      ctx.fillStyle = '#f45b7a';
+      ctx.fillRect(server.x - 4, server.y - 3, 8, 6);
+
+      // Shots
+      for (const s of shots) {
+        if (!s.done) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(s.x - 7, s.y);
+          ctx.lineTo(s.x + 7, s.y);
+          ctx.moveTo(s.x, s.y - 7);
+          ctx.lineTo(s.x, s.y + 7);
+          ctx.stroke();
+          ctx.fillStyle = 'rgba(255,255,255,0.55)';
+          ctx.font = '500 9px "JetBrains Mono", monospace';
+          ctx.fillText('…awaiting tick', s.x + 10, s.y - 8);
+          continue;
+        }
+        const age = now - s.doneT;
+        const a = clamp01(1 - age / 1300);
+        if (xOn) {
+          ctx.strokeStyle = `rgba(245,184,46,${a})`;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([4, 3]);
+          ctx.strokeRect(s.tx - HALF, s.ty - HALF, HALF * 2, HALF * 2);
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y);
+          ctx.lineTo(s.tx, s.ty);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        const col = s.hit ? '52,211,153' : '244,91,122';
+        if (s.hit) {
+          const r = 8 + Math.min(1, age / 200) * 20;
+          ctx.strokeStyle = `rgba(${col},${a})`;
+          ctx.lineWidth = 3;
+          ctx.strokeRect(s.x - r, s.y - r, r * 2, r * 2);
+        } else {
+          ctx.strokeStyle = `rgba(${col},${a})`;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(s.x - 9, s.y - 9);
+          ctx.lineTo(s.x + 9, s.y + 9);
+          ctx.moveTo(s.x + 9, s.y - 9);
+          ctx.lineTo(s.x - 9, s.y + 9);
+          ctx.stroke();
+        }
+        ctx.fillStyle = `rgba(${col},${a})`;
+        ctx.font = '700 14px "Chakra Petch", sans-serif';
+        ctx.fillText(
+          `${s.hit ? 'HIT' : 'MISS'} · +${Math.round(s.doneT - s.t)}ms`,
+          s.x + 14,
+          s.y - 14 - age * 0.01
+        );
+      }
+
+      // X-Ray: live tick-pulse waveform
+      if (xOn) {
+        const bx = 18;
+        const bw = w - 36;
+        const by = h - 64;
+        const bh = 26;
+        ctx.fillStyle = NET_PANEL;
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeStyle = NET_LINE;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx, by, bw, bh);
+        const WIN = 600;
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        for (const t of pulses) {
+          const px = bx + bw - ((now - t) / WIN) * bw;
+          if (px < bx) continue;
+          ctx.moveTo(px, by + bh - 3);
+          ctx.lineTo(px, by + 3);
+        }
+        ctx.stroke();
+        // phase bar toward next tick
+        ctx.fillStyle = 'rgba(245,184,46,0.85)';
+        ctx.fillRect(bx, by + bh + 3, bw * clamp01((now - lastTick) / interval), 3);
+        ctx.fillStyle = 'rgba(220,218,226,0.7)';
+        ctx.font = '500 9px "JetBrains Mono", monospace';
+        ctx.fillText(`TICK #${tickNo} · LAST ${WIN}ms`, bx + 4, by - 5);
+      }
+
+      const avgDelay = stats.resolved > 0 ? stats.delaySum / stats.resolved : 0;
+      ctx.font = '600 12px "JetBrains Mono", monospace';
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(
+        `TICK ${effHz}Hz   INTERVAL ${interval.toFixed(1)}ms   HITS ${stats.hits}/${stats.shots}`,
+        18,
+        h - 16
+      );
+      ctx.fillStyle = avgDelay > 30 ? '#f45b7a' : '#34d399';
+      ctx.fillText(`AVG SHOT DELAY ${avgDelay.toFixed(1)}ms`, Math.min(w - 220, 18 + 470), h - 16);
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          `${effHz}Hz · ${interval.toFixed(1)}ms · HITS ${stats.hits}/${stats.shots}`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 17: EXTRAPOLATION / DEAD RECKONING (p + v·dt + ½·a·dt² with error blending)
+   ============================================================================ */
+const DeadReckoningLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dropoutRef = useRef(0);
+  const interval = params.interval ?? 220;
+  const propsRef = useRef({ enabled, interval, xray, onReadout });
+  propsRef.current = { enabled, interval, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    interface KState {
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      ax: number;
+      ay: number;
+    }
+    interface Pkt {
+      seq: number;
+      sentT: number;
+      arriveT: number;
+      lost: boolean;
+      s: KState;
+    }
+    interface Mark {
+      x: number;
+      y: number;
+      t: number;
+      lost: boolean;
+    }
+    const start = performance.now();
+    dropoutRef.current = 0;
+    let layout = { cx: 400, cy: 300, A: 300, B: 100 };
+    const truth = (now: number): KState => {
+      const t = (now - start) / 1000;
+      const wx = 1.6;
+      const wy = 2.5;
+      const { cx, cy, A, B } = layout;
+      return {
+        x: cx + A * Math.sin(wx * t),
+        y: cy + B * Math.sin(wy * t + 0.8),
+        vx: A * wx * Math.cos(wx * t),
+        vy: B * wy * Math.cos(wy * t + 0.8),
+        ax: -A * wx * wx * Math.sin(wx * t),
+        ay: -B * wy * wy * Math.sin(wy * t + 0.8),
+      };
+    };
+    const MAX_DT = 1.2;
+    const extrap = (p: Pkt, now: number) => {
+      const dt = Math.min(MAX_DT, Math.max(0, (now - p.sentT) / 1000));
+      return {
+        x: p.s.x + p.s.vx * dt + 0.5 * p.s.ax * dt * dt,
+        y: p.s.y + p.s.vy * dt + 0.5 * p.s.ay * dt * dt,
+        vx: p.s.vx + p.s.ax * dt,
+        vy: p.s.vy + p.s.ay * dt,
+      };
+    };
+
+    let seq = 0;
+    let nextSend = start;
+    const inflight: Pkt[] = [];
+    let latest: Pkt | null = null;
+    let offX = 0;
+    let offY = 0;
+    let lostCount = 0;
+    let lastJump = 0;
+    let jumpFlash = -9999;
+    const marks: Mark[] = [];
+    const trail: { x: number; y: number; jump: boolean }[] = [];
+    let prev = start;
+    let rafId = 0;
+    let frame = 0;
+    let dispX = 0;
+    let dispY = 0;
+    let errPx = 0;
+
+    const loop = (now: number) => {
+      const { enabled: on, interval: ivl, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h } = netPrep(canvas, ctx);
+      layout = {
+        cx: w / 2,
+        cy: h / 2 + 28,
+        A: Math.min(w * 0.38, 330),
+        B: Math.min(h * 0.24, 110),
+      };
+      const dtFrame = Math.min(0.05, Math.max(0, (now - prev) / 1000));
+      prev = now;
+
+      const down = dropoutRef.current > now;
+
+      // Sender: a full kinematic state packet every `interval` ms
+      if (now - nextSend > 600) nextSend = now;
+      while (nextSend <= now) {
+        const s = truth(nextSend);
+        const lat = 70 + netHash01(seq * 7 + 3) * 50;
+        const dropped = dropoutRef.current > nextSend || netHash01(seq * 13 + 5) < 0.05;
+        inflight.push({ seq, sentT: nextSend, arriveT: nextSend + lat, lost: dropped, s });
+        seq += 1;
+        nextSend += ivl;
+      }
+
+      // Receiver
+      for (let i = inflight.length - 1; i >= 0; i--) {
+        const p = inflight[i];
+        if (p.arriveT > now) continue;
+        inflight.splice(i, 1);
+        if (p.lost) {
+          lostCount += 1;
+          marks.push({ x: p.s.x, y: p.s.y, t: now, lost: true });
+          continue;
+        }
+        if (latest && p.seq < latest.seq) continue; // stale reorder
+        if (latest) {
+          const oldPred = extrap(latest, now);
+          const newPred = extrap(p, now);
+          offX += oldPred.x - newPred.x;
+          offY += oldPred.y - newPred.y;
+          lastJump = Math.hypot(p.s.x - latest.s.x, p.s.y - latest.s.y);
+          if (!on) jumpFlash = now;
+        }
+        latest = p;
+        marks.push({ x: p.s.x, y: p.s.y, t: now, lost: false });
+      }
+      if (!latest) {
+        const s0 = truth(start);
+        latest = { seq: -1, sentT: start, arriveT: start, lost: false, s: s0 };
+      }
+      while (marks.length && marks[0].t < now - 1600) marks.shift();
+
+      offX *= Math.exp(-9 * dtFrame);
+      offY *= Math.exp(-9 * dtFrame);
+
+      const pred = extrap(latest, now);
+      if (on) {
+        dispX = pred.x + offX;
+        dispY = pred.y + offY;
+      } else {
+        dispX = latest.s.x;
+        dispY = latest.s.y;
+      }
+      const tr = truth(now);
+      errPx = Math.hypot(dispX - tr.x, dispY - tr.y);
+      const ageMs = Math.max(0, now - latest.sentT);
+
+      const last = trail[trail.length - 1];
+      trail.push({
+        x: dispX,
+        y: dispY,
+        jump: !!last && Math.hypot(dispX - last.x, dispY - last.y) > 45,
+      });
+      if (trail.length > 50) trail.shift();
+
+      // -------------------------------------------------------------- render
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · DEAD RECKONING',
+        'REMOTE RACING CRAFT',
+        'The craft only reports its state in periodic packets — what does the gap between them look like?'
+      );
+      const accent = on ? NET_CYAN : '#f45b7a';
+      ctx.fillStyle = accent;
+      ctx.font = '700 11px "Silkscreen", monospace';
+      ctx.fillText(
+        on
+          ? 'DEAD RECKONING ON · p + v·dt + ½·a·dt²'
+          : 'EXTRAPOLATION OFF · FREEZE UNTIL NEXT PACKET',
+        18,
+        100
+      );
+      if (down) {
+        ctx.fillStyle = '#f45b7a';
+        ctx.font = '700 13px "Chakra Petch", sans-serif';
+        ctx.fillText(`LINK DOWN — ${Math.max(0, (dropoutRef.current - now) / 1000).toFixed(1)}s`, 18, 122);
+      }
+
+      // Racing line
+      ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+      ctx.lineWidth = 14;
+      ctx.beginPath();
+      for (let i = 0; i <= 160; i++) {
+        const tt = (i / 160) * Math.PI * 2;
+        const px = layout.cx + layout.A * Math.sin(tt);
+        const py = layout.cy + layout.B * Math.sin((2.5 / 1.6) * tt + 0.8);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+
+      // Display trail (jump segments flash red)
+      ctx.lineWidth = 2.5;
+      for (let i = 1; i < trail.length; i++) {
+        const a = trail[i - 1];
+        const b = trail[i];
+        const al = i / trail.length;
+        ctx.strokeStyle = b.jump ? `rgba(244,91,122,${0.35 + al * 0.6})` : `rgba(6,182,212,${al * 0.55})`;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+
+      if (xOn) {
+        // Packet markers
+        for (const m of marks) {
+          const a = clamp01(1 - (now - m.t) / 1600);
+          if (m.lost) {
+            ctx.strokeStyle = `rgba(244,91,122,${a})`;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(m.x - 6, m.y - 6);
+            ctx.lineTo(m.x + 6, m.y + 6);
+            ctx.moveTo(m.x + 6, m.y - 6);
+            ctx.lineTo(m.x - 6, m.y + 6);
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = `rgba(52,211,153,${a})`;
+            ctx.fillRect(m.x - 3, m.y - 3, 6, 6);
+          }
+        }
+        // Prediction path + growing uncertainty cone from last packet
+        const dtAge = Math.min(MAX_DT, ageMs / 1000);
+        ctx.strokeStyle = 'rgba(245,184,46,0.75)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        const steps = 24;
+        for (let i = 0; i <= steps; i++) {
+          const dt = (dtAge * i) / steps;
+          const px = latest.s.x + latest.s.vx * dt + 0.5 * latest.s.ax * dt * dt;
+          const py = latest.s.y + latest.s.vy * dt + 0.5 * latest.s.ay * dt * dt;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const cone = 8 + 55 * dtAge * dtAge;
+        ctx.fillStyle = 'rgba(245,184,46,0.12)';
+        ctx.strokeStyle = 'rgba(245,184,46,0.5)';
+        ctx.beginPath();
+        ctx.arc(pred.x, pred.y, cone, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        // velocity vector at the packet
+        ctx.strokeStyle = '#f5b82e';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(latest.s.x, latest.s.y);
+        ctx.lineTo(latest.s.x + latest.s.vx * 0.25, latest.s.y + latest.s.vy * 0.25);
+        ctx.stroke();
+        ctx.fillStyle = '#f5b82e';
+        ctx.fillRect(latest.s.x - 4, latest.s.y - 4, 8, 8);
+        ctx.font = '600 9.5px "JetBrains Mono", monospace';
+        ctx.fillText('LAST PACKET (p, v, a)', latest.s.x + 8, latest.s.y - 8);
+        ctx.fillText(`AGE ${Math.round(ageMs)}ms`, pred.x + cone + 6, pred.y);
+
+        // True authoritative ghost
+        ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(tr.x - 12, tr.y - 12, 24, 24);
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(255,255,255,0.7)';
+        ctx.fillText('TRUE', tr.x + 16, tr.y - 14);
+        // Error-correction tether
+        ctx.strokeStyle = on ? '#34d399' : '#f45b7a';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(dispX, dispY);
+        ctx.lineTo(tr.x, tr.y);
+        ctx.stroke();
+        ctx.fillStyle = on ? '#34d399' : '#f45b7a';
+        ctx.fillText(`ERR ${Math.round(errPx)}px`, (dispX + tr.x) / 2 + 8, (dispY + tr.y) / 2);
+      }
+
+      // The craft as the client renders it
+      const hvx = on ? pred.vx : latest.s.vx;
+      const hvy = on ? pred.vy : latest.s.vy;
+      const ang = Math.atan2(hvy, hvx);
+      ctx.save();
+      ctx.translate(dispX, dispY);
+      ctx.rotate(ang);
+      ctx.fillStyle = on ? NET_CYAN : '#9896a0';
+      ctx.strokeStyle = '#050507';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(16, 0);
+      ctx.lineTo(-12, 10);
+      ctx.lineTo(-7, 0);
+      ctx.lineTo(-12, -10);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      if (!on && now - jumpFlash < 400) {
+        ctx.strokeStyle = `rgba(244,91,122,${1 - (now - jumpFlash) / 400})`;
+        ctx.lineWidth = 3;
+        ctx.strokeRect(dispX - 24, dispY - 24, 48, 48);
+        ctx.fillStyle = '#f45b7a';
+        ctx.font = '700 13px "Chakra Petch", sans-serif';
+        ctx.fillText(`TELEPORT ${Math.round(lastJump)}px`, dispX + 28, dispY - 24);
+      }
+
+      ctx.font = '600 12px "JetBrains Mono", monospace';
+      ctx.fillStyle = 'rgba(220,218,226,0.85)';
+      ctx.fillText(
+        `AGE ${Math.round(ageMs)}ms   ERROR ${Math.round(errPx)}px   LOST ${lostCount}   INTERVAL ${Math.round(ivl)}ms`,
+        18,
+        h - 16
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(`AGE ${Math.round(ageMs)}ms · ERR ${Math.round(errPx)}px · LOST ${lostCount}`);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, [resetSignal]);
+
+  return (
+    <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+      <canvas ref={canvasRef} className="stage-canvas" />
+      <button
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          dropoutRef.current = performance.now() + 1500;
+          soundEngine.playPresetSnap();
+        }}
+        style={{
+          ...labBtnAccent(NET_CYAN),
+          position: 'absolute',
+          top: 18,
+          right: 18,
+          zIndex: 2,
+        }}
+      >
+        TRIGGER PACKET DROPOUT
+      </button>
+    </div>
+  );
+};
+
+/* ============================================================================
+   LAB 18: INSTANT FEEDBACK (<16ms multi-cue micro-feedback vs. silent delayed flip)
+   ============================================================================ */
+interface IfSkill {
+  key: string;
+  name: string;
+  icon: string;
+  cd: number;
+  dmg: number;
+  color: string;
+}
+
+const IF_SKILLS: IfSkill[] = [
+  { key: '1', name: 'Slash', icon: '⚔', cd: 900, dmg: 120, color: '#F87171' },
+  { key: '2', name: 'Fireball', icon: '✹', cd: 1400, dmg: 210, color: '#F5B82E' },
+  { key: '3', name: 'Frost', icon: '❄', cd: 2000, dmg: 160, color: '#38BDF8' },
+  { key: '4', name: 'Smite', icon: '⚡', cd: 2800, dmg: 340, color: '#84CC16' },
+];
+
+const IF_MAX_HP = 1500;
+
+interface IfFloat {
+  id: number;
+  t: number;
+  x: number;
+  dmg: number;
+  crit: boolean;
+  color: string;
+}
+
+const InstantFeedbackLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const delay = params.delay ?? 280;
+  const propsRef = useRef({ enabled, delay, xray, onReadout });
+  propsRef.current = { enabled, delay, xray, onReadout };
+
+  const [combo, setCombo] = useState(false);
+  const comboRef = useRef(false);
+  comboRef.current = combo;
+  const [hover, setHover] = useState(-1);
+  const [now, setNow] = useState(0);
+  const [, setVersion] = useState(0);
+
+  const simRef = useRef({
+    cdStart: [0, 0, 0, 0],
+    cdEnd: [0, 0, 0, 0],
+    pressedAt: [-9999, -9999, -9999, -9999],
+    denyAt: [-9999, -9999, -9999, -9999],
+    pending: [false, false, false, false],
+    hp: IF_MAX_HP,
+    ghostHp: IF_MAX_HP,
+    floats: [] as IfFloat[],
+    inputs: 0,
+    lastResp: null as number | null,
+    resps: [] as number[],
+    uid: 0,
+  });
+  const timersRef = useRef<Set<number>>(new Set());
+
+  const clearTimers = () => {
+    timersRef.current.forEach((id) => window.clearTimeout(id));
+    timersRef.current.clear();
+  };
+  const later = (fn: () => void, ms: number) => {
+    const id = window.setTimeout(() => {
+      timersRef.current.delete(id);
+      fn();
+    }, ms);
+    timersRef.current.add(id);
+  };
+
+  const record = (resp: number) => {
+    const s = simRef.current;
+    s.lastResp = resp;
+    s.resps = [...s.resps.slice(-7), resp];
+  };
+
+  const applyDamage = (i: number, t: number, showNumber: boolean) => {
+    const s = simRef.current;
+    const sk = IF_SKILLS[i];
+    const crit = Math.random() < 0.2;
+    const dmg = Math.round(sk.dmg * (comboRef.current ? 0.45 : 1) * (crit ? 1.6 : 1));
+    s.hp = Math.max(0, s.hp - dmg);
+    if (showNumber) {
+      s.uid += 1;
+      s.floats.push({ id: s.uid, t, x: 18 + Math.random() * 64, dmg, crit, color: sk.color });
+    }
+    if (s.hp <= 0) {
+      later(() => {
+        s.hp = IF_MAX_HP;
+        s.ghostHp = IF_MAX_HP;
+        setVersion((v) => v + 1);
+      }, 700);
+    }
+  };
+
+  const fire = (i: number) => {
+    const s = simRef.current;
+    const on = propsRef.current.enabled;
+    const t0 = performance.now();
+    if (s.pending[i]) return; // OFF: silently swallowed while the delayed flip is pending
+    if (s.cdEnd[i] > t0) {
+      if (on) s.denyAt[i] = t0;
+      return;
+    }
+    s.inputs += 1;
+    const cd = IF_SKILLS[i].cd * (comboRef.current ? 0.4 : 1);
+    if (on) {
+      s.cdStart[i] = t0;
+      s.cdEnd[i] = t0 + cd;
+      s.pressedAt[i] = t0;
+      applyDamage(i, t0, true);
+      soundEngine.playKnobTick(0.25 + i * 0.2);
+      // Measure the real input → next painted frame time
+      window.requestAnimationFrame(() => record(Math.max(1, performance.now() - t0)));
+    } else {
+      s.pending[i] = true;
+      later(() => {
+        s.pending[i] = false;
+        const t = performance.now();
+        s.cdStart[i] = t;
+        s.cdEnd[i] = t + cd;
+        applyDamage(i, t, false);
+        record(t - t0);
+      }, propsRef.current.delay);
+    }
+  };
+  const fireRef = useRef(fire);
+  fireRef.current = fire;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const idx = ['1', '2', '3', '4'].indexOf(e.key);
+      if (idx >= 0) fireRef.current(idx);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  useEffect(() => {
+    clearTimers();
+    const s = simRef.current;
+    s.cdStart = [0, 0, 0, 0];
+    s.cdEnd = [0, 0, 0, 0];
+    s.pressedAt = [-9999, -9999, -9999, -9999];
+    s.denyAt = [-9999, -9999, -9999, -9999];
+    s.pending = [false, false, false, false];
+    s.hp = IF_MAX_HP;
+    s.ghostHp = IF_MAX_HP;
+    s.floats = [];
+    s.inputs = 0;
+    s.lastResp = null;
+    s.resps = [];
+    setVersion((v) => v + 1);
+    return () => clearTimers();
+  }, [resetSignal]);
+
+  useEffect(() => {
+    let rafId = 0;
+    let frame = 0;
+    let prev = performance.now();
+    const loop = (t: number) => {
+      const s = simRef.current;
+      const dt = Math.min(0.05, Math.max(0, (t - prev) / 1000));
+      prev = t;
+      s.ghostHp += (s.hp - s.ghostHp) * (1 - Math.exp(-3.5 * dt));
+      s.floats = s.floats.filter((f) => t - f.t < 900);
+      setNow(t);
+      frame += 1;
+      if (frame % 6 === 0) {
+        const p = propsRef.current;
+        let cues = 0;
+        if (p.enabled) {
+          for (let i = 0; i < 4; i++) {
+            if (t - s.pressedAt[i] < 120) cues += 1;
+            if (t - s.pressedAt[i] < 420) cues += 1;
+            if (s.cdEnd[i] > t) cues += 1;
+          }
+          cues += s.floats.length;
+        }
+        p.onReadout(
+          `RESPONSE ${s.lastResp !== null ? `${Math.round(s.lastResp)}ms` : '—'} · INPUTS ${s.inputs} · CUES ${cues}`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+
+  const s = simRef.current;
+  const t = now || performance.now();
+  let cues = 0;
+  if (enabled) {
+    for (let i = 0; i < 4; i++) {
+      if (t - s.pressedAt[i] < 120) cues += 1;
+      if (t - s.pressedAt[i] < 420) cues += 1;
+      if (s.cdEnd[i] > t) cues += 1;
+    }
+    cues += s.floats.length;
+  }
+  const METER_MAX = 650;
+  const mpct = (ms: number) => `${Math.min(100, (ms / METER_MAX) * 100)}%`;
+  const respColor = s.lastResp === null ? '#fff' : s.lastResp <= 16.7 ? LIME : s.lastResp <= 100 ? WARN_AMBER : WARN_RED;
+
+  return (
+    <div className="uinet-lab-panel">
+      <div className="uinet-lab-header">
+        <div>
+          <div className="uinet-lab-code" style={{ color: LIME }}>SCENE · INSTANT FEEDBACK</div>
+          <h2 className="uinet-lab-title">ABILITY HOTBAR</h2>
+          <p className="uinet-lab-hint">
+            Press 1–4 or click a skill. OFF: nothing happens for {Math.round(delay)}ms. ON: the press answers inside one frame.
+          </p>
+        </div>
+        <div style={LAB_STATS}>
+          <span>VISUAL RESPONSE: <strong style={{ color: respColor }}>{s.lastResp !== null ? `${Math.round(s.lastResp)}ms` : '—'}</strong></span>
+          <span>INPUTS: <strong style={WHITE}>{s.inputs}</strong></span>
+          <span>CUES: <strong style={WHITE}>{cues}</strong></span>
+        </div>
+      </div>
+
+      {/* Target dummy */}
+      <div style={{ ...LAB_CARD, position: 'relative', overflow: 'hidden', minHeight: 132 }}>
+        <div style={LAB_TAG}>TRAINING GOLEM · {Math.round(s.hp)} / {IF_MAX_HP} HP</div>
+        <div style={{ position: 'relative', height: 22, marginTop: 10, background: NET_BG, border: `1.5px solid ${NET_LINE}` }}>
+          {enabled && (
+            <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${(s.ghostHp / IF_MAX_HP) * 100}%`, background: 'rgba(255,255,255,0.55)' }} />
+          )}
+          <div
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: `${(s.hp / IF_MAX_HP) * 100}%`,
+              background: '#F87171',
+            }}
+          />
+        </div>
+        <div style={{ position: 'relative', height: 70 }}>
+          <div style={{ position: 'absolute', left: '50%', top: 14, width: 46, height: 46, marginLeft: -23, background: NET_PANEL_2, border: `2px solid ${NET_LINE}` }}>
+            <div style={{ position: 'absolute', left: 8, top: 14, width: 8, height: 8, background: '#F87171' }} />
+            <div style={{ position: 'absolute', right: 8, top: 14, width: 8, height: 8, background: '#F87171' }} />
+          </div>
+          {s.floats.map((f) => {
+            const age = t - f.t;
+            return (
+              <div
+                key={f.id}
+                style={{
+                  position: 'absolute',
+                  left: `${f.x}%`,
+                  top: 30 - age * 0.04,
+                  opacity: clamp01(1 - age / 900),
+                  fontFamily: 'var(--font-display)',
+                  fontWeight: 700,
+                  fontSize: f.crit ? 24 : 16,
+                  color: f.crit ? '#fff' : f.color,
+                  textShadow: `0 0 0 #000, 2px 2px 0 #050507`,
+                  pointerEvents: 'none',
+                }}
+              >
+                -{f.dmg}{f.crit ? '!' : ''}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Hotbar */}
+      <div style={{ display: 'flex', gap: 12, alignItems: 'stretch', flexWrap: 'wrap' }}>
+        {IF_SKILLS.map((sk, i) => {
+          const sincePress = t - s.pressedAt[i];
+          const pressed = enabled && sincePress < 110;
+          const ringAge = sincePress;
+          const cdLeft = Math.max(0, s.cdEnd[i] - t);
+          const cdTotal = Math.max(1, s.cdEnd[i] - s.cdStart[i]);
+          const hovered = enabled && hover === i;
+          const deny = enabled && t - s.denyAt[i] < 220;
+          return (
+            <button
+              key={sk.key}
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onMouseEnter={() => setHover(i)}
+              onMouseLeave={() => setHover(-1)}
+              onClick={() => fire(i)}
+              style={{
+                position: 'relative',
+                overflow: 'visible',
+                width: 104,
+                height: 104,
+                borderRadius: 0,
+                padding: 0,
+                cursor: enabled ? 'pointer' : 'default',
+                background: pressed ? sk.color : hovered ? NET_PANEL_2 : NET_PANEL,
+                color: pressed ? '#050507' : '#fff',
+                border: `2px solid ${pressed || hovered ? sk.color : NET_LINE}`,
+                transform: pressed ? 'translateY(4px) scale(0.93)' : hovered ? 'translateY(-2px)' : deny ? `translateX(${Math.sin(t / 18) * 3}px)` : 'none',
+                boxShadow: pressed ? 'none' : enabled && hovered ? `0 4px 0 ${sk.color}55` : 'none',
+                fontFamily: 'var(--font-display)',
+              }}
+            >
+              <div style={{ position: 'absolute', inset: 0, overflow: 'hidden' }}>
+                <div style={{ position: 'absolute', top: 6, left: 8, fontFamily: 'var(--font-pixel)', fontSize: 10, color: pressed ? '#050507' : 'var(--ink-muted)' }}>{sk.key}</div>
+                <div style={{ position: 'absolute', left: 0, right: 0, top: 22, textAlign: 'center', fontSize: 34, lineHeight: '40px' }}>{sk.icon}</div>
+                <div style={{ position: 'absolute', left: 0, right: 0, bottom: 8, textAlign: 'center', fontSize: 12, fontWeight: 700 }}>{sk.name}</div>
+                {cdLeft > 0 && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      right: 0,
+                      top: 0,
+                      height: enabled ? `${(cdLeft / cdTotal) * 100}%` : '100%',
+                      background: 'rgba(5,5,7,0.78)',
+                      borderBottom: enabled ? `2px solid ${sk.color}` : 'none',
+                    }}
+                  />
+                )}
+                {cdLeft > 0 && (
+                  <div style={{ position: 'absolute', left: 0, right: 0, top: 36, textAlign: 'center', fontFamily: 'var(--font-mono)', fontSize: 14, color: '#fff' }}>
+                    {enabled ? (cdLeft / 1000).toFixed(1) : 'CD'}
+                  </div>
+                )}
+                {deny && <div style={{ position: 'absolute', inset: 0, background: 'rgba(248,113,113,0.25)' }} />}
+              </div>
+              {enabled && ringAge < 420 && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: '50%',
+                    top: '50%',
+                    width: 104,
+                    height: 104,
+                    marginLeft: -52,
+                    marginTop: -52,
+                    border: `3px solid ${sk.color}`,
+                    borderRadius: 0,
+                    transform: `scale(${0.7 + (ringAge / 420) * 1.1})`,
+                    opacity: clamp01(1 - ringAge / 420),
+                    pointerEvents: 'none',
+                  }}
+                />
+              )}
+            </button>
+          );
+        })}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, justifyContent: 'center' }}>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setCombo((c) => !c)}
+            style={labBtnAccent(LIME, combo)}
+          >
+            RAPID-FIRE COMBO {combo ? 'ON' : 'OFF'}
+          </button>
+          <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-muted)', maxWidth: 190 }}>
+            Combo cuts every cooldown to 40% and damage to 45% — mash 1–4.
+          </div>
+        </div>
+      </div>
+
+      {xray && (
+        <div style={LAB_CARD}>
+          <div style={LAB_TAG}>X-RAY · INPUT → PHOTON REACTION METER (0 → {METER_MAX}ms)</div>
+          <div style={{ position: 'relative', height: 78, marginTop: 14 }}>
+            <div style={{ position: 'absolute', left: 0, right: 0, top: 30, height: 14, background: NET_PANEL_2, border: `1px solid ${NET_LINE}` }} />
+            <div style={{ position: 'absolute', left: 0, top: 30, height: 14, width: mpct(s.lastResp ?? 0), background: respColor, opacity: 0.9 }} />
+            {s.resps.map((r, idx) => (
+              <div key={idx} style={{ position: 'absolute', left: mpct(r), top: 46, width: 2, height: 8, background: 'rgba(255,255,255,0.55)' }} />
+            ))}
+            <div style={{ position: 'absolute', left: mpct(16.7), top: 14, bottom: 8, width: 0, borderLeft: `1.5px dashed ${LIME}` }} />
+            <div style={{ position: 'absolute', left: mpct(16.7), top: 0, fontFamily: 'var(--font-mono)', fontSize: 10, color: LIME }}>16ms · 1 frame</div>
+            <div style={{ position: 'absolute', left: mpct(100), top: 14, bottom: 8, width: 0, borderLeft: `1.5px dashed ${WARN_AMBER}` }} />
+            <div style={{ position: 'absolute', left: mpct(100), top: 0, transform: 'translateX(-8%)', fontFamily: 'var(--font-mono)', fontSize: 10, color: WARN_AMBER }}>100ms · instantaneous</div>
+            <div style={{ position: 'absolute', left: 0, top: 60, fontFamily: 'var(--font-mono)', fontSize: 10, color: '#fff' }}>INPUT 0ms</div>
+            <div style={{ position: 'absolute', right: 0, top: 60, fontFamily: 'var(--font-mono)', fontSize: 10, color: respColor }}>
+              PHOTON {s.lastResp !== null ? `${Math.round(s.lastResp)}ms` : '—'}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* ============================================================================
+   LAB 19: LOADING MASKING (airlock elevator hides the same asset stream as a hard cut)
+   ============================================================================ */
+interface LmChunk {
+  id: string;
+  mb: number;
+  s: number;
+  e: number;
+}
+
+const LM_CHUNKS: LmChunk[] = [
+  { id: 'GEOMETRY', mb: 84, s: 0, e: 0.85 },
+  { id: 'TEXTURES', mb: 212, s: 0.1, e: 1 },
+  { id: 'NAV_MESH', mb: 6, s: 0.3, e: 0.9 },
+  { id: 'AUDIO_BANK', mb: 38, s: 0.05, e: 0.7 },
+];
+const LM_TOTAL_MB = LM_CHUNKS.reduce((a, c) => a + c.mb, 0);
+
+const lmChunkProgress = (f: number): number[] =>
+  LM_CHUNKS.map((c) => clamp01((f - c.s) / (c.e - c.s)));
+const lmOverall = (f: number): number => {
+  const ps = lmChunkProgress(f);
+  return LM_CHUNKS.reduce((a, c, i) => a + ps[i] * c.mb, 0) / LM_TOTAL_MB;
+};
+
+const LmChunkBars: React.FC<{ f: number }> = ({ f }) => {
+  const ps = lmChunkProgress(f);
+  return (
+    <div style={{ display: 'grid', gap: 6 }}>
+      {LM_CHUNKS.map((c, i) => (
+        <div key={c.id} style={{ display: 'grid', gridTemplateColumns: '92px 1fr 78px', gap: 8, alignItems: 'center', fontFamily: 'var(--font-mono)', fontSize: 10.5, color: '#fff' }}>
+          <span>{c.id}</span>
+          <div style={{ height: 10, background: NET_PANEL_2, border: `1px solid ${NET_LINE}` }}>
+            <div style={{ height: '100%', width: `${ps[i] * 100}%`, background: ps[i] >= 1 ? '#34d399' : LIME }} />
+          </div>
+          <span style={{ textAlign: 'right', color: 'var(--ink-muted)' }}>
+            {(ps[i] * c.mb).toFixed(0)}/{c.mb}MB
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+};
+
+type LmPhase = 'idle' | 'loading' | 'arrived';
+
+const LoadingMaskLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const stream = params.stream ?? 2.4;
+  const propsRef = useRef({ enabled, stream, onReadout });
+  propsRef.current = { enabled, stream, onReadout };
+
+  const simRef = useRef({
+    phase: 'idle' as LmPhase,
+    t0: 0,
+    streamMs: 2400,
+    masked: true,
+    px: 0.15,
+    py: 0.5,
+    breaks: 0,
+    arrivedDone: false,
+  });
+  const [view, setView] = useState({ phase: 'idle' as LmPhase, f: 0, px: 0.15, py: 0.5, masked: true, breaks: 0, el: 0 });
+  const enterRef = useRef<() => void>(() => {});
+
+  enterRef.current = () => {
+    const s = simRef.current;
+    if (s.phase !== 'idle') return;
+    s.phase = 'loading';
+    s.t0 = performance.now();
+    s.streamMs = propsRef.current.stream * 1000;
+    s.masked = propsRef.current.enabled;
+    if (!s.masked) s.breaks += 1;
+    soundEngine.playPresetSnap();
+  };
+
+  const returnToHangar = () => {
+    const s = simRef.current;
+    if (s.phase === 'loading') return;
+    s.phase = 'idle';
+    s.px = 0.15;
+    s.py = 0.5;
+  };
+
+  useEffect(() => {
+    const s = simRef.current;
+    s.phase = 'idle';
+    s.px = 0.15;
+    s.py = 0.5;
+    s.breaks = 0;
+  }, [resetSignal]);
+
+  useEffect(() => {
+    const keys = attachNetKeys();
+    let rafId = 0;
+    let prev = performance.now();
+    let frame = 0;
+    const loop = (t: number) => {
+      const s = simRef.current;
+      const dt = Math.min(0.05, Math.max(0, (t - prev) / 1000));
+      prev = t;
+      let f = s.phase === 'arrived' ? 1 : 0;
+      let el = 0;
+      if (s.phase === 'loading') {
+        el = t - s.t0;
+        f = clamp01(el / s.streamMs);
+        if (f >= 1) {
+          s.phase = 'arrived';
+          s.px = 0.12;
+          s.py = 0.5;
+          soundEngine.playJump(1.2, 0.8);
+        }
+      } else {
+        const a = keys.axis();
+        s.px = Math.max(0.04, Math.min(0.96, s.px + a.dx * 0.4 * dt));
+        s.py = Math.max(0.1, Math.min(0.9, s.py + a.dy * 0.4 * dt));
+        // Walking into the airlock door (right edge, middle) enters the vault
+        if (s.phase === 'idle' && s.px >= 0.93 && s.py > 0.36 && s.py < 0.64) enterRef.current();
+      }
+      setView({ phase: s.phase, f, px: s.px, py: s.py, masked: s.masked, breaks: s.breaks, el });
+      frame += 1;
+      if (frame % 6 === 0) {
+        const pct = s.phase === 'loading' ? lmOverall(f) * 100 : s.phase === 'arrived' ? 100 : 0;
+        propsRef.current.onReadout(
+          `STREAM ${Math.round(pct)}% · BREAKS ${s.breaks} · ${propsRef.current.enabled ? 'AIRLOCK MASK' : 'HARD CUT'}`
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      keys.detach();
+    };
+  }, []);
+
+  const { phase, f, px, py, masked, breaks, el } = view;
+  const pct = phase === 'loading' ? lmOverall(f) * 100 : phase === 'arrived' ? 100 : 0;
+  const mode = phase === 'loading' ? masked : enabled;
+
+  const mapBox: React.CSSProperties = {
+    position: 'relative',
+    width: '100%',
+    height: 300,
+    background: NET_BG,
+    border: `1.5px solid ${NET_LINE}`,
+    overflow: 'hidden',
+    borderRadius: 0,
+  };
+
+  const renderZone = (zone: 'A' | 'B') => (
+    <div style={{ position: 'absolute', inset: 0 }}>
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          backgroundImage:
+            'linear-gradient(rgba(255,255,255,0.045) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.045) 1px, transparent 1px)',
+          backgroundSize: '40px 40px',
+        }}
+      />
+      <div style={{ position: 'absolute', left: 14, top: 10, fontFamily: 'var(--font-pixel)', fontSize: 10, color: LIME }}>
+        {zone === 'A' ? 'ZONE A · HANGAR CORRIDOR' : 'ZONE B · VAULT SECTOR 7'}
+      </div>
+      {zone === 'A' ? (
+        <>
+          <div style={{ position: 'absolute', left: '8%', top: '25%', width: '22%', height: '12%', background: NET_PANEL_2, border: `1px solid ${NET_LINE}` }} />
+          <div style={{ position: 'absolute', left: '40%', top: '68%', width: '26%', height: '14%', background: NET_PANEL_2, border: `1px solid ${NET_LINE}` }} />
+          <div style={{ position: 'absolute', left: '46%', top: '22%', width: '10%', height: '16%', background: NET_PANEL_2, border: `1px solid ${NET_LINE}` }} />
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => enterRef.current()}
+            style={{
+              position: 'absolute',
+              right: 0,
+              top: '36%',
+              width: 26,
+              height: '28%',
+              borderRadius: 0,
+              cursor: 'pointer',
+              background: phase === 'idle' ? LIME : NET_PANEL_2,
+              border: '2px solid #050507',
+              color: '#050507',
+              fontFamily: 'var(--font-pixel)',
+              fontSize: 8,
+              writingMode: 'vertical-rl',
+              padding: 0,
+            }}
+          >
+            AIRLOCK
+          </button>
+        </>
+      ) : (
+        <>
+          {[0.22, 0.45, 0.68].map((x) => (
+            <div key={x} style={{ position: 'absolute', left: `${x * 100}%`, top: '30%', width: '14%', height: '40%', background: NET_PANEL_2, border: `1px solid ${LIME}66` }}>
+              <div style={{ position: 'absolute', left: 6, top: 6, right: 6, height: 4, background: LIME, opacity: 0.6 }} />
+            </div>
+          ))}
+        </>
+      )}
+      <div
+        style={{
+          position: 'absolute',
+          left: `${px * 100}%`,
+          top: `${py * 100}%`,
+          width: 14,
+          height: 14,
+          marginLeft: -7,
+          marginTop: -7,
+          background: '#fff',
+          border: '2px solid #050507',
+        }}
+      />
+    </div>
+  );
+
+  const doorCover = f < 0.1 ? f / 0.1 : f > 0.88 ? 1 - (f - 0.88) / 0.12 : 1;
+  const floor = Math.min(7, 1 + Math.floor(clamp01((f - 0.1) / 0.78) * 7));
+
+  const renderScene = () => {
+    if (phase === 'loading' && !masked) {
+      return (
+        <div style={{ position: 'absolute', inset: 0, background: '#000', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 16 }}>
+          <div style={{ width: 34, height: 34, border: '4px solid #333', borderTopColor: '#fff', borderRadius: '50%', transform: `rotate(${el * 0.4}deg)` }} />
+          <div style={{ fontFamily: 'var(--font-pixel)', fontSize: 14, color: '#fff' }}>LOADING... {Math.round(pct)}%</div>
+          <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: '#777' }}>world frozen · input ignored</div>
+        </div>
+      );
+    }
+    if (phase === 'loading' && masked) {
+      const outsideZone = f < 0.5 ? 'A' : 'B';
+      const pressure = 101 - 100 * clamp01((f - 0.1) / 0.5) + (f > 0.6 ? 100 * clamp01((f - 0.6) / 0.28) * 0.9 : 0);
+      const wave: string[] = [];
+      for (let i = 0; i <= 40; i++) {
+        const x = (i / 40) * 100;
+        const y = 50 + 28 * Math.sin(i * 0.5 + el * 0.008) * Math.sin(i * 0.17 + el * 0.003);
+        wave.push(`${x},${y}`);
+      }
+      return (
+        <>
+          {renderZone(outsideZone)}
+          {/* sliding doors */}
+          <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${doorCover * 50}%`, background: '#23232c', borderRight: '3px solid #050507', zIndex: 2 }} />
+          <div style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: `${doorCover * 50}%`, background: '#23232c', borderLeft: '3px solid #050507', zIndex: 2 }} />
+          {doorCover >= 0.999 && (
+            <div style={{ position: 'absolute', inset: 0, background: '#17171e', zIndex: 3, transform: `translate(${Math.sin(el * 0.05) * 1.2}px, ${Math.sin(el * 0.083) * 1.2}px)` }}>
+              {/* moving light strips = descent */}
+              <div
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  right: 0,
+                  top: 0,
+                  bottom: 0,
+                  backgroundImage: `repeating-linear-gradient(180deg, transparent 0 46px, ${LIME}33 46px 50px)`,
+                  backgroundPositionY: `${(el * 0.35) % 50}px`,
+                }}
+              />
+              <div style={{ position: 'absolute', left: 14, top: 10, fontFamily: 'var(--font-pixel)', fontSize: 10, color: LIME }}>ELEVATOR · DESCENDING</div>
+              <div style={{ position: 'absolute', left: '50%', top: 40, transform: 'translateX(-50%)', textAlign: 'center' }}>
+                <div style={{ fontFamily: 'var(--font-pixel)', fontSize: 34, color: '#fff' }}>B{floor}</div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-muted)' }}>VAULT SECTOR 7</div>
+              </div>
+              <div style={{ position: 'absolute', left: 18, bottom: 18, width: 170, fontFamily: 'var(--font-mono)', fontSize: 10.5, color: '#fff' }}>
+                <div>PRESSURE {pressure.toFixed(1)} kPa</div>
+                <div style={{ marginTop: 4, height: 8, background: NET_PANEL_2, border: `1px solid ${NET_LINE}` }}>
+                  <div style={{ height: '100%', width: `${clamp01(pressure / 101) * 100}%`, background: WARN_AMBER }} />
+                </div>
+                <div style={{ marginTop: 6 }}>SEAL {f > 0.1 ? 'LOCKED' : 'CLOSING'}</div>
+              </div>
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" style={{ position: 'absolute', right: 18, bottom: 18, width: 170, height: 70, background: NET_BG, border: `1px solid ${NET_LINE}` }}>
+                <polyline points={wave.join(' ')} fill="none" stroke={LIME} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+              </svg>
+              {xray && (
+                <div style={{ position: 'absolute', left: '50%', top: 100, transform: 'translateX(-50%)', width: 280, padding: 10, background: 'rgba(9,9,12,0.88)', border: `1px dashed ${LIME}` }}>
+                  <div style={{ ...LAB_TAG, color: LIME, marginBottom: 6 }}>▼ STREAMING BEHIND THE WALLS</div>
+                  <LmChunkBars f={f} />
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      );
+    }
+    return renderZone(phase === 'arrived' ? 'B' : 'A');
+  };
+
+  return (
+    <div className="uinet-lab-panel">
+      <div className="uinet-lab-header">
+        <div>
+          <div className="uinet-lab-code" style={{ color: LIME }}>SCENE · LOADING MASKING</div>
+          <h2 className="uinet-lab-title">VAULT SECTOR TRANSITION</h2>
+          <p className="uinet-lab-hint">
+            Walk (WASD) into the airlock or press Enter. Both modes stream the same {LM_TOTAL_MB}MB in {stream.toFixed(1)}s — only the cover differs.
+          </p>
+        </div>
+        <div style={LAB_STATS}>
+          <span>STREAM: <strong style={WHITE}>{Math.round(pct)}%</strong></span>
+          <span>IMMERSION BREAKS: <strong style={{ color: breaks > 0 ? WARN_RED : '#fff' }}>{breaks}</strong></span>
+          <span>TECHNIQUE: <strong style={WHITE}>{mode ? 'AIRLOCK ELEVATOR' : 'HARD CUT'}</strong></span>
+        </div>
+      </div>
+
+      <div style={mapBox}>{renderScene()}</div>
+
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          disabled={phase !== 'idle'}
+          onClick={() => enterRef.current()}
+          style={{ ...labBtnAccent(LIME, phase === 'idle'), opacity: phase === 'idle' ? 1 : 0.5 }}
+        >
+          ENTER VAULT SECTOR
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          disabled={phase !== 'arrived'}
+          onClick={returnToHangar}
+          style={{ ...LAB_BTN, opacity: phase === 'arrived' ? 1 : 0.5 }}
+        >
+          RETURN TO HANGAR
+        </button>
+      </div>
+
+      {xray && (
+        <div style={LAB_CARD}>
+          <div style={LAB_TAG}>X-RAY · BACKGROUND STREAM (identical bytes, both modes)</div>
+          <div style={{ marginTop: 10 }}>
+            <LmChunkBars f={f} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* ============================================================================
    STAGE ROUTER
    ============================================================================ */
 export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
@@ -5075,6 +6467,14 @@ export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
       return <VisualHierarchyLab {...props} />;
     case 'focus-states-controller-navigation':
       return <FocusNavLab {...props} />;
+    case 'tick-rate':
+      return <TickRateLab {...props} />;
+    case 'extrapolation-dead-reckoning':
+      return <DeadReckoningLab {...props} />;
+    case 'instant-feedback':
+      return <InstantFeedbackLab {...props} />;
+    case 'loading-masking-corridors-elevators-fades':
+      return <LoadingMaskLab {...props} />;
     default:
       return <ClientPredictionLab {...props} />;
   }

@@ -1,14 +1,18 @@
 import { soundEngine } from '../../engine/audio';
 import type { PedalConfig, SimInput } from '../../engine/types';
 import {
+  ATTACK_IDLE_AGE,
   PLATFORMER_PHYSICS,
+  attackPhaseOf,
   platformPhase,
+  terrainSample,
   type ConceptRuntimeContext,
   type HorizontalMove,
   type Platform,
   type PlatformerConceptModule,
   type PlatformerEventMap,
   type SfxMod,
+  type SlopeSolver,
   type Vec2,
   type WorldSnapshot,
 } from './api';
@@ -29,12 +33,19 @@ type NumberPipeline =
   | 'cornerMargin'
   | 'ledgeMargin'
   | 'stepHeight'
-  | 'platformRate';
+  | 'platformRate'
+  | 'attackRecovery';
 
 /** Mantle only while rising slower than this (px/s) — i.e. falling or near the jump apex. */
 const LEDGE_MAX_RISE_VY = 150;
 /** Visual glide rate (1/s) for step-up / ledge-mantle offsets. */
 const STEP_VISUAL_DECAY = 20;
+/** Spring pad launch speed (px/s, upward) — ~3× the height of a normal jump. */
+const SPRING_VELOCITY = 920;
+/** Maximum ground-stick probe length (px) at 100% Slope Snap Strength. */
+const SLOPE_SNAP_MAX = 24;
+/** Naive (no-friction) slide speed cap on slopes (px/s). */
+const SLOPE_SLIDE_MAX = 640;
 
 /**
  * Scenes with scripted moving platforms mutate their platform rects every tick, so each sim
@@ -42,7 +53,7 @@ const STEP_VISUAL_DECAY = 20;
  */
 function instantiateScene(sceneId: string): SceneDef {
   const base = getScene(sceneId);
-  if (!base.platforms.some((p) => p.motion)) return base;
+  if (!base.platforms.some((p) => p.motion || p.role)) return base;
   return { ...base, platforms: base.platforms.map((p) => ({ ...p })) };
 }
 
@@ -115,7 +126,23 @@ export class PlatformerSim {
         lastLedgeY: this.scene.spawnY,
         jumpCutArmed: false,
         stepVisualY: 0,
+        attackAge: ATTACK_IDLE_AGE,
+        attackStartupF: 0,
+        attackActiveF: 0,
+        attackRecoveryF: 0,
+        tanSpeed: 0,
+        onTerrain: false,
+        slopeTx: 1,
+        slopeTy: 0,
+        groundNx: 0,
+        groundNy: -1,
+        slopeAngle: 0,
+        groundGap: 0,
       },
+      terrain: this.scene.terrain ?? null,
+      dangerZones: this.scene.dangerZones ?? [],
+      pulse: null,
+      interactions: { spring: 0, barrier: 0, spikes: 0 },
       camera: {
         x: 0,
         y: 0,
@@ -146,6 +173,8 @@ export class PlatformerSim {
   }
 
   public reset() {
+    // Re-copy scenes with mutable props (moving platforms / breakable barriers) back to pristine state
+    this.scene = instantiateScene(this.scene.id);
     this.rng = createRng(1337);
     this.world = this.createInitialWorld();
     this.updateMovingPlatforms(false);
@@ -210,6 +239,37 @@ export class PlatformerSim {
     return value;
   }
 
+  private runWantAttack(base: boolean): boolean {
+    let value = base;
+    for (const rt of this.runtimes.values()) {
+      const fn = rt.enabled ? rt.module.pipelines?.wantAttack : undefined;
+      if (!fn) continue;
+      value = fn(value, this.makeCtx(rt));
+    }
+    return value;
+  }
+
+  private runAttackCancel(): boolean {
+    let value = false;
+    for (const rt of this.runtimes.values()) {
+      const fn = rt.enabled ? rt.module.pipelines?.attackCancel : undefined;
+      if (!fn) continue;
+      value = fn(value, this.makeCtx(rt));
+    }
+    return value;
+  }
+
+  /** Folds the slopeSolver pipeline (null = naive axis-aligned stepping with no friction on slopes). */
+  private runSlopeSolver(): SlopeSolver | null {
+    let value: SlopeSolver | null = null;
+    for (const rt of this.runtimes.values()) {
+      const fn = rt.enabled ? rt.module.pipelines?.slopeSolver : undefined;
+      if (!fn) continue;
+      value = fn(value, this.makeCtx(rt));
+    }
+    return value;
+  }
+
   /** Lets enabled concepts re-integrate horizontal velocity (acceleration curves, friction, air control). */
   private runHorizontalVelocity(base: number, move: HorizontalMove): number {
     let value = base;
@@ -261,7 +321,7 @@ export class PlatformerSim {
   private isBoxFree(x: number, y: number, ignore?: Platform): boolean {
     const p = this.world.player;
     for (const o of this.scene.platforms) {
-      if (o === ignore || o.kind === 'ledge') continue;
+      if (o === ignore || o.kind === 'ledge' || o.kind === 'bounce') continue;
       if (this.overlaps(x, y, p.w, p.h, o.x, o.y, o.w, o.h)) return false;
     }
     return true;
@@ -277,6 +337,9 @@ export class PlatformerSim {
     p.grounded = false;
     p.jumpCutArmed = false;
     p.stepVisualY = 0;
+    p.attackAge = ATTACK_IDLE_AGE;
+    p.tanSpeed = 0;
+    p.onTerrain = false;
   }
 
   public getSpriteScale(): Vec2 {
@@ -351,15 +414,39 @@ export class PlatformerSim {
     const p = this.world.player;
     p.wasGrounded = p.grounded;
 
+    const anim = this.scene.attackAnim;
+    if (anim) p.attackAge = Math.min(ATTACK_IDLE_AGE, p.attackAge + 1);
+
     if (input.jumpJustPressed) {
       this.emit('jumpPressed', { grounded: p.grounded });
     }
+    if (input.attackJustPressed) {
+      this.emit('attackPressed', {
+        ready: anim
+          ? p.attackAge >= p.attackStartupF + p.attackActiveF + p.attackRecoveryF
+          : p.attackCooldown <= 0,
+      });
+    }
 
-    if (dir !== 0) {
-      p.facing = dir;
+    // Attack commitment: scenes with an attackAnim can root the player until the swing ends,
+    // unless an enabled concept (Animation Cancelling) breaks out of recovery.
+    let locked = false;
+    if (anim) {
+      if (attackPhaseOf(p) === 'recovery' && this.runAttackCancel()) {
+        const total = p.attackStartupF + p.attackActiveF + p.attackRecoveryF;
+        const framesSaved = total - p.attackAge;
+        p.attackAge = total;
+        this.emit('attackCancelled', { framesSaved, x: p.x + p.w / 2, y: p.y + p.h / 2 });
+      }
+      locked = anim.lockMovement && attackPhaseOf(p) !== 'idle';
+    }
+    const moveDir = (locked ? 0 : dir) as -1 | 0 | 1;
+
+    if (moveDir !== 0) {
+      p.facing = moveDir;
     }
     const airSpeedMult = p.grounded ? 1 : this.runNumberPipeline('airSpeedMult', 1);
-    const targetVx = dir * MOVE_SPEED * airSpeedMult;
+    const targetVx = moveDir * MOVE_SPEED * airSpeedMult;
 
     // Baseline accel/decel (px/s²). Scenes may override these to define a sharper OFF state;
     // `Infinity` snaps straight to the target.
@@ -367,7 +454,7 @@ export class PlatformerSim {
     const accelRate = p.grounded ? (mb?.groundAccel ?? GROUND_ACCEL) : (mb?.airAccel ?? AIR_ACCEL);
     const decelRate = p.grounded ? (mb?.groundDecel ?? accelRate) : (mb?.airDecel ?? accelRate);
     // Speeding up = moving toward a faster target in the same direction; anything else is braking / turning.
-    const speedingUp = dir !== 0 && p.vx * dir >= 0 && Math.abs(targetVx) > Math.abs(p.vx);
+    const speedingUp = moveDir !== 0 && p.vx * moveDir >= 0 && Math.abs(targetVx) > Math.abs(p.vx);
     const rate = speedingUp ? accelRate : decelRate;
     const prevVx = p.vx;
     if (p.vx < targetVx) {
@@ -375,15 +462,40 @@ export class PlatformerSim {
     } else if (p.vx > targetVx) {
       p.vx = rate === Infinity ? targetVx : Math.max(targetVx, p.vx - rate * dt);
     }
-    p.vx = this.runHorizontalVelocity(p.vx, { dir, prevVx, targetVx, grounded: p.grounded, dt });
+    p.vx = this.runHorizontalVelocity(p.vx, { dir: moveDir, prevVx, targetVx, grounded: p.grounded, dt });
 
-    let canJump = p.grounded;
+    // Slope scenes: the solver (when a concept enables it) integrates speed along the surface tangent;
+    // otherwise the naive path runs — plain axis-aligned stepping with no friction on slopes.
+    const terrain = this.scene.terrain;
+    const solver = terrain ? this.runSlopeSolver() : null;
+    let tangentLocked = false;
+    if (terrain && p.grounded && p.onTerrain) {
+      if (solver) {
+        tangentLocked = true;
+        const targetS = moveDir * MOVE_SPEED * solver.speedMult;
+        const upS = moveDir !== 0 && p.tanSpeed * moveDir >= 0 && Math.abs(targetS) > Math.abs(p.tanSpeed);
+        const r = upS ? accelRate : decelRate;
+        if (p.tanSpeed < targetS) {
+          p.tanSpeed = r === Infinity ? targetS : Math.min(targetS, p.tanSpeed + r * dt);
+        } else if (p.tanSpeed > targetS) {
+          p.tanSpeed = r === Infinity ? targetS : Math.max(targetS, p.tanSpeed - r * dt);
+        }
+        p.vx = p.tanSpeed * p.slopeTx;
+        p.vy = p.tanSpeed * p.slopeTy;
+      } else if (moveDir === 0 && Math.abs(p.slopeTy) > 0.02) {
+        // Naive: no static friction on a slope, so gravity's tangential pull wins and you slide
+        const slid = prevVx + GRAVITY * p.slopeTy * p.slopeTx * dt;
+        p.vx = Math.max(-SLOPE_SLIDE_MAX, Math.min(SLOPE_SLIDE_MAX, slid));
+      }
+    }
+
+    let canJump = p.grounded && !locked;
     for (const rt of this.runtimes.values()) {
       if (!rt.enabled || !rt.module.pipelines?.canJump) continue;
       canJump = rt.module.pipelines.canJump(canJump, this.makeCtx(rt));
     }
 
-    let wantJump = input.jumpJustPressed;
+    let wantJump = input.jumpJustPressed && !locked;
     for (const rt of this.runtimes.values()) {
       if (!rt.enabled || !rt.module.pipelines?.wantJump) continue;
       wantJump = rt.module.pipelines.wantJump(wantJump, this.makeCtx(rt));
@@ -395,6 +507,7 @@ export class PlatformerSim {
       p.vy = JUMP_VELOCITY;
       p.grounded = false;
       p.jumpCutArmed = true;
+      tangentLocked = false;
       this.emit('jumped', {
         fromCoyote,
         fromBuffer,
@@ -424,14 +537,14 @@ export class PlatformerSim {
     }
 
     const gravityMult = Math.max(0, this.runNumberPipeline('gravityMult', 1));
-    p.vy = Math.min(MAX_FALL_SPEED, p.vy + GRAVITY * gravityMult * dt);
+    if (!tangentLocked) p.vy = Math.min(MAX_FALL_SPEED, p.vy + GRAVITY * gravityMult * dt);
 
     // Move & collide X
     const ledgeMargin = Math.max(0, this.runNumberPipeline('ledgeMargin', 0));
     const stepHeight = Math.max(0, this.runNumberPipeline('stepHeight', 0));
     p.x += p.vx * dt;
     for (const plat of this.scene.platforms) {
-      if (plat.kind === 'ledge') continue;
+      if (plat.kind === 'ledge' || plat.kind === 'bounce') continue;
       if (this.overlaps(p.x, p.y, p.w, p.h, plat.x, plat.y, plat.w, plat.h)) {
         // How far the feet sit below this platform's top surface (px)
         const rise = p.y + p.h - plat.y;
@@ -462,6 +575,7 @@ export class PlatformerSim {
         p.vx = 0;
       }
     }
+    if (tangentLocked) p.tanSpeed = p.vx / (p.slopeTx || 1);
 
     // Move & collide Y
     const prevBottom = p.y + p.h;
@@ -472,7 +586,25 @@ export class PlatformerSim {
     p.grounded = false;
 
     for (const plat of this.scene.platforms) {
-      if (plat.kind === 'ledge') {
+      if (plat.kind === 'bounce') {
+        if (
+          p.vy >= 0 &&
+          prevBottom <= plat.y + plat.h + 2 &&
+          p.y + p.h >= plat.y &&
+          p.x + p.w > plat.x &&
+          p.x < plat.x + plat.w
+        ) {
+          // Triggers on landing from above or on simply walking onto the pad (pad is only a few px tall)
+          p.y = plat.y - p.h;
+          p.vy = -SPRING_VELOCITY;
+          p.grounded = false;
+          p.jumpCutArmed = false;
+          plat.squash = 1;
+          this.world.interactions.spring += 1;
+          this.spawnParticles(p.x + p.w / 2, plat.y, '#F59E0B', 9, 150);
+          this.emit('springBounced', { x: p.x + p.w / 2, y: plat.y });
+        }
+      } else if (plat.kind === 'ledge') {
         if (
           p.vy >= 0 &&
           prevBottom <= plat.y + 4 &&
@@ -508,6 +640,8 @@ export class PlatformerSim {
       }
     }
 
+    if (terrain) this.collideTerrain(terrain, solver, tangentLocked);
+
     if (p.wasGrounded && !p.grounded && p.vy >= 0) {
       p.lastLedgeX = p.x;
       p.lastLedgeY = p.y;
@@ -530,6 +664,7 @@ export class PlatformerSim {
     if (this.scene.lethalDanger && this.scene.dangerZones) {
       for (const dz of this.scene.dangerZones) {
         if (this.overlaps(p.x, p.y, p.w, p.h, dz.x, dz.y, dz.w, dz.h)) {
+          if (dz.role === 'spikes') this.world.interactions.spikes += 1;
           this.respawnPlayer(true);
           break;
         }
@@ -547,18 +682,45 @@ export class PlatformerSim {
     }
 
     // Attack / Strike
-    if (p.attackCooldown > 0) p.attackCooldown = Math.max(0, p.attackCooldown - dt);
-    if (p.attackTimer > 0) p.attackTimer = Math.max(0, p.attackTimer - dt);
+    if (!anim) {
+      if (p.attackCooldown > 0) p.attackCooldown = Math.max(0, p.attackCooldown - dt);
+      if (p.attackTimer > 0) p.attackTimer = Math.max(0, p.attackTimer - dt);
 
-    if (input.attackJustPressed && p.attackCooldown <= 0) {
-      p.attackTimer = 0.14;
-      p.attackCooldown = 0.24;
-      p.attackHitIds.clear();
-      this.emit('swing', { x: p.x + p.w / 2, y: p.y + p.h / 2, facing: p.facing });
-      if (this.playAudio) {
-        const sfx = this.runSfxMod('swing');
-        soundEngine.playSwing(sfx.pitch, sfx.volume);
+      if (input.attackJustPressed && p.attackCooldown <= 0) {
+        p.attackTimer = 0.14;
+        p.attackCooldown = 0.24;
+        p.attackHitIds.clear();
+        this.emit('swing', { x: p.x + p.w / 2, y: p.y + p.h / 2, facing: p.facing });
+        if (this.playAudio) {
+          const sfx = this.runSfxMod('swing');
+          soundEngine.playSwing(sfx.pitch, sfx.volume);
+        }
       }
+    } else {
+      // Frame-exact timeline: age 0 = press tick. A new swing may start on the first tick where age ≥ total.
+      let wantAttack = input.attackJustPressed;
+      wantAttack = this.runWantAttack(wantAttack);
+      const prevTotal = p.attackStartupF + p.attackActiveF + p.attackRecoveryF;
+      if (wantAttack && p.attackAge >= prevTotal) {
+        p.attackStartupF = anim.startup;
+        p.attackActiveF = anim.active;
+        p.attackRecoveryF = Math.max(0, Math.round(this.runNumberPipeline('attackRecovery', anim.recovery)));
+        p.attackAge = 0;
+        p.attackHitIds.clear();
+      }
+      const total = p.attackStartupF + p.attackActiveF + p.attackRecoveryF;
+      if (p.attackAge < total && p.attackAge === p.attackStartupF) {
+        this.emit('swing', { x: p.x + p.w / 2, y: p.y + p.h / 2, facing: p.facing });
+        if (this.playAudio) {
+          const sfx = this.runSfxMod('swing');
+          soundEngine.playSwing(sfx.pitch, sfx.volume);
+        }
+      }
+      // Hitbox + slash visual are live only during the active phase (timer maps to the 0.14s slash arc)
+      p.attackTimer =
+        attackPhaseOf(p) === 'active'
+          ? (0.14 * (p.attackStartupF + p.attackActiveF - p.attackAge)) / Math.max(1, p.attackActiveF)
+          : 0;
     }
 
     if (p.attackTimer > 0) {
@@ -606,6 +768,7 @@ export class PlatformerSim {
         d.hitFlash = 0.16;
         d.tiltVel = p.facing * 12;
         d.hitCount += 1;
+        if (this.scene.counterPulse) this.world.pulse = { age: 0, x: d.x + d.w / 2, hit: false };
         this.spawnParticles(d.x + d.w / 2, d.y + 22, '#F2EADB', 10, 210);
         this.emit('hit', {
           target: 'dummy',
@@ -619,6 +782,8 @@ export class PlatformerSim {
         }
       }
     }
+
+    this.updateBarriersAndPulse(dt);
 
     for (const crate of this.world.crates) {
       if (crate.hitFlash > 0) crate.hitFlash = Math.max(0, crate.hitFlash - dt);
@@ -656,6 +821,113 @@ export class PlatformerSim {
     this.updateCamera(viewportWidth);
   }
 
+  /** Breakable barrier hit-testing + respawn, spring squash decay, and the counter-wave burst. */
+  private updateBarriersAndPulse(dt: number) {
+    const p = this.world.player;
+    const plats = this.scene.platforms;
+
+    if (p.attackTimer > 0) {
+      const hitX = p.facing === 1 ? p.x + p.w - 2 : p.x - 44;
+      const hitY = p.y - 2;
+      for (let i = 0; i < plats.length; i++) {
+        const b = plats[i];
+        if (b.role !== 'barrier' || b.x < 0 || p.attackHitIds.has(2000 + i)) continue;
+        if (this.overlaps(hitX, hitY, 46, p.h + 4, b.x, b.y, b.w, b.h)) {
+          p.attackHitIds.add(2000 + i);
+          b.hp = (b.hp ?? 1) - 1;
+          b.hitFlash = 0.16;
+          const broke = (b.hp ?? 0) <= 0;
+          const cx = b.x + b.w / 2;
+          const cy = b.y + b.h / 2;
+          this.world.interactions.barrier += 1;
+          this.spawnParticles(cx, cy, broke ? '#C9B79C' : '#E8D9BD', broke ? 18 : 7, broke ? 260 : 160);
+          if (broke) {
+            b.homeX = b.x;
+            b.x = -5000; // parked off-world: every collision loop skips it
+            b.respawn = 4;
+          }
+          this.emit('barrierHit', { broke, x: cx, y: cy });
+          if (this.playAudio) {
+            const sfx = this.runSfxMod('hit');
+            soundEngine.playHit(sfx.pitch, sfx.volume, broke);
+          }
+        }
+      }
+    }
+    for (const b of plats) {
+      if (b.hitFlash && b.hitFlash > 0) b.hitFlash = Math.max(0, b.hitFlash - dt);
+      if (b.squash && b.squash > 0) b.squash = Math.max(0, b.squash - dt * 4);
+      if (b.role === 'barrier' && b.x < 0 && b.homeX !== undefined) {
+        b.respawn = (b.respawn ?? 0) - dt;
+        if (b.respawn <= 0 && !this.overlaps(p.x, p.y, p.w, p.h, b.homeX, b.y, b.w, b.h)) {
+          b.x = b.homeX;
+          b.hp = b.maxHp;
+          this.spawnParticles(b.x + b.w / 2, b.y + b.h / 2, '#84CC16', 6, 90);
+        }
+      }
+    }
+
+    const cp = this.scene.counterPulse;
+    const pulse = this.world.pulse;
+    if (cp && pulse) {
+      pulse.age += 1;
+      const burstEnd = cp.delayFrames + cp.activeFrames;
+      if (pulse.age >= cp.delayFrames && pulse.age < burstEnd && !pulse.hit) {
+        if (
+          this.overlaps(p.x, p.y, p.w, p.h, pulse.x - cp.halfWidth, cp.floorY - cp.height, cp.halfWidth * 2, cp.height)
+        ) {
+          pulse.hit = true;
+          p.vy = -430;
+          p.vx = (p.x + p.w / 2 < pulse.x ? -1 : 1) * 260;
+          p.grounded = false;
+          p.attackAge = ATTACK_IDLE_AGE; // the blast breaks any swing you were stuck in
+          p.attackStartupF = 0;
+          p.attackActiveF = 0;
+          p.attackRecoveryF = 0;
+          this.spawnParticles(p.x + p.w / 2, p.y + p.h / 2, '#FF3366', 14, 240);
+          this.emit('pulseHit', { x: p.x + p.w / 2, y: p.y + p.h / 2 });
+        }
+      }
+      if (pulse.age >= burstEnd + 10) this.world.pulse = null;
+    }
+  }
+
+  /**
+   * Slope scenes: resolves the player's feet against the piecewise-linear terrain.
+   * Naive path (no solver): pop the feet up to the surface and zero vy — downhill running leaves the ground
+   * for several ticks each step (micro-hops). Solver path: velocity is projected along the tangent, and a
+   * ground-stick probe of `snap × 24px` pulls the feet back onto the surface instead of letting them fly off.
+   */
+  private collideTerrain(terrain: Vec2[], solver: SlopeSolver | null, tangentLocked: boolean) {
+    const p = this.world.player;
+    const xc = p.x + p.w / 2;
+    const s = terrainSample(terrain, xc);
+    const feet = p.y + p.h;
+    const gap = s.y - feet;
+    const probe = solver ? 0.75 + solver.snap * SLOPE_SNAP_MAX : 0;
+    const contact = gap <= 0 || (tangentLocked && solver !== null && gap <= probe);
+
+    if (contact) {
+      p.y = s.y - p.h;
+      p.grounded = true;
+      if (solver) {
+        const vt = p.vx * s.tx + p.vy * s.ty;
+        p.tanSpeed = vt;
+        p.vx = vt * s.tx;
+        p.vy = vt * s.ty;
+      } else if (p.vy > 0) {
+        p.vy = 0;
+      }
+    }
+    p.onTerrain = contact;
+    p.slopeTx = s.tx;
+    p.slopeTy = s.ty;
+    p.groundNx = s.nx;
+    p.groundNy = s.ny;
+    p.slopeAngle = s.angle;
+    p.groundGap = contact ? 0 : Math.max(0, s.y - (p.y + p.h));
+  }
+
   /**
    * If the player's head clips only the outer `margin` px of an overhead platform's corner,
    * returns the X that slides the player fully around that corner (or null if blocked / too deep).
@@ -669,7 +941,7 @@ export class PlatformerSim {
     else if (clipRight > 0 && clipRight <= margin) targetX = plat.x + plat.w;
     if (targetX === null) return null;
     for (const other of this.scene.platforms) {
-      if (other.kind === 'ledge') continue;
+      if (other.kind === 'ledge' || other.kind === 'bounce') continue;
       if (this.overlaps(targetX, p.y, p.w, p.h, other.x, other.y, other.w, other.h)) return null;
     }
     return targetX;

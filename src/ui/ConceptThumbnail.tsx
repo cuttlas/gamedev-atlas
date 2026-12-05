@@ -870,6 +870,144 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           ))}
         </svg>
       )}
+
+      {/* Wave 4 · World 01 */}
+      {conceptId === 'input-buffering' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="28" width="66" height="16" fill="#23222b" stroke="#9896a0" strokeWidth="1.2" />
+          <rect x="92" y="28" width="42" height="16" fill={accent} opacity="0.28" stroke={accent} strokeWidth="1.5" strokeDasharray="3 2" />
+          <rect x="134" y="24" width="58" height="24" fill={accent} opacity="0.88" />
+          <circle cx="114" cy="36" r="4" fill="#ffffff" />
+        </svg>
+      )}
+
+      {conceptId === 'animation-cancelling' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="30" width="38" height="14" fill="#f59e0b" opacity="0.85" />
+          <rect x="66" y="30" width="34" height="14" fill="#ef4444" opacity="0.9" />
+          <rect x="102" y="30" width="56" height="14" fill="#23222b" stroke="#3a3a4a" strokeWidth="1.2" strokeDasharray="3 2" />
+          <path d="M 110 30 L 138 14 L 184 14" fill="none" stroke={accent} strokeWidth="2.4" />
+          <circle cx="110" cy="30" r="4" fill="#ffffff" />
+        </svg>
+      )}
+
+      {conceptId === 'slope-handling' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="24,58 106,58 196,24 196,58" fill="#23222b" stroke="#3a3a4a" strokeWidth="1.6" />
+          <line x1="106" y1="54" x2="188" y2="22" stroke={accent} strokeWidth="2.4" />
+          <rect x="142" y="20" width="14" height="16" fill="#f4f2ee" transform="rotate(-20 149 28)" />
+        </svg>
+      )}
+
+      {conceptId === 'affordance' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="30" y="38" width="34" height="18" fill="#1c1c24" stroke={accent} strokeWidth="2" />
+          <path d="M 47 32 L 47 16 M 41 22 L 47 16 L 53 22" stroke={accent} strokeWidth="2" fill="none" />
+          <rect x="93" y="20" width="34" height="36" fill="#23222b" stroke="#f59e0b" strokeWidth="1.8" />
+          <polyline points="104,22 112,34 102,42 114,54" fill="none" stroke="#f59e0b" strokeWidth="1.8" />
+          <polygon points="154,56 164,34 174,56 184,34 194,56" fill="#ef4444" opacity="0.85" />
+        </svg>
+      )}
+
+      {/* Wave 4 · World 02 */}
+      {conceptId === 'tick-rate' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+            <line key={i} x1={26 + i * 21} y1="16" x2={26 + i * 21} y2="56" stroke={i % 2 === 0 ? accent : '#3a3a4a'} strokeWidth={i % 2 === 0 ? 2 : 1.2} />
+          ))}
+          <path d="M 26 42 Q 110 18 194 42" fill="none" stroke="#f4f2ee" strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'extrapolation-dead-reckoning' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 28 48 Q 84 42 120 32" fill="none" stroke="#f4f2ee" strokeWidth="2.4" />
+          <line x1="120" y1="32" x2="188" y2="16" stroke={accent} strokeWidth="2" strokeDasharray="4 3" />
+          <circle cx="120" cy="32" r="4.5" fill="#f4f2ee" />
+          <circle cx="188" cy="16" r="4.5" fill="none" stroke={accent} strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'instant-feedback' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="82" y="22" width="56" height="28" fill={accent} opacity="0.22" stroke={accent} strokeWidth="2" />
+          <rect x="70" y="14" width="80" height="44" fill="none" stroke={accent} strokeWidth="1.2" opacity="0.55" className="thumb-burst" />
+          <circle cx="110" cy="36" r="5" fill="#ffffff" />
+        </svg>
+      )}
+
+      {conceptId === 'loading-masking-corridors-elevators-fades' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="14" width="54" height="44" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.5" />
+          <rect x="86" y="22" width="48" height="28" fill={accent} opacity="0.22" stroke={accent} strokeWidth="1.8" />
+          <rect x="140" y="14" width="54" height="44" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.5" />
+          <path d="M 94 36 L 126 36 M 120 31 L 126 36 L 120 41" stroke={accent} strokeWidth="2" fill="none" />
+        </svg>
+      )}
+
+      {/* Wave 4 · World 03 */}
+      {conceptId === 'shadow-bias-acne-peter-panning' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="48" width="152" height="10" fill="#23222b" />
+          <rect x="64" y="20" width="30" height="28" fill="#f4f2ee" />
+          <line x1="68" y1="24" x2="90" y2="24" stroke="#131318" strokeWidth="2" />
+          <line x1="68" y1="30" x2="90" y2="30" stroke="#131318" strokeWidth="2" />
+          <line x1="68" y1="36" x2="90" y2="36" stroke="#131318" strokeWidth="2" />
+          <rect x="128" y="18" width="30" height="26" fill={accent} />
+          <ellipse cx="152" cy="52" rx="18" ry="4" fill="#09090c" stroke={accent} strokeWidth="1" strokeDasharray="2 2" />
+        </svg>
+      )}
+
+      {conceptId === 'clear-coat' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="110" cy="36" r="22" fill={accent} opacity="0.55" stroke={accent} strokeWidth="1.5" />
+          <circle cx="110" cy="36" r="22" fill="none" stroke="#ffffff" strokeWidth="2.4" strokeDasharray="24 90" />
+          <path d="M 96 24 Q 110 18 124 26" fill="none" stroke="#ffffff" strokeWidth="3" strokeLinecap="square" />
+        </svg>
+      )}
+
+      {conceptId === 'pcf-pcss-soft-shadows' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="52" y="14" width="14" height="44" fill="#f4f2ee" />
+          <polygon points="66,58 178,44 184,58" fill={accent} opacity="0.22" />
+          <polygon points="66,58 148,50 152,58" fill={accent} opacity="0.52" />
+          <polygon points="66,58 112,54 114,58" fill="#09090c" opacity="0.9" />
+        </svg>
+      )}
+
+      {/* Wave 4 · World 05 */}
+      {conceptId === 'state-changes' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3].map((i) => (
+            <rect key={i} x={28 + i * 18} y="18" width="12" height="14" fill={['#3b82f6', '#f59e0b', '#ec4899', '#22c55e'][i]} />
+          ))}
+          <path d="M 106 25 L 122 25" stroke="#9896a0" strokeWidth="1.8" />
+          <rect x="130" y="16" width="28" height="18" fill="#3b82f6" />
+          <rect x="162" y="16" width="28" height="18" fill="#f59e0b" />
+          <rect x="130" y="38" width="28" height="18" fill="#ec4899" />
+          <rect x="162" y="38" width="28" height="18" fill="#22c55e" />
+        </svg>
+      )}
+
+      {conceptId === 'data-oriented-design-cache-locality' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <rect key={i} x={28 + i * 28} y="16" width="12" height="14" fill={i % 2 === 0 ? '#ef4444' : '#23222b'} stroke="#3a3a4a" strokeWidth="1" />
+          ))}
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+            <rect key={i} x={28 + i * 21} y="42" width="19" height="14" fill={accent} opacity="0.9" />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'kill-switches-feature-flags' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="20" width="66" height="32" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.6" />
+          <rect x="40" y="26" width="24" height="20" fill="#22c55e" />
+          <rect x="120" y="20" width="66" height="32" fill="#1c1c24" stroke={accent} strokeWidth="2" />
+          <rect x="156" y="26" width="24" height="20" fill={accent} />
+        </svg>
+      )}
     </div>
   );
 };
