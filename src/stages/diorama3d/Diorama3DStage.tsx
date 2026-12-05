@@ -115,6 +115,30 @@ const SCENE_META: Record<string, { code: string; title: string; hint: string; ac
     hint: 'Toggle OFF for a 1-tap hard shadow — ON adds PCF/PCSS filtering: crisp at the base, soft far away (X-Ray: kernel rings + penumbra gradient)',
     accent: '#8B5CF6',
   },
+  'ambient-occlusion-ssao-gtao-rtao': {
+    code: 'SCENE · AMBIENT OCCLUSION',
+    title: 'STONE COURTYARD CREVICES',
+    hint: 'Toggle OFF for flat washed-out corners — ON darkens every crease (X-Ray shows the raw AO buffer: white open, black crease)',
+    accent: '#8B5CF6',
+  },
+  'planar-reflections': {
+    code: 'SCENE · PLANAR REFLECTIONS',
+    title: 'OBSIDIAN MIRROR FLOOR',
+    hint: 'Orbit low — toggle OFF for a matte floor, ON for a true mirror pass (X-Ray draws the virtual camera frustum & mirror plane)',
+    accent: '#38BDF8',
+  },
+  'film-grain-sensor-noise': {
+    code: 'SCENE · FILM GRAIN',
+    title: 'NOIR SPOTLIGHT CYCLORAMA',
+    hint: 'Watch the dark falloff — OFF shows stair-step banding, ON grain dissolves it (X-Ray: noise field + luminance weighting curve)',
+    accent: '#6366F1',
+  },
+  'thin-film-interference': {
+    code: 'SCENE · THIN-FILM IRIDESCENCE',
+    title: 'BUBBLES, OIL & BEETLE SHELL',
+    hint: 'Orbit to sweep the rainbow — tune Thickness & IOR (X-Ray: cosθ and optical-path-difference contour bands)',
+    accent: '#EC4899',
+  },
 };
 
 const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
@@ -130,6 +154,10 @@ const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
   'shadow-bias-acne-peter-panning': { radius: 9.2, targetY: 0.9 },
   'clear-coat': { radius: 9.8, targetY: 1.1 },
   'pcf-pcss-soft-shadows': { radius: 13.5, targetY: 1.8 },
+  'ambient-occlusion-ssao-gtao-rtao': { radius: 9.5, targetY: 1.4 },
+  'planar-reflections': { radius: 11, targetY: 1.8 },
+  'film-grain-sensor-noise': { radius: 9, targetY: 1.7 },
+  'thin-film-interference': { radius: 8.6, targetY: 1.8 },
 };
 
 const FSQ_VERT = `
@@ -3226,6 +3254,891 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         return on
           ? `Filter PCF Soft (PCSS) · Blur Radius ${soft.toFixed(1)} px (max ${maxR.toFixed(0)}) · Penumbra Spread ${widthCm(rBase).toFixed(1)} → ${widthCm(rTip).toFixed(0)} cm`
           : `Filter 1-Tap Hard · Blur Radius 0 px · Penumbra Spread 0 cm (texel ${(texelWorld * 100).toFixed(1)} cm)`;
+      };
+    } else if (conceptId === 'ambient-occlusion-ssao-gtao-rtao') {
+      scene.environment = null;
+      scene.background = new THREE.Color(0x15151b);
+      floorGrid.visible = false;
+      hemi.color.set(0xf4efe6);
+      hemi.groundColor.set(0x8d8678);
+      hemi.intensity = 3.2;
+      keyLight.intensity = 1.1;
+      keyLight.castShadow = false;
+      keyLight.position.set(4, 9, 3);
+      camera.near = 0.3;
+      camera.far = 60;
+      camera.updateProjectionMatrix();
+
+      // Architectural stone courtyard — soft diffuse light, so contact crevices are the star
+      const stoneMat = new THREE.MeshStandardMaterial({ color: 0xd9d1c0, roughness: 0.95, metalness: 0 });
+      const paveMat = new THREE.MeshStandardMaterial({ color: 0xc2baa8, roughness: 0.95, metalness: 0 });
+      const cubeGeo = new THREE.BoxGeometry(1, 1, 1);
+      const block = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material = stoneMat) => {
+        const m = new THREE.Mesh(cubeGeo, mat);
+        m.scale.set(w, h, d);
+        m.position.set(x, y, z);
+        scene.add(m);
+        return m;
+      };
+
+      block(16, 0.4, 16, 0, -0.2, 0, paveMat); // ground slab
+      // Back wall: recessed panel + pilasters + lintel = three deep niches
+      block(14.4, 4.6, 0.5, 0, 2.3, -6.4);
+      for (const px of [-5.9, -1.8, 1.8, 5.9]) block(px === -5.9 || px === 5.9 ? 2.2 : 1.2, 4.6, 0.8, px, 2.3, -5.75);
+      block(14.4, 0.9, 0.8, 0, 4.15, -5.75);
+      for (const nx of [-3.6, 0, 3.6]) {
+        block(0.95, 0.95, 0.95, nx, 0.475, -6.0); // block tucked into each niche
+        block(2.4, 0.18, 0.6, nx, 0.09, -5.9, paveMat); // niche sill
+      }
+      // Tight corner alcove on the left (wall meets pilaster) and a stepped corner on the right
+      block(0.8, 3.4, 9.5, -6.6, 1.7, -1.2);
+      block(1.4, 0.6, 1.4, -5.7, 0.3, -4.4);
+      block(0.9, 0.9, 0.9, -5.55, 1.05, -4.5);
+      block(0.8, 3.4, 9.5, 6.6, 1.7, -1.2);
+      block(2.0, 0.45, 2.0, 5.5, 0.225, -4.2);
+      block(1.2, 0.45, 1.2, 5.9, 0.675, -4.6);
+
+      // Stacked pyramids with hairline gaps
+      for (let row = 0; row < 3; row++) {
+        const n = 3 - row;
+        for (let i = 0; i < n; i++) {
+          const b = block(1, 1, 1, -2.6 + (i - (n - 1) / 2) * 1.04, 0.5 + row * 1.02, 1.2);
+          if (row === 2) b.rotation.y = 0.12;
+        }
+      }
+      for (let ix = 0; ix < 2; ix++) for (let iy = 0; iy < 2; iy++) block(0.9, 0.9, 0.9, 2.5 + ix * 0.93, 0.45 + iy * 0.92, 1.6);
+      block(2.1, 0.25, 1.1, 2.95, 1.92, 1.6);
+      // Sliding block (contact shadow moves with it) + a sphere with a single contact point
+      const slider = block(0.8, 0.8, 0.8, 0, 0.4, 3.4);
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.55, 40, 28), stoneMat);
+      ball.position.set(0.5, 0.55, -1.8);
+      scene.add(ball);
+      // Columns on square bases
+      const colGeo = new THREE.CylinderGeometry(0.36, 0.4, 3.2, 28);
+      for (const [cx, cz] of [[-4.6, -1.8], [4.6, -1.8], [-4.6, 2.6], [4.6, 2.6]] as Array<[number, number]>) {
+        block(1.2, 0.3, 1.2, cx, 0.15, cz);
+        const col = new THREE.Mesh(colGeo, stoneMat);
+        col.position.set(cx, 1.9, cz);
+        scene.add(col);
+        block(1.05, 0.3, 1.05, cx, 3.65, cz);
+      }
+
+      // Hemisphere kernel (tangent space, accelerated towards the centre)
+      const AO_SAMPLES = 16;
+      const kernel: THREE.Vector3[] = [];
+      let ks = 1337;
+      const krnd = () => {
+        ks = (ks * 16807) % 2147483647;
+        return ks / 2147483647;
+      };
+      for (let i = 0; i < AO_SAMPLES; i++) {
+        const v = new THREE.Vector3(krnd() * 2 - 1, krnd() * 2 - 1, krnd() + 0.05).normalize();
+        const s = i / AO_SAMPLES;
+        v.multiplyScalar((0.1 + 0.9 * s * s) * (0.5 + 0.5 * krnd()));
+        kernel.push(v);
+      }
+      const creaseOcc = kernel.filter((k) => k.x < 0).length / AO_SAMPLES; // ideal 90° crease blocks half the hemisphere
+
+      const fsq = createFullscreenPass(renderer);
+      const buildRT = (w: number, h: number) =>
+        makePostRT(w, h, { samples: 4, depth: true, depthTexture: new THREE.DepthTexture(Math.max(1, w), Math.max(1, h)) });
+      let sceneRT = buildRT(2, 2);
+      const aoRT = makePostRT(2, 2);
+
+      const aoMat = makePostMaterial(
+        {
+          tDepth: { value: sceneRT.depthTexture },
+          uProj: { value: camera.projectionMatrix },
+          uProjInv: { value: camera.projectionMatrixInverse },
+          uKernel: { value: kernel },
+          uRadius: { value: 0.5 },
+          uTexel: { value: new THREE.Vector2(1, 1) },
+        },
+        `
+          uniform sampler2D tDepth;
+          uniform mat4 uProj, uProjInv;
+          uniform vec3 uKernel[${AO_SAMPLES}];
+          uniform float uRadius;
+          uniform vec2 uTexel;
+          varying vec2 vUv;
+          vec3 viewPos(vec2 uv) {
+            float d = texture2D(tDepth, uv).x;
+            vec4 v = uProjInv * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+            return v.xyz / v.w;
+          }
+          float ign(vec2 p) {
+            return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+          }
+          void main() {
+            if (texture2D(tDepth, vUv).x >= 0.99999) { gl_FragColor = vec4(1.0); return; }
+            vec3 P = viewPos(vUv);
+            vec3 Pr = viewPos(vUv + vec2(uTexel.x, 0.0));
+            vec3 Pl = viewPos(vUv - vec2(uTexel.x, 0.0));
+            vec3 Pu = viewPos(vUv + vec2(0.0, uTexel.y));
+            vec3 Pd = viewPos(vUv - vec2(0.0, uTexel.y));
+            vec3 dx = abs(Pr.z - P.z) < abs(P.z - Pl.z) ? Pr - P : P - Pl;
+            vec3 dy = abs(Pu.z - P.z) < abs(P.z - Pd.z) ? Pu - P : P - Pd;
+            vec3 N = normalize(cross(dx, dy));
+            float ang = ign(gl_FragCoord.xy) * 6.2831853;
+            vec3 rv = vec3(cos(ang), sin(ang), 0.0);
+            vec3 T = normalize(rv - N * dot(rv, N));
+            vec3 B = cross(N, T);
+            mat3 TBN = mat3(T, B, N);
+            float occ = 0.0;
+            for (int i = 0; i < ${AO_SAMPLES}; i++) {
+              vec3 sp = P + TBN * uKernel[i] * uRadius;
+              vec4 clip = uProj * vec4(sp, 1.0);
+              vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+              float sz = viewPos(uv).z;
+              float range = smoothstep(0.0, 1.0, uRadius / max(abs(P.z - sz), 1e-4));
+              occ += (sz >= sp.z + 0.03 ? 1.0 : 0.0) * range;
+            }
+            gl_FragColor = vec4(vec3(1.0 - occ / ${AO_SAMPLES}.0), 1.0);
+          }
+        `
+      );
+
+      const compMat = makePostMaterial(
+        {
+          tColor: { value: sceneRT.texture },
+          tAO: { value: aoRT.texture },
+          tDepth: { value: sceneRT.depthTexture },
+          uTexel: { value: new THREE.Vector2(1, 1) },
+          uStrength: { value: 1.4 },
+          uOn: { value: 1 },
+          uXray: { value: 0 },
+          uNear: { value: camera.near },
+          uFar: { value: camera.far },
+        },
+        `
+          #include <packing>
+          uniform sampler2D tColor, tAO, tDepth;
+          uniform vec2 uTexel;
+          uniform float uStrength, uOn, uXray, uNear, uFar;
+          varying vec2 vUv;
+          float lin(vec2 uv) {
+            return -perspectiveDepthToViewZ(texture2D(tDepth, uv).x, uNear, uFar);
+          }
+          void main() {
+            vec3 hdr = texture2D(tColor, vUv).rgb;
+            float vis = 1.0;
+            if (uOn > 0.5 || uXray > 0.5) {
+              float z0 = lin(vUv);
+              float sum = 0.0;
+              float wsum = 0.0;
+              for (int x = -2; x <= 2; x++) {
+                for (int y = -2; y <= 2; y++) {
+                  vec2 uv = vUv + vec2(float(x), float(y)) * uTexel;
+                  float w = exp(-abs(lin(uv) - z0) * 10.0);
+                  sum += texture2D(tAO, uv).r * w;
+                  wsum += w;
+                }
+              }
+              vis = pow(clamp(sum / wsum, 0.0, 1.0), uStrength * 1.6);
+            }
+            gl_FragColor = vec4(hdr * (uOn > 0.5 ? vis : 1.0), 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            if (uXray > 0.5) gl_FragColor = vec4(vec3(vis), 1.0);
+          }
+        `,
+        true
+      );
+
+      resizePost = (pw, ph) => {
+        sceneRT.dispose();
+        sceneRT.depthTexture?.dispose();
+        sceneRT = buildRT(pw, ph);
+        aoRT.setSize(pw, ph);
+        aoMat.uniforms.tDepth.value = sceneRT.depthTexture;
+        aoMat.uniforms.uTexel.value.set(1 / pw, 1 / ph);
+        compMat.uniforms.tColor.value = sceneRT.texture;
+        compMat.uniforms.tDepth.value = sceneRT.depthTexture;
+        compMat.uniforms.uTexel.value.set(1 / pw, 1 / ph);
+      };
+      disposePost = () => {
+        sceneRT.dispose();
+        sceneRT.depthTexture?.dispose();
+        aoRT.dispose();
+        aoMat.dispose();
+        compMat.dispose();
+        fsq.dispose();
+      };
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        if (on || xOn) {
+          aoMat.uniforms.uRadius.value = p.aoRadius ?? 0.5;
+          fsq.run(aoMat, aoRT);
+        }
+        compMat.uniforms.uStrength.value = p.aoStrength ?? 1.4;
+        compMat.uniforms.uOn.value = on ? 1 : 0;
+        compMat.uniforms.uXray.value = xOn ? 1 : 0;
+        fsq.run(compMat, null);
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p } = propsRef.current;
+        const strength = p.aoStrength ?? 1.4;
+        const radius = p.aoRadius ?? 0.5;
+        slider.position.x = Math.sin(t * 0.5) * 3.2;
+        if (!on) return 'AO Samples 0 (bypassed) · Radius — · Crevice Contrast 0% (flat ambient)';
+        const contrast = (1 - Math.pow(1 - creaseOcc, strength * 1.6)) * 100;
+        return `AO Samples ${AO_SAMPLES} · Radius ${radius.toFixed(2)} m · Crevice Contrast −${contrast.toFixed(0)}% (ideal 90° crease vs open floor)`;
+      };
+    } else if (conceptId === 'planar-reflections') {
+      scene.environment = null;
+      scene.background = new THREE.Color(0x04050a);
+      floorGrid.visible = false;
+      hemi.intensity = 0.3;
+      keyLight.visible = false;
+      camera.near = 0.2;
+      camera.far = 80;
+      camera.updateProjectionMatrix();
+
+      const cyanLight = new THREE.PointLight(0x38bdf8, 38, 0, 2);
+      cyanLight.position.set(-2.5, 3.2, 0.5);
+      const magentaLight = new THREE.PointLight(0xec4899, 30, 0, 2);
+      magentaLight.position.set(3, 3.0, -1.5);
+      scene.add(cyanLight, magentaLight);
+
+      // Obsidian floor: custom shader samples the mirrored-camera render with screen-space UV
+      const mirrorUniforms = {
+        tMirror: { value: null as THREE.Texture | null },
+        uRes: { value: new THREE.Vector2(1, 1) },
+        uReflectivity: { value: 0.85 },
+        uBlur: { value: 0.15 },
+        uTint: { value: new THREE.Color(0x38bdf8) },
+      };
+      const mirrorFloorMat = new THREE.ShaderMaterial({
+        uniforms: mirrorUniforms,
+        vertexShader: `
+          varying vec3 vWorld;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorld = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D tMirror;
+          uniform vec2 uRes;
+          uniform float uReflectivity, uBlur;
+          uniform vec3 uTint;
+          varying vec3 vWorld;
+          float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+          void main() {
+            vec3 V = normalize(cameraPosition - vWorld);
+            float ndv = clamp(V.y, 0.0, 1.0);
+            float fres = 0.3 + 0.7 * pow(1.0 - ndv, 5.0);            // polished-obsidian Fresnel (F0 ~ 0.3)
+            // Mirror camera is a proper rotation with up = -Y, so its image is the main view flipped in X
+            vec2 uv = vec2(1.0 - gl_FragCoord.x / uRes.x, gl_FragCoord.y / uRes.y);
+            float px = uBlur * 22.0;
+            float rot = hash(gl_FragCoord.xy) * 6.2831853;
+            vec3 refl = vec3(0.0);
+            for (int i = 0; i < 12; i++) {
+              float r = sqrt((float(i) + 0.5) / 12.0) * px;
+              float a = float(i) * 2.39996323 + rot;
+              refl += texture2D(tMirror, uv + vec2(cos(a), sin(a)) * r / uRes).rgb;
+            }
+            refl /= 12.0;
+            refl = mix(refl, refl * uTint * 2.0 + uTint * 0.015, uBlur * 0.5);
+            float rr = length(vWorld.xz);
+            float fade = 1.0 - smoothstep(9.0, 18.0, rr);
+            vec2 g = abs(fract(vWorld.xz / 2.0 - 0.5) - 0.5) / fwidth(vWorld.xz / 2.0);
+            float line = 1.0 - min(min(g.x, g.y), 1.0);
+            vec3 base = vec3(0.006, 0.008, 0.014) + vec3(0.02, 0.07, 0.11) * line * fade * 0.6;
+            gl_FragColor = vec4(base + refl * uReflectivity * fres * fade, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `,
+      });
+      const matteFloorMat = new THREE.MeshStandardMaterial({ color: 0x07080d, roughness: 0.6, metalness: 0.1 });
+      const floor: THREE.Mesh<THREE.BufferGeometry, THREE.Material> = new THREE.Mesh(new THREE.PlaneGeometry(44, 44), mirrorFloorMat);
+      floor.rotation.x = -Math.PI / 2;
+      scene.add(floor);
+
+      // Glowing animated geometry above the mirror
+      const movers: THREE.Object3D[] = [];
+      const monoDefs: Array<[number, number, number, number, number]> = [
+        [-4.4, -1.2, 0.9, 3.2, 0x22d3ee],
+        [-2.2, -4.2, 0.8, 4.4, 0xec4899],
+        [2.4, -4.0, 1.0, 3.6, 0xfacc15],
+        [4.6, -0.8, 0.8, 2.8, 0x38bdf8],
+        [3.6, 3.4, 0.9, 3.0, 0xa78bfa],
+        [-3.2, 3.6, 0.8, 2.4, 0x34d399],
+      ];
+      const monoGeo = new THREE.BoxGeometry(1, 1, 1);
+      const monos: Array<{ mesh: THREE.Mesh; h: number; i: number }> = [];
+      monoDefs.forEach(([x, z, w, h, hex], i) => {
+        const mesh = new THREE.Mesh(
+          monoGeo,
+          new THREE.MeshStandardMaterial({ color: 0x0b0d14, emissive: hex, emissiveIntensity: 1.7, roughness: 0.3, metalness: 0.6 })
+        );
+        mesh.scale.set(w, h, w);
+        mesh.position.set(x, h / 2 + 0.4, z);
+        scene.add(mesh);
+        movers.push(mesh);
+        monos.push({ mesh, h, i });
+      });
+
+      const ringGeo = new THREE.TorusGeometry(1, 0.05, 12, 96);
+      const rings: THREE.Mesh[] = [];
+      [
+        [1.7, 1.1, 0x22d3ee],
+        [2.4, 2.2, 0xec4899],
+        [3.1, 3.3, 0xfacc15],
+      ].forEach(([r, y, hex]) => {
+        const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: new THREE.Color(hex).multiplyScalar(2.6) }));
+        ring.scale.setScalar(r);
+        ring.position.y = y;
+        scene.add(ring);
+        rings.push(ring);
+        movers.push(ring);
+      });
+
+      const hero = new THREE.Mesh(
+        new THREE.TorusKnotGeometry(0.62, 0.2, 160, 20),
+        new THREE.MeshStandardMaterial({ color: 0xdbe7ff, roughness: 0.18, metalness: 0.95, emissive: 0x1d3a66, emissiveIntensity: 0.6 })
+      );
+      scene.add(hero);
+      movers.push(hero);
+
+      const stripGroup = new THREE.Group();
+      const stripGeo = new THREE.BoxGeometry(0.07, 0.07, 1.9);
+      const stripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x38bdf8).multiplyScalar(3) });
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        const s = new THREE.Mesh(stripGeo, stripMat);
+        s.position.set(Math.cos(a) * 7, 0.45, Math.sin(a) * 7);
+        s.rotation.y = -a;
+        stripGroup.add(s);
+      }
+      scene.add(stripGroup);
+      movers.push(stripGroup);
+
+      // X-Ray: mirrored virtual camera frustum, reflection-plane grid, inverted ghosts + connector lines
+      const xrayGroup = new THREE.Group();
+      xrayGroup.visible = false;
+      scene.add(xrayGroup);
+      const ghostMat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.55,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const R = new THREE.Matrix4().makeScale(1, -1, 1);
+      const ghosts = movers.map((src) => {
+        const g = src.clone(true);
+        g.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (m.isMesh) {
+            m.material = ghostMat;
+            m.renderOrder = 10;
+          }
+        });
+        g.matrixAutoUpdate = false;
+        xrayGroup.add(g);
+        return g;
+      });
+      const planeGrid = new THREE.GridHelper(24, 24, 0x38bdf8, 0x1d5b7a);
+      planeGrid.position.y = 0.02;
+      const planeGridMat = planeGrid.material as THREE.LineBasicMaterial;
+      planeGridMat.transparent = true;
+      planeGridMat.opacity = 0.7;
+      planeGridMat.depthTest = false;
+      planeGrid.renderOrder = 9;
+      xrayGroup.add(planeGrid);
+
+      const mirrorCam = new THREE.PerspectiveCamera();
+      const helperCam = new THREE.PerspectiveCamera(45, 1, 0.3, 9);
+      const frustumHelper = new THREE.CameraHelper(helperCam);
+      const fhMat = frustumHelper.material as THREE.LineBasicMaterial;
+      fhMat.depthTest = false;
+      frustumHelper.renderOrder = 11;
+      xrayGroup.add(frustumHelper);
+      const camMarker = new THREE.Mesh(
+        new THREE.SphereGeometry(0.22, 16, 12),
+        new THREE.MeshBasicMaterial({ color: 0xf472b6, depthTest: false, transparent: true })
+      );
+      camMarker.renderOrder = 12;
+      xrayGroup.add(camMarker);
+
+      const linkPos = new Float32Array(movers.length * 6);
+      const linkGeo = new THREE.BufferGeometry();
+      linkGeo.setAttribute('position', new THREE.BufferAttribute(linkPos, 3));
+      const links = new THREE.LineSegments(
+        linkGeo,
+        new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.45, depthTest: false })
+      );
+      links.frustumCulled = false;
+      links.renderOrder = 9;
+      xrayGroup.add(links);
+
+      const mirrorRT = makePostRT(2, 2, { samples: 4, depth: true });
+      mirrorUniforms.tMirror.value = mirrorRT.texture;
+      resizePost = (pw, ph) => {
+        mirrorRT.setSize(pw, ph);
+        mirrorUniforms.uRes.value.set(pw, ph);
+      };
+      disposePost = () => {
+        mirrorRT.dispose();
+      };
+
+      const tmp = new THREE.Vector3();
+      renderFrame = () => {
+        const { enabled: on, xray: xOn } = propsRef.current;
+        if (on) {
+          // Reflect the camera through y = 0: position mirrored, up flipped, target mirrored
+          mirrorCam.fov = camera.fov;
+          mirrorCam.aspect = camera.aspect;
+          mirrorCam.near = camera.near;
+          mirrorCam.far = camera.far;
+          mirrorCam.updateProjectionMatrix();
+          mirrorCam.position.set(camera.position.x, -camera.position.y, camera.position.z);
+          mirrorCam.up.set(0, -1, 0);
+          mirrorCam.lookAt(0, -orbit.targetY, 0);
+          mirrorCam.updateMatrixWorld();
+
+          floor.visible = false;
+          xrayGroup.visible = false;
+          renderer.setRenderTarget(mirrorRT);
+          renderer.clear();
+          renderer.render(scene, mirrorCam);
+          renderer.setRenderTarget(null);
+          floor.visible = true;
+        }
+        xrayGroup.visible = xOn;
+        if (xOn) {
+          helperCam.fov = camera.fov;
+          helperCam.aspect = camera.aspect;
+          helperCam.updateProjectionMatrix();
+          helperCam.position.set(camera.position.x, -camera.position.y, camera.position.z);
+          helperCam.up.set(0, -1, 0);
+          helperCam.lookAt(0, -orbit.targetY, 0);
+          helperCam.updateMatrixWorld();
+          frustumHelper.update();
+          camMarker.position.copy(helperCam.position);
+        }
+        renderer.clear();
+        renderer.render(scene, camera);
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const refl = p.reflectivity ?? 0.85;
+        const blur = p.blur ?? 0.15;
+        mirrorUniforms.uReflectivity.value = refl;
+        mirrorUniforms.uBlur.value = blur;
+        floor.material = on ? mirrorFloorMat : matteFloorMat;
+
+        for (const { mesh, h, i } of monos) {
+          mesh.position.y = h / 2 + 0.45 + Math.sin(t * 0.8 + i * 1.3) * 0.28;
+          mesh.rotation.y = t * (0.25 + i * 0.05) + i;
+          (mesh.material as THREE.MeshStandardMaterial).emissiveIntensity = 1.4 + 0.5 * Math.sin(t * 1.6 + i);
+        }
+        rings.forEach((r, i) => {
+          r.rotation.x = Math.PI / 2 + Math.sin(t * 0.6 + i) * 0.35;
+          r.rotation.y = t * (0.4 + i * 0.15) * (i % 2 ? -1 : 1);
+          r.position.y = 1.1 + i * 1.1 + Math.sin(t * 0.9 + i * 2) * 0.25;
+        });
+        hero.position.set(Math.cos(t * 0.55) * 3.4, 2.5 + Math.sin(t * 1.1) * 0.5, Math.sin(t * 0.55) * 3.4);
+        hero.rotation.set(t * 0.7, t * 0.9, 0);
+        stripGroup.rotation.y = t * 0.12;
+        stripMat.color.setRGB(0.22, 0.74, 0.97).multiplyScalar(2.4 + 1.2 * Math.sin(t * 2.4));
+
+        if (xOn) {
+          movers.forEach((m, i) => {
+            m.updateMatrixWorld(true);
+            const g = ghosts[i];
+            g.matrix.copy(R).multiply(m.matrixWorld);
+            g.matrixWorldNeedsUpdate = true;
+            tmp.setFromMatrixPosition(m.matrixWorld);
+            linkPos.set([tmp.x, tmp.y, tmp.z, tmp.x, -tmp.y, tmp.z], i * 6);
+          });
+          linkGeo.getAttribute('position').needsUpdate = true;
+        }
+
+        const rtW = Math.round(postSize.x);
+        const rtH = Math.round(postSize.y);
+        return on
+          ? `Render Passes 2 (Main + Mirror) · Reflectivity ${(refl * 100).toFixed(0)}% · Mirror RT ${rtW}×${rtH}`
+          : 'Render Passes 1 · Reflectivity 0% (matte floor) · Mirror RT —';
+      };
+    } else if (conceptId === 'film-grain-sensor-noise') {
+      scene.environment = null;
+      scene.background = new THREE.Color(0x020203);
+      floorGrid.visible = false;
+      hemi.intensity = 0.012;
+      keyLight.visible = false;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      camera.near = 0.3;
+      camera.far = 80;
+      camera.updateProjectionMatrix();
+
+      // Curved cyclorama: flat floor → quarter-circle cove → vertical wall (one continuous matte surface)
+      const profile: Array<[number, number]> = []; // [z, y]
+      const FLOOR_Z0 = 10;
+      const COVE_Z = -3;
+      const COVE_R = 6;
+      for (let i = 0; i <= 12; i++) profile.push([FLOOR_Z0 + ((COVE_Z - FLOOR_Z0) * i) / 12, 0]);
+      for (let i = 1; i <= 32; i++) {
+        const phi = (i / 32) * (Math.PI / 2);
+        profile.push([COVE_Z - COVE_R * Math.sin(phi), COVE_R - COVE_R * Math.cos(phi)]);
+      }
+      for (let i = 1; i <= 6; i++) profile.push([COVE_Z - COVE_R, COVE_R + (i * 8) / 6]);
+      const HALF_W = 20;
+      const cycPos = new Float32Array(profile.length * 2 * 3);
+      profile.forEach(([z, y], j) => {
+        cycPos.set([-HALF_W, y, z, HALF_W, y, z], j * 6);
+      });
+      const cycIdx: number[] = [];
+      for (let j = 0; j < profile.length - 1; j++) {
+        const a = j * 2;
+        cycIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+      const cycGeo = new THREE.BufferGeometry();
+      cycGeo.setAttribute('position', new THREE.BufferAttribute(cycPos, 3));
+      cycGeo.setIndex(cycIdx);
+      cycGeo.computeVertexNormals();
+      const cyc = new THREE.Mesh(
+        cycGeo,
+        new THREE.MeshStandardMaterial({ color: 0xa4a4ac, roughness: 1, metalness: 0, side: THREE.DoubleSide })
+      );
+      cyc.receiveShadow = true;
+      scene.add(cyc);
+
+      // Silhouette bust on a plinth + pillars (near-black so shadows & rims read as pure shape)
+      const darkMat = new THREE.MeshStandardMaterial({ color: 0x0b0b0e, roughness: 0.75, metalness: 0.05 });
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.1, 1.5), darkMat);
+      plinth.position.set(0, 0.55, -1.2);
+      const shoulders = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 18), darkMat);
+      shoulders.scale.set(1.15, 0.5, 0.55);
+      shoulders.position.set(0, 1.55, -1.2);
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.27, 0.55, 20), darkMat);
+      neck.position.set(0, 2.05, -1.2);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.55, 32, 24), darkMat);
+      head.scale.set(0.88, 1.1, 0.95);
+      head.position.set(0, 2.65, -1.2);
+      const pillarGeo = new THREE.CylinderGeometry(0.5, 0.55, 1, 28);
+      const pillars: THREE.Mesh[] = [];
+      for (const [px, pz, ph] of [
+        [-4.2, -2.4, 5.6],
+        [4.2, -2.4, 5.6],
+        [-7, -4.4, 4.0],
+        [7, -4.4, 4.0],
+      ] as Array<[number, number, number]>) {
+        const pil = new THREE.Mesh(pillarGeo, darkMat);
+        pil.scale.set(1, ph, 1);
+        pil.position.set(px, ph / 2, pz);
+        pillars.push(pil);
+      }
+      for (const m of [plinth, shoulders, neck, head, ...pillars]) {
+        m.castShadow = true;
+        m.receiveShadow = true;
+        scene.add(m);
+      }
+
+      // Single soft spotlight: smooth dark radial falloff (the banding-prone ramps)
+      const spot = new THREE.SpotLight(0xfff0dc, 760, 0, 0.5, 1.0, 2);
+      spot.position.set(0.5, 8, 5.5);
+      spot.target.position.set(0, 2.5, -7);
+      spot.castShadow = true;
+      spot.shadow.mapSize.set(1024, 1024);
+      spot.shadow.camera.near = 2;
+      spot.shadow.camera.far = 40;
+      spot.shadow.bias = -0.0004;
+      spot.shadow.radius = 4;
+      scene.add(spot, spot.target);
+
+      const fsq = createFullscreenPass(renderer);
+      const sceneRT = makePostRT(2, 2, { samples: 4, depth: true });
+      const grainMat = makePostMaterial(
+        {
+          tScene: { value: sceneRT.texture },
+          uOn: { value: 1 },
+          uGrain: { value: 0.09 },
+          uSize: { value: 1.5 },
+          uPR: { value: renderer.getPixelRatio() },
+          uXray: { value: 0 },
+          uTime: { value: 0 },
+        },
+        `
+          uniform sampler2D tScene;
+          uniform float uOn, uGrain, uSize, uPR, uXray, uTime;
+          varying vec2 vUv;
+          float hash12(vec2 p) {
+            vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+            p3 += dot(p3, p3.yzx + 33.33);
+            return fract((p3.x + p3.y) * p3.z);
+          }
+          // Irwin–Hall (3 uniforms) ≈ gaussian, unit variance
+          float grainNoise(vec2 cell, float seed) {
+            float n = hash12(cell + seed * vec2(37.0, 17.0))
+                    + hash12(cell * 1.37 + seed * vec2(11.0, 53.0) + 5.0)
+                    + hash12(cell * 0.71 + seed * vec2(7.0, 29.0) + 19.0);
+            return (n - 1.5) * 2.0;
+          }
+          // Luminance weighting: full strength in shadows & midtones, tapering to ~0 in highlights
+          float lumaWeight(float l) { return 1.0 - smoothstep(0.45, 0.95, l); }
+          void main() {
+            vec3 hdr = texture2D(tScene, vUv).rgb;
+            gl_FragColor = vec4(hdr, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            vec3 c = gl_FragColor.rgb;
+            float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+            float w = lumaWeight(luma);
+            vec2 cell = floor(gl_FragCoord.xy / (uSize * uPR));
+            float n = grainNoise(cell, floor(uTime * 24.0));
+            float amp = uGrain * 0.6 * n * w * uOn;
+            c += vec3(amp);
+            // Low-precision display path: 6-bit steps expose shadow banding unless noise dithers them
+            c = floor(clamp(c, 0.0, 1.0) * 63.0 + 0.5) / 63.0;
+            gl_FragColor = vec4(c, 1.0);
+
+            if (uXray > 0.5) {
+              float field = 0.5 + amp * 4.0;
+              vec3 col = vec3(field);
+              vec2 b = (vUv - vec2(0.66, 0.05)) / vec2(0.31, 0.3);
+              if (b.x >= -0.01 && b.x <= 1.01 && b.y >= -0.01 && b.y <= 1.01) {
+                float curve = lumaWeight(b.x);
+                vec3 p = vec3(0.02, 0.02, 0.05);
+                if (b.y > 0.14 && b.y < curve * 0.86 + 0.14) p = vec3(0.16, 0.18, 0.5);
+                if (b.y <= 0.1) p = vec3(b.x);                                   // luminance ramp axis
+                float line = 1.0 - smoothstep(0.0, 0.02, abs(b.y - (curve * 0.86 + 0.14)));
+                p = mix(p, vec3(0.7, 0.75, 1.0), line);
+                float border = 1.0 - smoothstep(0.0, 0.012, min(min(b.x, 1.0 - b.x), min(b.y, 1.0 - b.y)));
+                p = mix(p, vec3(0.9), border);
+                col = p;
+              }
+              gl_FragColor = vec4(col, 1.0);
+            }
+          }
+        `,
+        true
+      );
+
+      resizePost = (pw, ph) => {
+        sceneRT.setSize(pw, ph);
+      };
+      disposePost = () => {
+        sceneRT.dispose();
+        grainMat.dispose();
+        fsq.dispose();
+      };
+      let grainT = 0;
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        grainMat.uniforms.uOn.value = on ? 1 : 0;
+        grainMat.uniforms.uGrain.value = p.grain ?? 0.09;
+        grainMat.uniforms.uSize.value = p.grainSize ?? 1.5;
+        grainMat.uniforms.uPR.value = renderer.getPixelRatio();
+        grainMat.uniforms.uXray.value = xOn ? 1 : 0;
+        grainMat.uniforms.uTime.value = grainT;
+        fsq.run(grainMat, null);
+      };
+
+      updateScene = (t) => {
+        grainT = t;
+        const { enabled: on, params: p } = propsRef.current;
+        const g = p.grain ?? 0.09;
+        const sz = p.grainSize ?? 1.5;
+        spot.target.position.x = Math.sin(t * 0.22) * 1.2;
+        head.rotation.y = Math.sin(t * 0.3) * 0.3;
+        if (!on) return 'Grain Intensity 0.00 (off) · Grain Size — · Banding Dither NONE (6-bit steps visible)';
+        return `Grain Intensity ${g.toFixed(2)} · Grain Size ${sz.toFixed(1)} px · Banding Dither ${g > 0 ? 'ACTIVE' : 'NONE (intensity 0)'}`;
+      };
+    } else if (conceptId === 'thin-film-interference') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.background = new THREE.Color(0x07070b);
+      floorGrid.visible = false;
+      hemi.intensity = 0.35;
+
+      const plinth = new THREE.Mesh(
+        new THREE.CylinderGeometry(6, 6.3, 0.3, 64),
+        new THREE.MeshStandardMaterial({ color: 0x13131a, roughness: 0.4, metalness: 0.25 })
+      );
+      plinth.position.y = -0.15;
+      plinth.receiveShadow = true;
+      scene.add(plinth);
+
+      // Shared thin-film state (physically-motivated two-beam interference per R/G/B wavelength)
+      const shared = {
+        uThick: { value: 480 },
+        uIor: { value: 1.45 },
+        uOn: { value: 1 },
+        uXray: { value: 0 },
+        uTime: { value: 0 },
+      };
+      const filmVert = `
+        varying vec3 vN;
+        varying vec3 vP;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vP = wp.xyz;
+          vN = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `;
+      const filmFrag = `
+        uniform float uThick, uIor, uOn, uXray, uTime, uVar, uMode;
+        uniform vec3 uBase;
+        varying vec3 vN;
+        varying vec3 vP;
+        vec3 studioEnv(vec3 d) {
+          vec3 col = mix(vec3(0.02, 0.02, 0.03), vec3(0.2, 0.22, 0.3), smoothstep(-0.3, 0.9, d.y));
+          col += vec3(5.0, 4.4, 3.6) * smoothstep(0.86, 0.96, dot(d, normalize(vec3(0.6, 0.7, 0.5))));
+          col += vec3(1.2, 2.5, 3.6) * smoothstep(0.82, 0.95, dot(d, normalize(vec3(-0.8, 0.3, -0.3))));
+          col += vec3(3.4, 1.3, 1.0) * smoothstep(0.88, 0.97, dot(d, normalize(vec3(0.1, 0.3, -1.0))));
+          col += vec3(3.2, 3.2, 3.6) * smoothstep(0.9, 0.99, d.y);
+          return col;
+        }
+        vec3 palette(float t) { return 0.5 + 0.5 * cos(6.2831853 * (t + vec3(0.0, 0.33, 0.67))); }
+        void main() {
+          vec3 N = normalize(vN);
+          if (!gl_FrontFacing) N = -N;
+          vec3 V = normalize(cameraPosition - vP);
+          float cosI = clamp(dot(N, V), 0.001, 1.0);
+          // Snell: sin(thetaT) = sin(thetaI) / nFilm
+          float cosT = sqrt(1.0 - (1.0 - cosI * cosI) / (uIor * uIor));
+          // Slowly swirling film thickness (gravity / flow variation)
+          float swirl = 0.5 * sin(vP.y * 3.1 + sin(vP.x * 2.3 + uTime * 0.5) * 1.6 + uTime * 0.4)
+                      + 0.5 * sin(vP.z * 2.7 + vP.x * 1.9 - uTime * 0.3);
+          float d = uThick * (1.0 + uVar * swirl);
+          float opd = 2.0 * uIor * d * cosT;                         // optical path difference in nm
+          vec3 lambda = vec3(650.0, 510.0, 475.0);                    // R, G, B wavelengths (nm)
+          vec3 I = 0.5 - 0.5 * cos(6.2831853 * opd / lambda);        // top-surface pi phase flip => dark at d -> 0
+          I = mix(vec3(0.5), I, uOn);
+          float f0 = pow((uIor - 1.0) / (uIor + 1.0), 2.0);
+          float F = f0 + (1.0 - f0) * pow(1.0 - cosI, 5.0);
+          vec3 env = studioEnv(reflect(-V, N));
+          float diff = 0.2 + 0.8 * max(dot(N, normalize(vec3(0.5, 0.8, 0.6))), 0.0);
+          vec3 col;
+          if (uMode < 0.5) {
+            col = env * I * (0.5 + 2.2 * F) + env * F * 0.25;                       // soap bubble: pure reflection
+          } else if (uMode < 1.5) {
+            col = uBase * diff + env * (0.12 + I * 1.9 * (0.35 + F));               // oil slick over a dark body
+          } else {
+            vec3 irid = mix(uBase * 1.2, I * 2.2, uOn * 0.85);                      // beetle carapace over metallic base
+            col = uBase * diff * 0.6 + env * irid * (0.3 + F);
+          }
+          gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          if (uXray > 0.5) {
+            float band = floor(opd / 100.0);
+            vec3 xc = palette(band * 100.0 / 3000.0) * (0.5 + 0.5 * cosI);
+            float opdLine = 1.0 - smoothstep(0.0, 0.06, min(fract(opd / 100.0), 1.0 - fract(opd / 100.0)));
+            float cosLine = 1.0 - smoothstep(0.0, 0.05, min(fract(cosI * 10.0), 1.0 - fract(cosI * 10.0)));
+            xc = mix(xc, vec3(0.03), opdLine * 0.8);
+            xc = mix(xc, vec3(1.0), cosLine * 0.85);
+            gl_FragColor = vec4(xc, 1.0);
+          }
+        }
+      `;
+      const makeFilm = (base: number, mode: number, filmVar: number, transparent = false) =>
+        new THREE.ShaderMaterial({
+          uniforms: {
+            ...shared,
+            uBase: { value: new THREE.Color(base) },
+            uMode: { value: mode },
+            uVar: { value: filmVar },
+          },
+          vertexShader: filmVert,
+          fragmentShader: filmFrag,
+          transparent,
+          depthWrite: !transparent,
+          side: transparent ? THREE.DoubleSide : THREE.FrontSide,
+          blending: transparent ? THREE.AdditiveBlending : THREE.NormalBlending,
+        });
+      const bubbleMat = makeFilm(0x000000, 0, 0.35, true);
+      const oilMat = makeFilm(0x040406, 1, 0.3);
+      const beetleMat = makeFilm(0x0b3b30, 2, 0.25);
+
+      const oil = new THREE.Mesh(new THREE.SphereGeometry(1.05, 96, 64), oilMat);
+      oil.position.set(-2.3, 1.2, 0.2);
+      oil.castShadow = true;
+      scene.add(oil);
+
+      const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(0.85, 0.3, 200, 32), beetleMat);
+      knot.position.set(2.4, 1.7, -0.3);
+      knot.castShadow = true;
+      scene.add(knot);
+
+      const bubbleGeo = new THREE.SphereGeometry(1, 64, 48);
+      const bubbleDefs: Array<[number, number, number, number]> = [
+        [0.0, 2.7, 1.5, 0.75],
+        [-1.1, 1.8, 2.2, 0.45],
+        [1.0, 3.5, 1.2, 0.5],
+        [0.2, 1.3, 2.6, 0.32],
+        [-0.8, 3.3, 0.6, 0.38],
+        [1.5, 2.1, 2.3, 0.28],
+        [-0.2, 4.2, 1.0, 0.24],
+      ];
+      const bubbles = bubbleDefs.map(([x, y, z, r], i) => {
+        const b = new THREE.Mesh(bubbleGeo, bubbleMat);
+        b.scale.setScalar(r);
+        b.position.set(x, y, z);
+        b.userData = { x, y, z, i };
+        scene.add(b);
+        return b;
+      });
+
+      // Dominant constructive wavelength: 2·n·d·cosθt = (m + ½)·λ, pick the order nearest green-yellow
+      const dominant = (cosI: number, n: number, d: number) => {
+        const cosT = Math.sqrt(1 - (1 - cosI * cosI) / (n * n));
+        const opd = 2 * n * d * cosT;
+        let best = NaN;
+        let bestDist = 1e9;
+        for (let m = 0; m < 40; m++) {
+          const lam = opd / (m + 0.5);
+          if (lam < 380 || lam > 750) continue;
+          const dist = Math.abs(lam - 555);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = lam;
+          }
+        }
+        return best;
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const thick = p.thickness ?? 480;
+        const ior = p.filmIor ?? 1.45;
+        shared.uThick.value = thick;
+        shared.uIor.value = ior;
+        shared.uOn.value = on ? 1 : 0;
+        shared.uXray.value = xOn ? 1 : 0;
+        shared.uTime.value = t;
+        bubbleMat.blending = xOn ? THREE.NormalBlending : THREE.AdditiveBlending;
+
+        oil.rotation.y = t * 0.3;
+        knot.rotation.set(t * 0.35, t * 0.5, 0);
+        for (const b of bubbles) {
+          const { x, y, z, i } = b.userData as { x: number; y: number; z: number; i: number };
+          b.position.set(x + Math.sin(t * 0.5 + i) * 0.18, y + Math.sin(t * 0.7 + i * 1.7) * 0.22, z + Math.cos(t * 0.45 + i) * 0.18);
+        }
+
+        if (!on) return 'Film OFF · plain dielectric / metal shading · Thickness — · Film IOR — · Dominant Shift 0 nm';
+        const l0 = dominant(1, ior, thick);
+        const l45 = dominant(Math.cos(Math.PI / 4), ior, thick);
+        const shift =
+          Number.isNaN(l0) || Number.isNaN(l45)
+            ? 'none in visible band (IR / UV)'
+            : `${l0.toFixed(0)} → ${l45.toFixed(0)} nm (${(l45 - l0).toFixed(0)} nm @ 45°)`;
+        return `Thickness ${thick.toFixed(0)} nm · Film IOR ${ior.toFixed(2)} · Dominant Shift ${shift}`;
       };
     }
 

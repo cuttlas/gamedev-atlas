@@ -33,7 +33,7 @@ export interface Platform extends Rect {
   kind: 'solid' | 'ledge' | 'bounce';
   motion?: PlatformMotion;
   /** Special interactive role (Affordance scene). `barrier` = solid wall that breaks after `maxHp` strikes. */
-  role?: 'barrier' | 'spring';
+  role?: 'barrier' | 'spring' | 'gate';
   hp?: number;
   maxHp?: number;
   /** Original x of a broken barrier (it is parked off-world while broken, then restored). */
@@ -189,6 +189,42 @@ export interface Crate {
   wobble: number;
 }
 
+/** Collectable arcade coin (Juice scene). Respawns `respawn` seconds after being collected. */
+export interface Coin {
+  id: number;
+  x: number;
+  y: number;
+  r: number;
+  homeX: number;
+  homeY: number;
+  collected: boolean;
+  respawn: number;
+  /** Seconds since (re)spawn — drives the spin animation. */
+  age: number;
+}
+
+/** Downward ground probes under each foot (Foot IK scene). Absolute world y of the surface hit. */
+export interface FootProbe {
+  leftX: number;
+  rightX: number;
+  leftY: number;
+  rightY: number;
+  leftHit: boolean;
+  rightHit: boolean;
+}
+
+/** Locked-gate puzzle state (Signifiers scene). */
+export interface PuzzleState {
+  plateDown: boolean;
+  /** True while the gate is actually open (parked off-world). */
+  open: boolean;
+  /** Seconds the gate stays open after the plate was last pressed. */
+  openTimer: number;
+  presses: number;
+  goals: number;
+  inGoal: boolean;
+}
+
 export interface Dummy {
   x: number;
   y: number;
@@ -283,6 +319,13 @@ export interface WorldSnapshot {
   pulse: PulseState | null;
   /** Lifetime counts of interactive-element uses (Affordance scene). */
   interactions: { spring: number; barrier: number; spikes: number };
+  /** Collectable coins (Juice scene), else empty. */
+  coins: Coin[];
+  coinsCollected: number;
+  /** Ground probes under each foot (Foot IK scene), else null. */
+  footProbe: FootProbe | null;
+  /** Locked-gate puzzle state (Signifiers scene), else null. */
+  puzzle: PuzzleState | null;
 }
 
 /** Everything a concept needs to re-integrate horizontal velocity for one fixed tick. */
@@ -323,6 +366,14 @@ export type PlatformerEventMap = {
   springBounced: { x: number; y: number };
   /** A breakable barrier took a hit (`broke` = it shattered). */
   barrierHit: { broke: boolean; x: number; y: number };
+  /** The player touched a coin. */
+  coinCollected: { x: number; y: number };
+  /** The player stepped onto the pressure plate. */
+  plateStepped: { x: number; y: number };
+  /** The energy gate just opened. */
+  gateOpened: { x: number; y: number };
+  /** The player reached the goal platform. */
+  goalReached: { x: number; y: number };
 };
 
 export interface SfxMod {
@@ -377,6 +428,8 @@ export interface OverlayFrame {
 }
 
 export interface ConceptRuntimeContext<S extends object = Record<string, unknown>> {
+  /** Whether this concept is currently switched ON (readouts can use it to describe the OFF baseline). */
+  enabled?: boolean;
   params: Record<string, number>;
   state: S;
   world: WorldSnapshot;
@@ -435,6 +488,13 @@ export interface PlatformerConceptModule<S extends object = Record<string, unkno
     ctx: ConceptRuntimeContext<S>,
     frame: OverlayFrame
   ) => void;
+  /**
+   * Replaces the default hero sprite while the concept is ON (world space, origin = world). Return true
+   * when the hero was drawn.
+   */
+  renderHero?: (g: CanvasRenderingContext2D, ctx: ConceptRuntimeContext<S>) => boolean;
+  /** Always-on world-space layer drawn after the hero (before X-Ray): popups, signifiers, beams. */
+  renderWorld?: (g: CanvasRenderingContext2D, ctx: ConceptRuntimeContext<S>) => void;
   renderXray?: (
     g: CanvasRenderingContext2D,
     ctx: ConceptRuntimeContext<S>
@@ -446,4 +506,96 @@ export function definePlatformerConcept<S extends object>(
   mod: PlatformerConceptModule<S>
 ): PlatformerConceptModule<S> {
   return mod;
+}
+
+// ───────────────────────── Two-bone analytic IK (Foot IK scene) ─────────────────────────
+
+export interface LegSolution {
+  hip: Vec2;
+  knee: Vec2;
+  /** Solved ankle position (equals `target` unless the leg is out of reach). */
+  foot: Vec2;
+  target: Vec2;
+  /** Angle of the thigh (hip → knee) in radians. */
+  hipAngle: number;
+  /** Interior knee angle in radians (π = straight leg). */
+  kneeAngle: number;
+  reached: boolean;
+}
+
+/**
+ * Analytic 2-bone IK via the Law of Cosines. Given the hip, a foot target and the two bone lengths,
+ * returns the knee position that bends toward `bendDir` (+1 = knee forward in +x).
+ */
+export function solveLeg(hip: Vec2, target: Vec2, l1: number, l2: number, bendDir: 1 | -1): LegSolution {
+  const dx = target.x - hip.x;
+  const dy = target.y - hip.y;
+  const raw = Math.hypot(dx, dy) || 1e-6;
+  const maxD = l1 + l2 - 0.01;
+  const minD = Math.abs(l1 - l2) + 0.5;
+  const d = Math.min(maxD, Math.max(minD, raw));
+  const reached = raw <= maxD + 0.001;
+  const base = Math.atan2(dy, dx);
+  const foot = { x: hip.x + Math.cos(base) * d, y: hip.y + Math.sin(base) * d };
+  const cosA = Math.max(-1, Math.min(1, (l1 * l1 + d * d - l2 * l2) / (2 * l1 * d)));
+  const a = Math.acos(cosA);
+  const k1 = { x: hip.x + Math.cos(base + a) * l1, y: hip.y + Math.sin(base + a) * l1 };
+  const k2 = { x: hip.x + Math.cos(base - a) * l1, y: hip.y + Math.sin(base - a) * l1 };
+  const knee = (k1.x - hip.x) * bendDir >= (k2.x - hip.x) * bendDir ? k1 : k2;
+  const cosK = Math.max(-1, Math.min(1, (l1 * l1 + l2 * l2 - d * d) / (2 * l1 * l2)));
+  return {
+    hip,
+    knee,
+    foot,
+    target,
+    hipAngle: Math.atan2(knee.y - hip.y, knee.x - hip.x),
+    kneeAngle: Math.acos(cosK),
+    reached,
+  };
+}
+
+/** Horizontal offset (px) of each foot / hip from the hero's centre line. */
+export const FOOT_DX = 9;
+export const HIP_DX = 5;
+/** Default leg reach (px) used by the OFF baseline. */
+export const DEFAULT_LEG_REACH = 20;
+
+export interface FootRig {
+  pelvisY: number;
+  torsoH: number;
+  segLen: number;
+  restHeight: number;
+  left: LegSolution;
+  right: LegSolution;
+}
+
+/**
+ * Builds the hero's two-leg rig. `blend` ∈ [0,1] cross-fades each foot from "locked to the flat bounding-box
+ * bottom" (0) to "planted on the probed ground height" (1); `pelvisDrop` lowers the hip line (px, + = down);
+ * `dyL` / `dyR` are the ground offsets below the bbox bottom under each foot (px, + = ground is lower).
+ */
+export function solveFootRig(
+  p: PlayerState,
+  reach: number,
+  blend: number,
+  pelvisDrop: number,
+  dyL: number,
+  dyR: number
+): FootRig {
+  const bottom = p.y + p.h;
+  const flatY = bottom + p.stepVisualY;
+  const segLen = reach * 0.55;
+  const restHeight = reach * 0.9;
+  const pelvisY = flatY - restHeight + pelvisDrop;
+  const cx = p.x + p.w / 2;
+  const footY = (dy: number) => flatY + blend * (bottom + dy - flatY);
+  const bend = p.facing;
+  return {
+    pelvisY,
+    torsoH: p.h - restHeight,
+    segLen,
+    restHeight,
+    left: solveLeg({ x: cx - HIP_DX, y: pelvisY }, { x: cx - FOOT_DX, y: footY(dyL) }, segLen, segLen, bend),
+    right: solveLeg({ x: cx + HIP_DX, y: pelvisY }, { x: cx + FOOT_DX, y: footY(dyR) }, segLen, segLen, bend),
+  };
 }

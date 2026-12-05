@@ -5105,6 +5105,1522 @@ const KillSwitchLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
   return <canvas ref={canvasRef} className="stage-canvas" />;
 };
 
+/* ============================================================================
+   LAB 18: HLOD (Hierarchical LOD — merged cluster proxies)
+   ============================================================================ */
+const HLOD_COLS = 3;
+const HLOD_ROWS = 2;
+const HLOD_B = 10;
+const HLOD_GAP = 3;
+const HLOD_COLORS = ['#3b82f6', '#34d399', '#f59e0b', '#e879f9', '#22d3ee', '#fb7185'];
+const HLOD_KIND_TRIS: Record<string, number> = { wall: 900, roof: 700, window: 120, fence: 260, lamp: 540, crate: 300 };
+const HLOD_PROXY_RATIO = 0.15;
+const HLOD_CALL_MS = 0.05;
+const HLOD_TRI_MS = 0.00008;
+const HLOD_BASE_MS = 2.0;
+
+interface HlodProp {
+  kind: string;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  z: number;
+  h: number;
+  depth: number;
+  top: string;
+  right: string;
+  left: string;
+}
+
+const buildHlodBlock = (seed: number): HlodProp[] => {
+  const out: HlodProp[] = [];
+  const add = (kind: string, x: number, y: number, dx: number, dy: number, z: number, h: number, color: string) => {
+    out.push({
+      kind, x, y, dx, dy, z, h,
+      depth: x + dx + y + dy + z * 0.01,
+      top: shadeHex(color, 1.0),
+      right: shadeHex(color, 0.74),
+      left: shadeHex(color, 0.52),
+    });
+  };
+  const wallPal = ['#c9b79c', '#b8a58a', '#d6c7ae', '#a9b4c4'];
+  const roofPal = ['#a8473a', '#8d3b32', '#6f4e8a', '#2f6f8f'];
+  const spots = [[1, 1], [5.8, 1], [1, 5.8], [5.8, 5.8]];
+  spots.forEach(([hx, hy], i) => {
+    const sz = 3.2;
+    const wh = 2.2 + hash01(seed * 10 + i) * 1.6;
+    add('wall', hx, hy, sz, sz, 0, wh, wallPal[(seed + i) % 4]);
+    add('roof', hx - 0.2, hy - 0.2, sz + 0.4, sz + 0.4, wh, 0.9, roofPal[(seed + i * 3) % 4]);
+    for (let k = 0; k < 2; k++) {
+      const lit = hash01(seed * 31 + i * 7 + k) > 0.3;
+      const wc = lit ? '#fde68a' : '#475569';
+      add('window', hx + sz - 0.04, hy + 0.55 + k * 1.5, 0.08, 0.7, 1.0, 0.9, wc);
+      add('window', hx + 0.55 + k * 1.5, hy + sz - 0.04, 0.7, 0.08, 1.0, 0.9, wc);
+    }
+  });
+  for (let k = 0; k < 4; k++) {
+    add('fence', 0.4 + k * 2.4, 9.5, 2.0, 0.12, 0, 0.55, '#8b6b4a');
+    add('fence', 0.4 + k * 2.4, 0.2, 2.0, 0.12, 0, 0.55, '#8b6b4a');
+    add('fence', 0.2, 0.4 + k * 2.4, 0.12, 2.0, 0, 0.55, '#8b6b4a');
+    add('fence', 9.5, 0.4 + k * 2.4, 0.12, 2.0, 0, 0.55, '#8b6b4a');
+  }
+  const lamps = [[4.85, 1.2], [4.85, 8.5], [1.2, 4.85], [8.5, 4.85], [4.85, 3.2], [4.85, 6.6]];
+  lamps.forEach(([lx, ly]) => add('lamp', lx, ly, 0.18, 0.18, 0, 2.2, '#9ca3af'));
+  [[4.4, 4.4], [5.1, 4.4], [4.4, 5.1], [5.1, 5.1]].forEach(([cx, cy]) =>
+    add('crate', cx, cy, 0.5, 0.5, 0, 0.5, '#a07a4f')
+  );
+  out.sort((a, b) => a.depth - b.depth);
+  return out;
+};
+
+const HlodLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, camDist: params.camDist ?? 175, mergeDist: params.mergeDist ?? 110, xray, onReadout });
+  propsRef.current = { enabled, camDist: params.camDist ?? 175, mergeDist: params.mergeDist ?? 110, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const nBlocks = HLOD_COLS * HLOD_ROWS;
+    const blocks = Array.from({ length: nBlocks }, (_, b) => {
+      const col = b % HLOD_COLS;
+      const row = Math.floor(b / HLOD_COLS);
+      const props = buildHlodBlock(b + 1);
+      let tris = 0;
+      props.forEach((p) => {
+        tris += HLOD_KIND_TRIS[p.kind] ?? 0;
+      });
+      return {
+        col,
+        row,
+        gx: col * (HLOD_B + HLOD_GAP),
+        gy: row * (HLOD_B + HLOD_GAP),
+        props,
+        tris,
+        distOffset: (row === 0 ? 12 : -12) + (col - 1) * 5,
+      };
+    });
+    // painter order: far (small gx+gy) first
+    const order = blocks.map((_, i) => i).sort((a, b) => blocks[a].gx + blocks[a].gy - (blocks[b].gx + blocks[b].gy));
+
+    const merged = new Array(nBlocks).fill(false);
+    const mix = new Array(nBlocks).fill(0);
+    const intervals: number[] = [];
+    const work: number[] = [];
+    const HIST = 120;
+    let acc = 0;
+    let frame = 0;
+    let rafId = 0;
+    let time = 0;
+    let last = performance.now();
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      const { enabled: on, camDist, mergeDist, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- HLOD swap state (with 8m hysteresis so blocks never flicker) ---
+      const dists = blocks.map((bl) => Math.max(8, camDist + bl.distOffset));
+      for (let b = 0; b < nBlocks; b++) {
+        if (!on) merged[b] = false;
+        else if (!merged[b] && dists[b] > mergeDist) merged[b] = true;
+        else if (merged[b] && dists[b] < mergeDist - 8) merged[b] = false;
+        const target = merged[b] ? 1 : 0;
+        mix[b] += Math.sign(target - mix[b]) * Math.min(Math.abs(target - mix[b]), dt * 6);
+      }
+
+      // --- projection ---
+      const panelW = xOn ? 330 : 0;
+      const availW = w - panelW;
+      const stripH = 44;
+      const stripY = h - stripH - 24;
+      const worldX = HLOD_COLS * HLOD_B + (HLOD_COLS - 1) * HLOD_GAP;
+      const worldY = HLOD_ROWS * HLOD_B + (HLOD_ROWS - 1) * HLOD_GAP;
+      const sceneTop = 96;
+      const sceneBottom = stripY - 34;
+      const fs = Math.min((availW * 0.8) / (worldX + worldY), ((sceneBottom - sceneTop) * 0.9) / ((worldX + worldY) * 0.5 + 5));
+      const zoom = 1.12 * Math.pow(0.22, (camDist - 20) / 280);
+      const s = fs * zoom;
+      const sway = Math.sin(time * 0.5) * 4;
+      const ox = availW * 0.5 + sway - ((worldX - worldY) * 0.5) * s;
+      const oy = (sceneTop + sceneBottom) * 0.5 - ((worldX + worldY) * 0.25) * s + 10;
+      const P = (gx: number, gy: number, z: number): [number, number] => [ox + (gx - gy) * s, oy + (gx + gy) * 0.5 * s - z * s];
+
+      const poly = (pts: Array<[number, number]>, fill: string) => {
+        ctx.fillStyle = fill;
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+        ctx.closePath();
+        ctx.fill();
+      };
+      const box = (x: number, y: number, dx: number, dy: number, z: number, hh: number, top: string, right: string, left: string) => {
+        const z1 = z + hh;
+        poly([P(x + dx, y, z), P(x + dx, y + dy, z), P(x + dx, y + dy, z1), P(x + dx, y, z1)], right);
+        poly([P(x, y + dy, z), P(x + dx, y + dy, z), P(x + dx, y + dy, z1), P(x, y + dy, z1)], left);
+        poly([P(x, y, z1), P(x + dx, y, z1), P(x + dx, y + dy, z1), P(x, y + dy, z1)], top);
+      };
+
+      let calls = 0;
+      let tris = 0;
+      let mergedCount = 0;
+
+      for (const b of order) {
+        const bl = blocks[b];
+        const gx = bl.gx;
+        const gy = bl.gy;
+        // terrain (baked, not a prop draw)
+        poly([P(gx, gy, 0), P(gx + HLOD_B, gy, 0), P(gx + HLOD_B, gy + HLOD_B, 0), P(gx, gy + HLOD_B, 0)], '#17171f');
+        poly([P(gx + 4.2, gy, 0), P(gx + 5.8, gy, 0), P(gx + 5.8, gy + HLOD_B, 0), P(gx + 4.2, gy + HLOD_B, 0)], '#21212b');
+        poly([P(gx, gy + 4.2, 0), P(gx + HLOD_B, gy + 4.2, 0), P(gx + HLOD_B, gy + 5.8, 0), P(gx, gy + 5.8, 0)], '#21212b');
+
+        const m = mix[b];
+        if (m < 0.999) {
+          ctx.globalAlpha = 1 - m;
+          for (const p of bl.props) {
+            box(gx + p.x, gy + p.y, p.dx, p.dy, p.z, p.h, p.top, p.right, p.left);
+            if (p.kind === 'lamp') {
+              const [lx, ly] = P(gx + p.x + 0.09, gy + p.y + 0.09, p.z + p.h + 0.2);
+              const pulse = 0.55 + 0.45 * Math.sin(time * 3 + b + p.x);
+              ctx.fillStyle = `rgba(253,230,138,${(0.5 * pulse).toFixed(2)})`;
+              ctx.fillRect(lx - 2.5, ly - 2.5, 5, 5);
+            }
+          }
+          ctx.globalAlpha = 1;
+          calls += bl.props.length;
+          tris += bl.tris;
+        }
+        if (m > 0.001) {
+          ctx.globalAlpha = m;
+          // baked proxy: merged masses + atlas colour, no windows / fences / lamps
+          box(gx, gy, HLOD_B, HLOD_B, 0, 0.12, '#2b2b36', '#22222b', '#1b1b22');
+          [[1, 1], [5.8, 1], [1, 5.8], [5.8, 5.8]].forEach(([hx, hy], i) => {
+            const hh = 3.2 + hash01((b + 1) * 10 + i) * 1.6;
+            box(hx + gx - 0.1, hy + gy - 0.1, 3.4, 3.4, 0, hh, '#b4a28c', '#8d7f6e', '#695f52');
+          });
+          ctx.globalAlpha = 1;
+          calls += 1;
+          tris += Math.round(bl.tris * HLOD_PROXY_RATIO);
+        }
+        if (merged[b]) mergedCount += 1;
+
+        // X-Ray hull
+        if (xOn) {
+          const col = HLOD_COLORS[b];
+          const zt = 5.2;
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash(merged[b] ? [] : [5, 4]);
+          const base = [P(gx, gy, 0), P(gx + HLOD_B, gy, 0), P(gx + HLOD_B, gy + HLOD_B, 0), P(gx, gy + HLOD_B, 0)];
+          const topP = [P(gx, gy, zt), P(gx + HLOD_B, gy, zt), P(gx + HLOD_B, gy + HLOD_B, zt), P(gx, gy + HLOD_B, zt)];
+          ctx.fillStyle = `${col}${merged[b] ? '26' : '12'}`;
+          ctx.beginPath();
+          topP.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.beginPath();
+          base.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+          ctx.closePath();
+          ctx.stroke();
+          ctx.beginPath();
+          for (let i = 0; i < 4; i++) {
+            ctx.moveTo(base[i][0], base[i][1]);
+            ctx.lineTo(topP[i][0], topP[i][1]);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const [tx, ty] = P(gx + HLOD_B * 0.5, gy + HLOD_B * 0.5, zt);
+          ctx.fillStyle = col;
+          ctx.font = '700 11px "Silkscreen", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(`B${b + 1}`, tx, ty - 4);
+          ctx.textAlign = 'left';
+        }
+      }
+
+      // --- cost model ---
+      const jitter = (hash01(Math.floor(time * 30)) - 0.5) * 0.5;
+      const ms = HLOD_BASE_MS + calls * HLOD_CALL_MS + tris * HLOD_TRI_MS + jitter;
+      const state = mergedCount === nBlocks ? 'MERGED' : mergedCount === 0 ? 'INDIVIDUAL' : `MIXED ${mergedCount}/${nBlocks}`;
+
+      acc += dt;
+      let pushes = 0;
+      while (acc >= 1 / 60 && pushes < 4) {
+        acc -= 1 / 60;
+        pushes += 1;
+        intervals.push(Math.max(FRAME_BUDGET_MS, ms));
+        work.push(ms);
+        if (intervals.length > HIST) {
+          intervals.shift();
+          work.shift();
+        }
+      }
+
+      // --- X-Ray legend ---
+      if (xOn) {
+        const lx = w - 318;
+        const ly = 96;
+        ctx.fillStyle = '#0f0f14';
+        ctx.fillRect(lx, ly, 300, 26 + nBlocks * 22);
+        ctx.strokeStyle = '#282834';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(lx, ly, 300, 26 + nBlocks * 22);
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText('HLOD CLUSTERS · PER-BLOCK DRAW STATE', lx + 10, ly + 16);
+        for (let b = 0; b < nBlocks; b++) {
+          const ry = ly + 26 + b * 22;
+          ctx.fillStyle = HLOD_COLORS[b];
+          ctx.fillRect(lx + 10, ry + 2, 10, 12);
+          ctx.fillStyle = '#c9c7d0';
+          ctx.font = '700 10px "JetBrains Mono", monospace';
+          ctx.fillText(`B${b + 1} ${dists[b].toFixed(0)}m`, lx + 28, ry + 12);
+          const isM = merged[b];
+          ctx.fillStyle = isM ? '#34d399' : '#f45b7a';
+          ctx.fillText(isM ? 'HLOD PROXY (1 call)' : 'INDIVIDUAL (50 calls)', lx + 100, ry + 12);
+        }
+      }
+
+      drawLabHeader(
+        ctx,
+        'SCENE · HLOD (HIERARCHICAL LOD)',
+        on ? 'MERGED CLUSTER PROXIES' : 'EVERY PROP DRAWN SEPARATELY',
+        on
+          ? `Blocks past ${mergeDist}m swap to ONE baked proxy each — walk closer and full detail returns.`
+          : `${blocks.length * 50} props = ${blocks.length * 50} draw calls even when the town is a few pixels wide.`
+      );
+
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText('FRAME TIME (ms) · DASHED = 60 FPS', 18, stripY - 8);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = ms > FRAME_BUDGET_MS ? '#f45b7a' : '#34d399';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(`${calls} CALLS · ${tris.toLocaleString()} TRIS · ${state} · ${ms.toFixed(1)}ms`, w - 18, stripY - 8);
+      ctx.textAlign = 'left';
+      drawFrameStrip(ctx, 18, stripY, w - 36, stripH, intervals, work, 33, HIST, xOn);
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(`${calls} CALLS · ${tris.toLocaleString()} TRIS · ${state} · ${ms.toFixed(1)}ms`);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 19: SHADER PRECOMPILATION / PSO CACHE
+   ============================================================================ */
+const PSO_FX = [
+  { name: 'FIRE', color: '#fb923c', file: 'fx_fire_add.pso' },
+  { name: 'ICE', color: '#67e8f9', file: 'fx_ice_refract.pso' },
+  { name: 'LIGHTNING', color: '#fde047', file: 'fx_arc_beam.pso' },
+  { name: 'PORTAL', color: '#c084fc', file: 'fx_portal_warp.pso' },
+  { name: 'ACID', color: '#a3e635', file: 'fx_acid_bubble.pso' },
+  { name: 'SHOCKWAVE', color: '#f472b6', file: 'fx_shock_distort.pso' },
+];
+// order in which shaders get precompiled as Cache Warmth rises
+const PSO_WARM_RANK = [0, 3, 1, 4, 2, 5];
+const PSO_LIFE = 2.2;
+const PSO_AUTO_S = 1.8;
+const PSO_SLOTS: Array<[number, number]> = [
+  [0.22, 0.5], [0.5, 0.3], [0.78, 0.5], [0.68, 0.76], [0.32, 0.76], [0.5, 0.55],
+];
+
+const PsoLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, warmth: params.warmth ?? 100, compileMs: params.compileMs ?? 120, xray, onReadout });
+  propsRef.current = { enabled, warmth: params.warmth ?? 100, compileMs: params.compileMs ?? 120, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const compiled = new Set<number>();
+    const savedSet = new Set<number>();
+    const effects: Array<{ type: number; nx: number; ny: number; born: number }> = [];
+    const intervals: number[] = [];
+    const work: number[] = [];
+    const HIST = 120;
+    let spawnCount = 0;
+    let hits = 0;
+    let stalls = 0;
+    let peak = FRAME_BUDGET_MS;
+    let saved = 0;
+    let paid = 0;
+    let simT = 0;
+    let nextAuto = 0.9;
+    let frozenUntil = 0;
+    let frozenMs = 0;
+    let frozenFx = 0;
+    let acc = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+    let flashSpawn = 0;
+    let flashReset = 0;
+    let areaFlash = 0;
+    const spawnBtn = { x: 18, y: 84, w: 200, h: 28 };
+    const resetBtn = { x: 228, y: 84, w: 140, h: 28 };
+
+    const isWarm = (i: number) => {
+      const { enabled: on, warmth } = propsRef.current;
+      return on && PSO_WARM_RANK[i] < Math.round((6 * warmth) / 100);
+    };
+    const pushFrame = (interval: number, wk: number) => {
+      intervals.push(interval);
+      work.push(wk);
+      if (intervals.length > HIST) {
+        intervals.shift();
+        work.shift();
+      }
+      if (interval > peak) peak = interval;
+    };
+
+    const spawn = (now: number) => {
+      const idx = spawnCount % 6;
+      const slot = PSO_SLOTS[idx];
+      spawnCount += 1;
+      effects.push({ type: idx, nx: slot[0], ny: slot[1], born: simT });
+      if (effects.length > 8) effects.shift();
+      const { compileMs } = propsRef.current;
+      if (isWarm(idx) || compiled.has(idx)) {
+        hits += 1;
+        if (isWarm(idx) && !compiled.has(idx) && !savedSet.has(idx)) {
+          saved += compileMs;
+          savedSet.add(idx);
+        }
+        pushFrame(FRAME_BUDGET_MS, FRAME_BUDGET_MS);
+      } else {
+        stalls += 1;
+        paid += compileMs;
+        compiled.add(idx);
+        frozenUntil = now + compileMs;
+        frozenMs = compileMs;
+        frozenFx = idx;
+        pushFrame(FRAME_BUDGET_MS + compileMs, FRAME_BUDGET_MS + compileMs);
+      }
+      // a full cycle of 6 = a new area streamed in with new shader permutations
+      if (spawnCount % 6 === 0) {
+        compiled.clear();
+        areaFlash = now;
+      }
+    };
+
+    const resetCache = (now: number) => {
+      compiled.clear();
+      savedSet.clear();
+      hits = 0;
+      stalls = 0;
+      paid = 0;
+      saved = 0;
+      peak = FRAME_BUDGET_MS;
+      intervals.length = 0;
+      work.length = 0;
+      spawnCount = 0;
+      effects.length = 0;
+      nextAuto = simT + 0.9;
+      flashReset = now;
+    };
+
+    const inRect = (r: { x: number; y: number; w: number; h: number }, mx: number, my: number) =>
+      mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h;
+    const onDown = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const now = performance.now();
+      if (inRect(spawnBtn, mx, my)) {
+        if (now < frozenUntil) return;
+        flashSpawn = now;
+        nextAuto = simT + PSO_AUTO_S;
+        spawn(now);
+      } else if (inRect(resetBtn, mx, my)) {
+        resetCache(now);
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+
+    const drawFx = (type: number, x: number, y: number, age: number) => {
+      const u = age / PSO_LIFE;
+      const fade = Math.min(1, (PSO_LIFE - age) / 0.4);
+      const col = PSO_FX[type].color;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, fade);
+      if (type === 0) {
+        for (let k = 0; k < 14; k++) {
+          const v = (age * 1.4 + k / 14) % 1;
+          ctx.fillStyle = `rgba(251,${Math.round(146 - v * 90)},60,${(1 - v) * 0.9})`;
+          ctx.beginPath();
+          ctx.arc(x + Math.sin(k * 2.1 + age * 7) * 14 * v, y - v * 54, 9 * (1 - v) + 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (type === 1) {
+        ctx.strokeStyle = col;
+        ctx.fillStyle = 'rgba(103,232,249,0.25)';
+        ctx.lineWidth = 2;
+        const grow = Math.min(1, age * 3);
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * Math.PI * 2 + age * 0.4;
+          const cx = x + Math.cos(a) * 26 * grow;
+          const cy = y + Math.sin(a) * 26 * grow;
+          ctx.beginPath();
+          ctx.moveTo(cx + Math.cos(a) * 16 * grow, cy + Math.sin(a) * 16 * grow);
+          ctx.lineTo(cx - Math.sin(a) * 6, cy + Math.cos(a) * 6);
+          ctx.lineTo(cx - Math.cos(a) * 8, cy - Math.sin(a) * 8);
+          ctx.lineTo(cx + Math.sin(a) * 6, cy - Math.cos(a) * 6);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else if (type === 2) {
+        const seed = Math.floor(age * 22);
+        for (let pass = 0; pass < 2; pass++) {
+          ctx.strokeStyle = pass === 0 ? 'rgba(253,224,71,0.35)' : '#fff7c2';
+          ctx.lineWidth = pass === 0 ? 7 : 2;
+          ctx.beginPath();
+          ctx.moveTo(x, y - 74);
+          for (let k = 1; k <= 7; k++) {
+            ctx.lineTo(x + (hash01(seed * 13 + k) - 0.5) * 30, y - 74 + k * 13);
+          }
+          ctx.stroke();
+        }
+      } else if (type === 3) {
+        for (let k = 0; k < 4; k++) {
+          ctx.strokeStyle = k % 2 ? '#e9d5ff' : col;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([8, 5]);
+          ctx.beginPath();
+          ctx.ellipse(x, y - 10, 42 - k * 9, 20 - k * 4, age * (k % 2 ? -2.2 : 2.2), 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(192,132,252,0.25)';
+        ctx.beginPath();
+        ctx.ellipse(x, y - 10, 14, 7, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (type === 4) {
+        ctx.fillStyle = 'rgba(163,230,53,0.2)';
+        ctx.beginPath();
+        ctx.ellipse(x, y + 8, 40 * Math.min(1, age * 2), 14 * Math.min(1, age * 2), 0, 0, Math.PI * 2);
+        ctx.fill();
+        for (let k = 0; k < 9; k++) {
+          const v = (age * 0.9 + k / 9) % 1;
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(x + (k - 4) * 8, y + 4 - v * 46, 3 + hash01(k) * 5 * (1 - v * 0.4), 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else {
+        for (let k = 0; k < 2; k++) {
+          const v = Math.max(0, u - k * 0.15);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 7 * (1 - v) + 1;
+          ctx.globalAlpha = Math.max(0, (1 - v) * fade);
+          ctx.beginPath();
+          ctx.ellipse(x, y, v * 110, v * 52, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    };
+
+    const loop = (now: number) => {
+      const dtReal = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { enabled: on, warmth, compileMs, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const frozen = now < frozenUntil;
+      if (!frozen) {
+        simT += dtReal;
+        acc += dtReal;
+        let pushes = 0;
+        while (acc >= 1 / 60 && pushes < 4) {
+          acc -= 1 / 60;
+          pushes += 1;
+          const j = (hash01(Math.floor(simT * 60)) - 0.5) * 0.5;
+          pushFrame(FRAME_BUDGET_MS + j, FRAME_BUDGET_MS + j - 2);
+        }
+        if (simT >= nextAuto) {
+          nextAuto = simT + PSO_AUTO_S;
+          spawn(now);
+        }
+      }
+      const nowFrozen = now < frozenUntil;
+
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      // --- arena ---
+      const tableW = xOn ? 300 : 0;
+      const ax = 18;
+      const ay = 126;
+      const stripH = 56;
+      const stripY = h - stripH - 22;
+      const aw = w - 36 - tableW - (xOn ? 14 : 0);
+      const ah = Math.max(80, stripY - 30 - ay);
+      ctx.fillStyle = '#0d0d12';
+      ctx.fillRect(ax, ay, aw, ah);
+      ctx.strokeStyle = nowFrozen ? '#f45b7a' : '#282834';
+      ctx.lineWidth = nowFrozen ? 2 : 1;
+      ctx.strokeRect(ax, ay, aw, ah);
+      ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+      ctx.lineWidth = 1;
+      for (let gx = ax + 40; gx < ax + aw; gx += 40) {
+        ctx.beginPath();
+        ctx.moveTo(gx, ay);
+        ctx.lineTo(gx, ay + ah);
+        ctx.stroke();
+      }
+      for (let gy = ay + 40; gy < ay + ah; gy += 40) {
+        ctx.beginPath();
+        ctx.moveTo(ax, gy);
+        ctx.lineTo(ax + aw, gy);
+        ctx.stroke();
+      }
+      // player traversing the arena
+      const px = ax + aw * (0.5 + Math.cos(simT * 0.7) * 0.36);
+      const py = ay + ah * (0.55 + Math.sin(simT * 1.4) * 0.22);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(px - 6, py - 6, 12, 12);
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      for (let k = 1; k <= 6; k++) {
+        const tt = simT - k * 0.06;
+        ctx.fillRect(ax + aw * (0.5 + Math.cos(tt * 0.7) * 0.36) - 3, ay + ah * (0.55 + Math.sin(tt * 1.4) * 0.22) - 3, 6, 6);
+      }
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(ax, ay, aw, ah);
+      ctx.clip();
+      for (let i = effects.length - 1; i >= 0; i--) {
+        const fx = effects[i];
+        const age = simT - fx.born;
+        if (age > PSO_LIFE) {
+          effects.splice(i, 1);
+          continue;
+        }
+        drawFx(fx.type, ax + fx.nx * aw, ay + fx.ny * ah, age);
+        ctx.fillStyle = PSO_FX[fx.type].color;
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(PSO_FX[fx.type].name, ax + fx.nx * aw, ay + fx.ny * ah + 34);
+        ctx.textAlign = 'left';
+      }
+      ctx.restore();
+
+      if (nowFrozen) {
+        ctx.fillStyle = 'rgba(244,91,122,0.16)';
+        ctx.fillRect(ax, ay, aw, ah);
+        ctx.fillStyle = '#f45b7a';
+        ctx.font = '700 12px "Silkscreen", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`DRIVER COMPILING ${PSO_FX[frozenFx].name} PSO — FRAME FROZEN`, ax + aw / 2, ay + ah / 2 - 8);
+        ctx.font = '700 22px "Chakra Petch", sans-serif';
+        ctx.fillText(`${frozenMs.toFixed(0)}ms HITCH`, ax + aw / 2, ay + ah / 2 + 22);
+        const prog = 1 - (frozenUntil - now) / frozenMs;
+        ctx.fillStyle = '#2a1118';
+        ctx.fillRect(ax + aw / 2 - 90, ay + ah / 2 + 34, 180, 8);
+        ctx.fillStyle = '#f45b7a';
+        ctx.fillRect(ax + aw / 2 - 90, ay + ah / 2 + 34, 180 * Math.max(0, Math.min(1, prog)), 8);
+        ctx.textAlign = 'left';
+      }
+      if (now - areaFlash < 1600) {
+        ctx.fillStyle = `rgba(245,184,46,${(1 - (now - areaFlash) / 1600).toFixed(2)})`;
+        ctx.font = '700 10px "Silkscreen", monospace';
+        ctx.fillText('NEW AREA STREAMED IN · NEW SHADER PERMUTATIONS', ax + 10, ay + 18);
+      }
+
+      // --- X-Ray: PSO cache table ---
+      if (xOn) {
+        const tx = w - 18 - tableW;
+        const rowH = 34;
+        const th = 52 + rowH * 6 + 54;
+        ctx.fillStyle = '#0f0f14';
+        ctx.fillRect(tx, ay, tableW, Math.min(th, ah));
+        ctx.strokeStyle = '#282834';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(tx, ay, tableW, Math.min(th, ah));
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText('PSO CACHE · PIPELINE STATE OBJECTS', tx + 10, ay + 16);
+        ctx.fillText(on ? `PRECOMPILED ${Math.round((6 * warmth) / 100)}/6 AT LOAD` : 'NO PRECOMPILE · COLD CACHE', tx + 10, ay + 32);
+        for (let i = 0; i < 6; i++) {
+          const ry = ay + 42 + i * rowH;
+          const warm = isWarm(i) || compiled.has(i);
+          ctx.fillStyle = '#14141b';
+          ctx.fillRect(tx + 8, ry, tableW - 16, rowH - 4);
+          ctx.fillStyle = PSO_FX[i].color;
+          ctx.fillRect(tx + 8, ry, 3, rowH - 4);
+          ctx.fillStyle = '#e6e4ec';
+          ctx.font = '700 11px "JetBrains Mono", monospace';
+          ctx.fillText(PSO_FX[i].name, tx + 18, ry + 14);
+          ctx.fillStyle = '#6b6b76';
+          ctx.font = '500 9px "JetBrains Mono", monospace';
+          ctx.fillText(PSO_FX[i].file, tx + 18, ry + 25);
+          ctx.textAlign = 'right';
+          ctx.fillStyle = warm ? '#34d399' : '#f45b7a';
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText(warm ? 'WARM / HIT' : 'COLD / COMPILE STALL', tx + tableW - 14, ry + 19);
+          ctx.textAlign = 'left';
+        }
+        const sy = ay + 42 + 6 * rowH + 8;
+        if (sy + 30 < ay + ah) {
+          ctx.fillStyle = '#34d399';
+          ctx.font = '700 10px "JetBrains Mono", monospace';
+          ctx.fillText(`STALL TIME SAVED  ${saved.toFixed(0)}ms`, tx + 10, sy + 10);
+          ctx.fillStyle = '#f45b7a';
+          ctx.fillText(`STALL TIME PAID   ${paid.toFixed(0)}ms`, tx + 10, sy + 26);
+        }
+      }
+
+      // --- buttons ---
+      drawLabButton(ctx, spawnBtn, 'SPAWN NEXT EFFECT', now - flashSpawn < 150);
+      drawLabButton(ctx, resetBtn, 'RESET CACHE', now - flashReset < 150);
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 9px "Silkscreen", monospace';
+      ctx.fillText(`NEXT: ${PSO_FX[spawnCount % 6].name}`, resetBtn.x + resetBtn.w + 14, spawnBtn.y + 18);
+
+      drawLabHeader(
+        ctx,
+        'SCENE · SHADER PRECOMPILATION (PSO CACHE)',
+        on ? 'WARM PIPELINE CACHE' : 'COLD PSO CACHE',
+        on
+          ? `${warmth}% of VFX pipelines precompiled at load — first-use effects stay at a flat 16.6ms.`
+          : `Every first-seen VFX shader stalls the GPU driver for ${compileMs}ms mid-frame.`
+      );
+
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText('FRAME TIME (ms) · DASHED = 60 FPS · CLIPPED AT 80ms', 18, stripY - 8);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = paid > 0 ? '#f45b7a' : '#34d399';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(`HITS ${hits} · STALLS ${stalls} · PEAK ${peak.toFixed(1)}ms · SAVED ${saved.toFixed(0)}ms`, w - 18, stripY - 8);
+      ctx.textAlign = 'left';
+      drawFrameStrip(ctx, 18, stripY, w - 36, stripH, intervals, work, 80, HIST, xOn);
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(`HITS ${hits} · STALLS ${stalls} · PEAK ${peak.toFixed(1)}ms · SAVED ${saved.toFixed(0)}ms`);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 20: BANDWIDTH-BOUND / FILL-RATE-BOUND (GPU stage bottlenecks)
+   ============================================================================ */
+// Demand model at a 60fps target on a mid-range GPU:
+//   fragments = pixels × layers × measured coverage
+//   fill  ms = fragments / ROP rate;   bw ms = fragments × bytes/frag / VRAM bandwidth
+const FB_BASE_PIX = 1920 * 1080;
+const FB_FILL_CAP = 1.05e9; // fragments / s
+const FB_BW_CAP = 16e9; // bytes / s
+const FB_ALU_S_PER_FRAG = 0.165e-9;
+const FB_BYTES_OFF = 18; // dst read 4 + dst write 4 + uncompressed RGBA8 texture fetch ~10
+const FB_BYTES_ON = 9.4; // dst RMW 8 + BC7 (4:1) texture with +1 mip bias ~1.4
+const FB_ON_RES_FACTOR = 0.67; // dynamic resolution scaling for the transparent pass
+
+const fbHeat = (f: number): [number, number, number] => {
+  const stops: Array<[number, number, number]> = [
+    [14, 14, 24], [30, 64, 175], [34, 180, 110], [245, 184, 46], [244, 63, 94], [255, 245, 245],
+  ];
+  const t = Math.max(0, Math.min(1, f)) * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(t));
+  const k = t - i;
+  return [
+    stops[i][0] + (stops[i + 1][0] - stops[i][0]) * k,
+    stops[i][1] + (stops[i + 1][1] - stops[i][1]) * k,
+    stops[i][2] + (stops[i + 1][2] - stops[i][2]) * k,
+  ];
+};
+
+const FillBandwidthLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, res: params.res ?? 150, layers: params.layers ?? 6, xray, onReadout });
+  propsRef.current = { enabled, res: params.res ?? 150, layers: params.layers ?? 6, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const off = document.createElement('canvas');
+    const offCtx = off.getContext('2d');
+    if (!offCtx) return;
+    let gw = 0;
+    let gh = 0;
+    let img: ImageData | null = null;
+
+    const sm = { fill: 0, bw: 0, alu: 0, frame: 16.7 };
+    const intervals: number[] = [];
+    const work: number[] = [];
+    const HIST = 120;
+    let acc = 0;
+    let time = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      const { enabled: on, res, layers, xray: xOn, onReadout: report } = propsRef.current;
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      const scale = on ? res * FB_ON_RES_FACTOR : res;
+      const nw = Math.max(32, Math.round((80 * scale) / 100));
+      const nh = Math.max(18, Math.round((nw * 9) / 16));
+      if (nw !== gw || nh !== gh || !img) {
+        gw = nw;
+        gh = nh;
+        off.width = gw;
+        off.height = gh;
+        img = offCtx.createImageData(gw, gh);
+      }
+      const data = img.data;
+
+      // layer ellipses (smoke sheets, bloom quads, hi-res decal sheets)
+      const L = Math.max(1, Math.min(8, Math.round(layers)));
+      const lay: Array<{ cx: number; cy: number; ax: number; ay: number; bloom: boolean; r: number; g: number; b: number; a: number }> = [];
+      for (let l = 0; l < L; l++) {
+        const bloom = l % 3 === 0;
+        lay.push({
+          cx: 0.5 + 0.16 * Math.sin(time * 0.35 + l * 1.9),
+          cy: 0.5 + 0.12 * Math.cos(time * 0.3 + l * 2.4),
+          ax: 0.34 + 0.03 * (l % 3),
+          ay: 0.4 + 0.02 * (l % 2),
+          bloom,
+          r: bloom ? 255 : l % 3 === 1 ? 150 : 180,
+          g: bloom ? 150 : l % 3 === 1 ? 170 : 175,
+          b: bloom ? 70 : l % 3 === 1 ? 200 : 185,
+          a: bloom ? 0.5 : 0.42,
+        });
+      }
+
+      let covered = 0;
+      let heatMax = 0;
+      for (let j = 0; j < gh; j++) {
+        const ny = (j + 0.5) / gh;
+        for (let i = 0; i < gw; i++) {
+          const nx = (i + 0.5) / gw;
+          // dark skyline backdrop with a few lights
+          let r = 14 + 26 * ny;
+          let g = 16 + 22 * ny;
+          let b = 30 + 34 * ny;
+          const sky = Math.sin(nx * 40) * Math.sin(nx * 9.3 + 1) > 0.2 && ny > 0.62 + 0.1 * Math.sin(nx * 7);
+          if (sky) {
+            r *= 0.4;
+            g *= 0.4;
+            b *= 0.5;
+          }
+          let n = 0;
+          for (let l = 0; l < L; l++) {
+            const q = lay[l];
+            const dx = (nx - q.cx) / q.ax;
+            const dy = (ny - q.cy) / q.ay;
+            const d2 = dx * dx + dy * dy;
+            const inside = d2 < 1;
+            if (!on || inside) n += 1; // tight cutout mesh only rasterizes inside the ellipse
+            if (inside) {
+              const tex = 0.72 + 0.28 * Math.sin(nx * 23 + l * 1.3 + time * 0.6) * Math.sin(ny * 19 - l * 0.9 + time * 0.4);
+              const a = Math.pow(1 - d2, 1.3) * q.a * tex;
+              if (q.bloom) {
+                r += q.r * a;
+                g += q.g * a;
+                b += q.b * a;
+              } else {
+                r = r * (1 - a) + q.r * a;
+                g = g * (1 - a) + q.g * a;
+                b = b * (1 - a) + q.b * a;
+              }
+            }
+          }
+          covered += n;
+          if (n > heatMax) heatMax = n;
+          const o = (j * gw + i) * 4;
+          if (xOn) {
+            const [hr, hg, hb] = fbHeat(n / 6);
+            data[o] = hr;
+            data[o + 1] = hg;
+            data[o + 2] = hb;
+          } else {
+            data[o] = r;
+            data[o + 1] = g;
+            data[o + 2] = b;
+          }
+          data[o + 3] = 255;
+        }
+      }
+      offCtx.putImageData(img, 0, 0);
+      const coverage = covered / (gw * gh * L);
+      const avgOverdraw = covered / (gw * gh);
+
+      // --- stage model ---
+      const pixels = FB_BASE_PIX * Math.pow(scale / 100, 2);
+      const frags = pixels * L * coverage;
+      const bytes = frags * (on ? FB_BYTES_ON : FB_BYTES_OFF);
+      const fillMs = (frags / FB_FILL_CAP) * 1000;
+      const bwMs = (bytes / FB_BW_CAP) * 1000;
+      const aluMs = frags * FB_ALU_S_PER_FRAG * 1000;
+      const budget = FRAME_BUDGET_MS;
+      const k = 1 - Math.exp(-8 * dt);
+      sm.fill += ((fillMs / budget) * 100 - sm.fill) * k;
+      sm.bw += ((bwMs / budget) * 100 - sm.bw) * k;
+      sm.alu += ((aluMs / budget) * 100 - sm.alu) * k;
+      const frameMs = Math.max(budget, fillMs, bwMs, aluMs);
+      sm.frame += (frameMs - sm.frame) * k;
+      const gpix = (frags * 60) / 1e9;
+      const gbs = (bytes * 60) / 1e9;
+      const bound = Math.max(sm.fill, sm.bw) > 100;
+
+      acc += dt;
+      let pushes = 0;
+      while (acc >= 1 / 60 && pushes < 4) {
+        acc -= 1 / 60;
+        pushes += 1;
+        const jit = (hash01(Math.floor(time * 60)) - 0.5) * (frameMs > budget + 0.5 ? 2.4 : 0.4);
+        intervals.push(frameMs + jit);
+        work.push(Math.max(fillMs, bwMs, aluMs));
+        if (intervals.length > HIST) {
+          intervals.shift();
+          work.shift();
+        }
+      }
+
+      // --- viewport ---
+      const panelW = Math.max(230, Math.min(340, w * 0.34));
+      const vx = 18;
+      const vy = 96;
+      const stripH = 44;
+      const stripY = h - stripH - 24;
+      const vw = Math.max(120, w - 36 - panelW - 16);
+      const vh = Math.max(80, Math.min(stripY - 34 - vy, (vw * 9) / 16));
+      ctx.imageSmoothingEnabled = !xOn;
+      ctx.drawImage(off, vx, vy, vw, vh);
+      ctx.strokeStyle = bound ? '#f45b7a' : '#3a3a4a';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(vx, vy, vw, vh);
+      ctx.fillStyle = 'rgba(9,9,12,0.7)';
+      ctx.fillRect(vx + 8, vy + 8, 230, 20);
+      ctx.fillStyle = '#c9c7d0';
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      ctx.fillText(`${Math.round(scale)}% RES · ${L} LAYERS · ${(avgOverdraw).toFixed(1)}× OVERDRAW`, vx + 14, vy + 22);
+      if (xOn) {
+        const lgY = vy + vh + 8;
+        if (lgY + 10 < stripY - 30) {
+          for (let i = 0; i < 40; i++) {
+            const [hr, hg, hb] = fbHeat(i / 39);
+            ctx.fillStyle = `rgb(${hr | 0},${hg | 0},${hb | 0})`;
+            ctx.fillRect(vx + i * 4, lgY, 4, 8);
+          }
+          ctx.fillStyle = '#9896a0';
+          ctx.font = '700 8px "Silkscreen", monospace';
+          ctx.fillText('0×', vx + 170, lgY + 8);
+          ctx.fillText('6×+ OVERDRAW / BYTES PER PIXEL', vx + 190, lgY + 8);
+        }
+      }
+
+      // --- gauges ---
+      const gx = vx + vw + 16;
+      const gwid = panelW;
+      const gauges: Array<{ label: string; v: number; ms: number }> = [
+        { label: 'SHADER ALU', v: sm.alu, ms: aluMs },
+        { label: 'ROPs / FILL-RATE', v: sm.fill, ms: fillMs },
+        { label: 'VRAM BANDWIDTH', v: sm.bw, ms: bwMs },
+      ];
+      gauges.forEach((g, i) => {
+        const gy = vy + i * 58;
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '700 9px "Silkscreen", monospace';
+        ctx.fillText(g.label, gx, gy + 10);
+        ctx.textAlign = 'right';
+        const over = g.v > 100;
+        ctx.fillStyle = over ? '#f45b7a' : g.v > 80 ? '#f5b82e' : '#34d399';
+        ctx.font = '700 14px "JetBrains Mono", monospace';
+        ctx.fillText(`${g.v.toFixed(0)}%`, gx + gwid, gy + 12);
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#14141b';
+        ctx.fillRect(gx, gy + 20, gwid, 16);
+        ctx.fillStyle = over ? '#f45b7a' : g.v > 80 ? '#f5b82e' : '#2f9e76';
+        ctx.fillRect(gx, gy + 20, gwid * Math.min(1, g.v / 200), 16);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(gx + gwid / 2, gy + 17);
+        ctx.lineTo(gx + gwid / 2, gy + 39);
+        ctx.stroke();
+        ctx.fillStyle = '#6b6b76';
+        ctx.font = '500 9px "JetBrains Mono", monospace';
+        ctx.fillText(`${g.ms.toFixed(1)}ms of 16.7ms budget`, gx, gy + 50);
+      });
+      const by = vy + 3 * 58 + 6;
+      ctx.fillStyle = bound ? '#f45b7a' : '#34d399';
+      ctx.font = '700 11px "Silkscreen", monospace';
+      ctx.fillText(`BOTTLENECK: ${bound ? 'VRAM BW / FILL' : 'BALANCED'}`, gx, by + 8);
+      if (xOn) {
+        ctx.fillStyle = '#0f0f14';
+        ctx.fillRect(gx, by + 18, gwid, 76);
+        ctx.strokeStyle = '#282834';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(gx, by + 18, gwid, 76);
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillStyle = gpix > FB_FILL_CAP / 1e9 ? '#f45b7a' : '#34d399';
+        ctx.fillText(`FILL  ${gpix.toFixed(2)} GPix/s  (cap ${(FB_FILL_CAP / 1e9).toFixed(2)})`, gx + 8, by + 36);
+        ctx.fillStyle = gbs > FB_BW_CAP / 1e9 ? '#f45b7a' : '#34d399';
+        ctx.fillText(`VRAM  ${gbs.toFixed(1)} GB/s  (cap ${(FB_BW_CAP / 1e9).toFixed(1)})`, gx + 8, by + 52);
+        ctx.fillStyle = '#9896a0';
+        ctx.fillText(`FRAGS ${(frags / 1e6).toFixed(1)}M · ${(on ? FB_BYTES_ON : FB_BYTES_OFF).toFixed(1)} B/frag`, gx + 8, by + 68);
+        ctx.fillText(`COVERAGE ${(coverage * 100).toFixed(0)}% · PEAK ${heatMax}×`, gx + 8, by + 84);
+      }
+
+      drawLabHeader(
+        ctx,
+        'SCENE · FILL-RATE & BANDWIDTH BOUND',
+        on ? 'CUTOUTS + COMPRESSED TEXTURES + RES SCALE' : 'FULL-SCREEN ALPHA QUADS · UNCOMPRESSED',
+        on
+          ? 'Tight cutout meshes, BC7 + mip bias and scaled resolution pull ROPs and VRAM back under budget.'
+          : 'ALU is nearly idle — the ROPs and VRAM bus are drowning in overlapping translucent pixels.'
+      );
+
+      ctx.fillStyle = '#9896a0';
+      ctx.font = '700 10px "Silkscreen", monospace';
+      ctx.fillText('FRAME TIME (ms) · DASHED = 60 FPS', 18, stripY - 8);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = bound ? '#f45b7a' : '#34d399';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.fillText(`${bound ? 'VRAM BW / FILL' : 'BALANCED'} · BW ${gbs.toFixed(1)}GB/s · FILL ${sm.fill.toFixed(0)}% · ${sm.frame.toFixed(1)}ms`, w - 18, stripY - 8);
+      ctx.textAlign = 'left';
+      drawFrameStrip(ctx, 18, stripY, w - 36, stripH, intervals, work, 40, HIST, xOn);
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(`${bound ? 'VRAM BW / FILL' : 'BALANCED'} · BW ${gbs.toFixed(1)}GB/s · FILL ${sm.fill.toFixed(0)}% · ${sm.frame.toFixed(1)}ms`);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB 21: A/B CAPTURES (deterministic split-screen + pixel diff)
+   ============================================================================ */
+const AB_W = 320;
+const AB_H = 180;
+const AB_FRAME_A = 14.2;
+const AB_MS_PER_DRIFT = 4.4 / 0.45; // +4.4ms at the default 45% drift
+const AB_SPHERES: Array<[number, number, number, number, number, number, number]> = [
+  // x, y, z, r, cr, cg, cb
+  [-1.7, 1.0, 0.0, 1.0, 0.9, 0.35, 0.3],
+  [0.3, 0.7, 1.2, 0.7, 0.3, 0.7, 0.9],
+  [1.8, 0.55, -0.4, 0.55, 0.95, 0.8, 0.3],
+];
+
+// Deterministic software render: identical camera, scene and seed for both builds.
+// Build B differs only by the "drift": exposure, light elevation and shadow bias.
+const abRender = (drift: number, out: Uint8ClampedArray) => {
+  const exposure = 1 + 0.22 * drift;
+  const bias = 0.003 + 0.35 * drift;
+  let lx = -0.55;
+  let ly = 0.75 + 0.35 * drift;
+  let lz = -0.35;
+  const ll = Math.hypot(lx, ly, lz);
+  lx /= ll;
+  ly /= ll;
+  lz /= ll;
+  const specK = 1 + 0.5 * drift;
+  const fl = Math.hypot(0.12, 1);
+  const fy = -0.12 / fl;
+  const fz = 1 / fl;
+  const uy = fz;
+  const uz = -fy;
+  const tanH = 0.4877;
+  const aspect = AB_W / AB_H;
+  const oy = 1.6;
+  const oz = -6.5;
+
+  const shadowed = (px: number, py: number, pz: number) => {
+    for (let s = 0; s < 3; s++) {
+      const sp = AB_SPHERES[s];
+      const ex = px - sp[0];
+      const ey = py - sp[1];
+      const ez = pz - sp[2];
+      const bq = ex * lx + ey * ly + ez * lz;
+      const cq = ex * ex + ey * ey + ez * ez - sp[3] * sp[3];
+      const disc = bq * bq - cq;
+      if (disc > 0 && -bq + Math.sqrt(disc) > 0.001) return true;
+    }
+    return false;
+  };
+
+  for (let j = 0; j < AB_H; j++) {
+    for (let i = 0; i < AB_W; i++) {
+      const u = (2 * (i + 0.5) / AB_W - 1) * aspect * tanH;
+      const v = (1 - 2 * (j + 0.5) / AB_H) * tanH;
+      let dx = u;
+      let dy = uy * v + fy;
+      let dz = uz * v + fz;
+      const dl = Math.hypot(dx, dy, dz);
+      dx /= dl;
+      dy /= dl;
+      dz /= dl;
+
+      let tBest = 1e9;
+      let hit = -1; // 0..2 spheres, 3 floor
+      for (let s = 0; s < 3; s++) {
+        const sp = AB_SPHERES[s];
+        const ex = -sp[0];
+        const ey = oy - sp[1];
+        const ez = oz - sp[2];
+        const bq = ex * dx + ey * dy + ez * dz;
+        const cq = ex * ex + ey * ey + ez * ez - sp[3] * sp[3];
+        const disc = bq * bq - cq;
+        if (disc > 0) {
+          const t = -bq - Math.sqrt(disc);
+          if (t > 0.001 && t < tBest) {
+            tBest = t;
+            hit = s;
+          }
+        }
+      }
+      if (dy < -0.0001) {
+        const t = -oy / dy;
+        if (t > 0 && t < tBest) {
+          tBest = t;
+          hit = 3;
+        }
+      }
+
+      let r: number;
+      let g: number;
+      let b: number;
+      const skyT = Math.max(0, Math.min(1, dy * 2.2 + 0.25));
+      const skyR = 0.7 - 0.45 * skyT;
+      const skyG = 0.8 - 0.45 * skyT;
+      const skyB = 0.95 - 0.35 * skyT;
+      if (hit < 0) {
+        r = skyR;
+        g = skyG;
+        b = skyB;
+      } else {
+        const px = dx * tBest;
+        const py = oy + dy * tBest;
+        const pz = oz + dz * tBest;
+        let nx = 0;
+        let ny = 1;
+        let nz = 0;
+        let ar: number;
+        let ag: number;
+        let ab: number;
+        if (hit === 3) {
+          const chk = (Math.floor(px * 0.8) + Math.floor(pz * 0.8)) & 1;
+          ar = chk ? 0.55 : 0.34;
+          ag = chk ? 0.55 : 0.36;
+          ab = chk ? 0.6 : 0.42;
+        } else {
+          const sp = AB_SPHERES[hit];
+          nx = (px - sp[0]) / sp[3];
+          ny = (py - sp[1]) / sp[3];
+          nz = (pz - sp[2]) / sp[3];
+          ar = sp[4];
+          ag = sp[5];
+          ab = sp[6];
+        }
+        const nl = nx * lx + ny * ly + nz * lz;
+        const diff = Math.max(0, nl);
+        const sh = diff > 0 && !shadowed(px + nx * bias, py + ny * bias, pz + nz * bias) ? 1 : 0;
+        const hx = lx - dx;
+        const hy = ly - dy;
+        const hz = lz - dz;
+        const hl = Math.hypot(hx, hy, hz) || 1;
+        const nh = Math.max(0, (nx * hx + ny * hy + nz * hz) / hl);
+        const spec = hit === 3 ? 0.05 * specK : 0.45 * specK * Math.pow(nh, 40);
+        const amb = 0.16 + 0.1 * ny;
+        r = ar * (amb + 0.95 * diff * sh) + spec * sh;
+        g = ag * (amb + 0.95 * diff * sh) + spec * sh;
+        b = ab * (amb + 0.95 * diff * sh) + spec * sh;
+        const fog = 1 - Math.exp(-tBest * 0.045);
+        r = r * (1 - fog) + skyR * fog;
+        g = g * (1 - fog) + skyG * fog;
+        b = b * (1 - fog) + skyB * fog;
+      }
+      const o = (j * AB_W + i) * 4;
+      out[o] = Math.min(255, Math.pow(Math.max(0, r * exposure), 1 / 2.2) * 255);
+      out[o + 1] = Math.min(255, Math.pow(Math.max(0, g * exposure), 1 / 2.2) * 255);
+      out[o + 2] = Math.min(255, Math.pow(Math.max(0, b * exposure), 1 / 2.2) * 255);
+      out[o + 3] = 255;
+    }
+  }
+};
+
+const ABCapturesLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const propsRef = useRef({ enabled, drift: params.drift ?? 45, split: params.split ?? 50, xray, onReadout });
+  propsRef.current = { enabled, drift: params.drift ?? 45, split: params.split ?? 50, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const mk = () => {
+      const c = document.createElement('canvas');
+      c.width = AB_W;
+      c.height = AB_H;
+      const cx = c.getContext('2d');
+      return { c, cx };
+    };
+    const A = mk();
+    const B = mk();
+    const H = mk();
+    if (!A.cx || !B.cx || !H.cx) return;
+    const imgA = A.cx.createImageData(AB_W, AB_H);
+    const imgB = B.cx.createImageData(AB_W, AB_H);
+    const imgH = H.cx.createImageData(AB_W, AB_H);
+    abRender(0, imgA.data);
+    A.cx.putImageData(imgA, 0, 0);
+
+    let renderedDrift = -1;
+    let mse = 0;
+    let pixPct = 0;
+    let psnr = Infinity;
+    let splitLocal = (propsRef.current.split ?? 50) / 100;
+    let lastParamSplit = propsRef.current.split;
+    let dragging = false;
+    let vp = { x: 0, y: 0, w: 1, h: 1 };
+    let time = 0;
+    let frame = 0;
+    let rafId = 0;
+    let last = performance.now();
+
+    const rebuild = (drift: number) => {
+      abRender(drift, imgB.data);
+      B.cx!.putImageData(imgB, 0, 0);
+      let sq = 0;
+      let cnt = 0;
+      const a = imgA.data;
+      const b = imgB.data;
+      const hd = imgH.data;
+      for (let p = 0; p < AB_W * AB_H; p++) {
+        const o = p * 4;
+        const dr = Math.abs(a[o] - b[o]);
+        const dg = Math.abs(a[o + 1] - b[o + 1]);
+        const db = Math.abs(a[o + 2] - b[o + 2]);
+        sq += dr * dr + dg * dg + db * db;
+        if (Math.max(dr, dg, db) > 2) cnt += 1;
+        const v = Math.min(1, ((dr + dg + db) / 3) * 8 / 255);
+        hd[o] = Math.min(255, v * 400);
+        hd[o + 1] = Math.max(0, (v - 0.75) * 4 * 255);
+        hd[o + 2] = Math.min(255, v * 340);
+        hd[o + 3] = 255;
+      }
+      mse = sq / (AB_W * AB_H * 3);
+      pixPct = (cnt / (AB_W * AB_H)) * 100;
+      psnr = mse < 1e-9 ? Infinity : 10 * Math.log10((255 * 255) / mse);
+      H.cx!.putImageData(imgH, 0, 0);
+    };
+
+    const setSplitFromEvent = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      splitLocal = Math.max(0.1, Math.min(0.9, (mx - vp.x) / vp.w));
+    };
+    const inVp = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      return mx >= vp.x - 10 && mx <= vp.x + vp.w + 10 && my >= vp.y && my <= vp.y + vp.h;
+    };
+    const onDown = (e: PointerEvent) => {
+      if (!propsRef.current.enabled || propsRef.current.xray || !inVp(e)) return;
+      dragging = true;
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        /* pointer capture unavailable */
+      }
+      setSplitFromEvent(e);
+    };
+    const onMove = (e: PointerEvent) => {
+      if (dragging) setSplitFromEvent(e);
+      else canvas.style.cursor = propsRef.current.enabled && !propsRef.current.xray && inVp(e) ? 'col-resize' : 'default';
+    };
+    const onUp = (e: PointerEvent) => {
+      dragging = false;
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch {
+        /* not captured */
+      }
+    };
+    canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerup', onUp);
+    canvas.addEventListener('pointercancel', onUp);
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      const { enabled: on, drift, split, xray: xOn, onReadout: report } = propsRef.current;
+      const d = drift / 100;
+      if (Math.abs(d - renderedDrift) > 1e-6) {
+        renderedDrift = d;
+        rebuild(d);
+      }
+      if (split !== lastParamSplit) {
+        lastParamSplit = split;
+        splitLocal = split / 100;
+      }
+
+      const { w, h, dpr } = fitCanvas(canvas);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#09090c';
+      ctx.fillRect(0, 0, w, h);
+
+      const frameB = AB_FRAME_A + d * AB_MS_PER_DRIFT;
+      const dFrame = frameB - AB_FRAME_A;
+      const regress = pixPct > 1 || dFrame > 1;
+
+      const vy = 96;
+      const bottom = 112;
+      const maxH = Math.max(80, h - vy - bottom - 12);
+      const vw = Math.min(w - 36, (maxH * 16) / 9);
+      const vh = (vw * 9) / 16;
+      const vx = (w - vw) / 2;
+      vp = { x: vx, y: vy, w: vw, h: vh };
+
+      ctx.imageSmoothingEnabled = true;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(vx, vy, vw, vh);
+      ctx.clip();
+      if (xOn) {
+        ctx.drawImage(H.c, vx, vy, vw, vh);
+        ctx.fillStyle = 'rgba(9,9,12,0.75)';
+        ctx.fillRect(vx + 8, vy + 8, 250, 20);
+        ctx.fillStyle = '#f0abfc';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText('ABSOLUTE DIFF HEATMAP  |A − B| × 8', vx + 14, vy + 22);
+      } else if (on) {
+        const sx = vx + vw * splitLocal;
+        ctx.drawImage(A.c, vx, vy, vw, vh);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(sx, vy, vx + vw - sx, vh);
+        ctx.clip();
+        ctx.drawImage(B.c, vx, vy, vw, vh);
+        ctx.restore();
+        // labels
+        ctx.font = '700 10px "Silkscreen", monospace';
+        ctx.fillStyle = 'rgba(9,9,12,0.7)';
+        ctx.fillRect(vx + 8, vy + 8, 168, 20);
+        ctx.fillRect(vx + vw - 176, vy + 8, 168, 20);
+        ctx.fillStyle = '#93c5fd';
+        ctx.fillText('BUILD A · BASELINE', vx + 14, vy + 22);
+        ctx.fillStyle = regress ? '#fda4af' : '#86efac';
+        ctx.fillText('BUILD B · CANDIDATE', vx + vw - 170, vy + 22);
+      } else {
+        // manual eyeballing: flip between two UNALIGNED captures
+        const showB = Math.floor(time / 1.2) % 2 === 1;
+        const sd = Math.floor(time / 1.2);
+        const jx = (hash01(sd * 7 + 1) - 0.5) * 22;
+        const jy = (hash01(sd * 7 + 2) - 0.5) * 14;
+        const zs = 1 + (hash01(sd * 7 + 3) - 0.5) * 0.06;
+        ctx.save();
+        ctx.translate(vx + vw / 2 + (showB ? jx : 0), vy + vh / 2 + (showB ? jy : 0));
+        ctx.scale(showB ? zs : 1, showB ? zs : 1);
+        ctx.drawImage(showB ? B.c : A.c, -vw / 2, -vh / 2, vw, vh);
+        ctx.restore();
+        ctx.fillStyle = 'rgba(9,9,12,0.7)';
+        ctx.fillRect(vx + 8, vy + 8, 190, 20);
+        ctx.fillStyle = '#f5b82e';
+        ctx.font = '700 10px "Silkscreen", monospace';
+        ctx.fillText(`CAPTURE ${showB ? '②' : '①'} · NOT ALIGNED`, vx + 14, vy + 22);
+      }
+      ctx.restore();
+
+      ctx.strokeStyle = on && !xOn && regress ? '#f45b7a' : '#3a3a4a';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(vx, vy, vw, vh);
+
+      // wipe handle
+      if (on && !xOn) {
+        const sx = vx + vw * splitLocal;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(sx, vy);
+        ctx.lineTo(sx, vy + vh);
+        ctx.stroke();
+        const gy = vy + vh / 2;
+        ctx.fillStyle = dragging ? '#3b82f6' : '#ffffff';
+        ctx.fillRect(sx - 12, gy - 18, 24, 36);
+        ctx.fillStyle = '#09090c';
+        ctx.beginPath();
+        ctx.moveTo(sx - 8, gy);
+        ctx.lineTo(sx - 3, gy - 5);
+        ctx.lineTo(sx - 3, gy + 5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(sx + 8, gy);
+        ctx.lineTo(sx + 3, gy - 5);
+        ctx.lineTo(sx + 3, gy + 5);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // --- metrics + frame-time bars ---
+      const my = vy + vh + 16;
+      const psnrTxt = Number.isFinite(psnr) ? `${psnr.toFixed(1)} dB` : '∞ dB';
+      if (on) {
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.fillStyle = regress ? '#f45b7a' : '#34d399';
+        ctx.fillText(`PIXEL DIFF ${pixPct.toFixed(1)}%   MSE ${mse.toFixed(1)}   PSNR ${psnrTxt}`, vx, my + 6);
+        const barX = vx + 70;
+        const barW = vw - 70 - 200;
+        const rows: Array<{ label: string; ms: number; col: string }> = [
+          { label: 'BUILD A', ms: AB_FRAME_A, col: '#3b82f6' },
+          { label: 'BUILD B', ms: frameB, col: dFrame > 1 ? '#f45b7a' : '#34d399' },
+        ];
+        rows.forEach((r, i) => {
+          const ry = my + 18 + i * 26;
+          ctx.fillStyle = '#9896a0';
+          ctx.font = '700 9px "Silkscreen", monospace';
+          ctx.fillText(r.label, vx, ry + 12);
+          ctx.fillStyle = '#14141b';
+          ctx.fillRect(barX, ry, Math.max(40, barW), 16);
+          ctx.fillStyle = r.col;
+          ctx.fillRect(barX, ry, Math.max(40, barW) * Math.min(1, r.ms / 30), 16);
+          ctx.fillStyle = '#e6e4ec';
+          ctx.font = '700 11px "JetBrains Mono", monospace';
+          ctx.fillText(`${r.ms.toFixed(1)}ms`, barX + Math.max(40, barW) + 10, ry + 13);
+        });
+        ctx.strokeStyle = '#34d399';
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(barX + Math.max(40, barW) * (FRAME_BUDGET_MS / 30), my + 14);
+        ctx.lineTo(barX + Math.max(40, barW) * (FRAME_BUDGET_MS / 30), my + 18 + 26 + 18);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = regress ? '#f45b7a' : '#34d399';
+        ctx.font = '700 11px "Silkscreen", monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText(
+          `${dFrame >= 0 ? '+' : ''}${dFrame.toFixed(1)}ms ${regress ? 'REGRESSION' : 'PASS'}`,
+          vx + vw,
+          my + 18 + 26 + 13
+        );
+        ctx.textAlign = 'left';
+      } else {
+        ctx.fillStyle = '#f5b82e';
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.fillText('NO DIFF METRICS · NO ALIGNED CAMERA · NO FRAME-TIME PAIRING', vx, my + 6);
+        ctx.fillStyle = '#9896a0';
+        ctx.font = '500 12px "Space Grotesk", sans-serif';
+        ctx.fillText('Can you tell what changed between capture ① and ②? The camera nudges every time — a shadow or exposure drift hides in the noise.', vx, my + 30);
+      }
+
+      drawLabHeader(
+        ctx,
+        'SCENE · A/B CAPTURES',
+        on ? 'LOCKED DETERMINISTIC SPLIT-SCREEN' : 'MANUAL EYEBALL COMPARISON',
+        on
+          ? 'Same camera, same seed: drag the wipe handle, watch PSNR and frame time, or X-Ray the |A − B| × 8 heatmap.'
+          : 'Flipping between unaligned screenshots — subtle lighting, shadow and perf regressions go unnoticed.'
+      );
+
+      frame += 1;
+      if (frame % 6 === 0) {
+        report(
+          on
+            ? `DIFF ${pixPct.toFixed(1)}% · PSNR ${psnrTxt} · Δ${dFrame >= 0 ? '+' : ''}${dFrame.toFixed(1)}ms · ${regress ? 'REGRESSION' : 'PASS'}`
+            : 'EYEBALL · NO METRICS · QA STATUS UNKNOWN'
+        );
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointercancel', onUp);
+      canvas.style.cursor = 'default';
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
 export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
   switch (props.conceptId) {
     case 'percentile-frame-times-p99-1-lows':
@@ -5141,6 +6657,14 @@ export const ProfilerStage: React.FC<ProfilerStageProps> = (props) => {
       return <CacheLocalityLab {...props} />;
     case 'kill-switches-feature-flags':
       return <KillSwitchLab {...props} />;
+    case 'hlod':
+      return <HlodLab {...props} />;
+    case 'shader-precompilation-pipeline-cache':
+      return <PsoLab {...props} />;
+    case 'bandwidth-bound-fill-rate-bound':
+      return <FillBandwidthLab {...props} />;
+    case 'a-b-captures':
+      return <ABCapturesLab {...props} />;
     default:
       return <CullingLab {...props} />;
   }

@@ -1008,6 +1008,170 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <rect x="156" y="26" width="24" height="20" fill={accent} />
         </svg>
       )}
+
+      {/* Wave 5 · World 01 */}
+      {conceptId === 'juice' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="110" cy="36" r="14" fill={accent} className="thumb-burst" />
+          <polygon points="110,8 115,20 105,20" fill="#facc15" />
+          <polygon points="110,64 115,52 105,52" fill="#facc15" />
+          <polygon points="74,36 86,31 86,41" fill="#ffffff" />
+          <polygon points="146,36 134,31 134,41" fill="#ffffff" />
+          <circle cx="84" cy="18" r="3" fill="#facc15" />
+          <circle cx="140" cy="54" r="3.5" fill={accent} />
+          <circle cx="144" cy="18" r="2.5" fill="#ffffff" />
+        </svg>
+      )}
+
+      {conceptId === 'animation-principles-anticipation-follow-through-overshoot' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 32 48 Q 52 56 68 44 T 142 22 Q 164 14 176 28 Q 184 36 190 34" fill="none" stroke={accent} strokeWidth="2.4" />
+          <rect x="44" y="42" width="16" height="10" fill="#9896a0" opacity="0.6" />
+          <rect x="136" y="14" width="12" height="20" fill="#f4f2ee" transform="skewX(-14)" />
+          <rect x="178" y="24" width="14" height="16" fill={accent} opacity="0.85" />
+        </svg>
+      )}
+
+      {conceptId === 'inverse-kinematics-ik-foot-planting' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polyline points="24,58 106,58 106,42 196,42" fill="none" stroke="#3a3a4a" strokeWidth="2" />
+          <circle cx="106" cy="22" r="5" fill="#f4f2ee" />
+          <polyline points="102,26 88,42 90,56" fill="none" stroke={accent} strokeWidth="2.4" />
+          <polyline points="110,26 124,32 122,41" fill="none" stroke={accent} strokeWidth="2.4" />
+          <circle cx="90" cy="56" r="3" fill="#22c55e" />
+          <circle cx="122" cy="41" r="3" fill="#22c55e" />
+        </svg>
+      )}
+
+      {conceptId === 'signifiers' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="44" width="28" height="10" fill={accent} />
+          <polyline points="62,49 116,49 116,36 160,36" fill="none" stroke={accent} strokeWidth="2" strokeDasharray="4 3" />
+          <rect x="162" y="16" width="14" height="40" fill="#1c1c24" stroke="#22c55e" strokeWidth="2" />
+          <circle cx="169" cy="24" r="3" fill="#22c55e" />
+        </svg>
+      )}
+
+      {/* Wave 5 · World 02 */}
+      {conceptId === 'graceful-degradation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="14" width="38" height="44" fill={accent} opacity="0.9" />
+          <rect x="76" y="22" width="38" height="36" fill={accent} opacity="0.65" />
+          <rect x="124" y="32" width="38" height="26" fill={accent} opacity="0.4" />
+          <rect x="172" y="42" width="22" height="16" fill="#1c1c24" stroke={accent} strokeWidth="1.6" />
+        </svg>
+      )}
+
+      {conceptId === 'progressive-enhancement' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="32" y="46" width="156" height="12" fill={accent} opacity="0.95" />
+          <rect x="48" y="30" width="124" height="12" fill={accent} opacity="0.6" />
+          <rect x="68" y="14" width="84" height="12" fill={accent} opacity="0.32" stroke={accent} strokeWidth="1.2" />
+        </svg>
+      )}
+
+      {conceptId === 'gestalt-principles' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="16" width="76" height="40" fill="none" stroke={accent} strokeWidth="1.5" strokeDasharray="3 2" />
+          <rect x="36" y="24" width="24" height="10" fill={accent} />
+          <rect x="66" y="24" width="26" height="10" fill={accent} opacity="0.7" />
+          <rect x="36" y="38" width="56" height="10" fill="#23222b" />
+          <rect x="118" y="16" width="76" height="40" fill="none" stroke="#9896a0" strokeWidth="1.2" strokeDasharray="3 2" />
+          <circle cx="140" cy="36" r="8" fill="#f4f2ee" />
+          <circle cx="168" cy="36" r="8" fill="#f4f2ee" opacity="0.55" />
+        </svg>
+      )}
+
+      {conceptId === 'jitter-buffer' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[30, 38, 62, 69, 96].map((x, i) => (
+            <rect key={i} x={x} y="16" width="5" height="14" fill="#ef4444" opacity="0.85" />
+          ))}
+          <rect x="108" y="14" width="14" height="44" fill={accent} opacity="0.25" stroke={accent} strokeWidth="1.6" />
+          {[134, 150, 166, 182, 198].map((x, i) => (
+            <rect key={i} x={x} y="42" width="5" height="14" fill={accent} />
+          ))}
+        </svg>
+      )}
+
+      {/* Wave 5 · World 03 */}
+      {conceptId === 'ambient-occlusion-ssao-gtao-rtao' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="40" y="14" width="140" height="44" fill="#23222b" stroke="#3a3a4a" strokeWidth="1.4" />
+          <rect x="70" y="22" width="80" height="36" fill="#09090c" opacity="0.75" />
+          <rect x="82" y="28" width="56" height="30" fill={accent} opacity="0.35" stroke={accent} strokeWidth="1.5" />
+        </svg>
+      )}
+
+      {conceptId === 'planar-reflections' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="24" y1="38" x2="196" y2="38" stroke={accent} strokeWidth="1.8" />
+          <polygon points="110,12 90,34 130,34" fill="#f4f2ee" />
+          <polygon points="110,64 90,42 130,42" fill={accent} opacity="0.4" />
+        </svg>
+      )}
+
+      {conceptId === 'film-grain-sensor-noise' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="30" y="14" width="160" height="44" fill="#131318" stroke="#3a3a4a" strokeWidth="1.2" />
+          {[42, 58, 72, 86, 98, 114, 128, 144, 158, 174].map((x, i) => (
+            <g key={i}>
+              <rect x={x} y={20 + (i * 13) % 28} width="3" height="3" fill={accent} opacity={0.35 + (i % 3) * 0.25} />
+              <rect x={x + 6} y={24 + (i * 19) % 24} width="2" height="2" fill="#f4f2ee" opacity="0.5" />
+            </g>
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'thin-film-interference' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <defs>
+            <linearGradient id="thinFilmGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#06b6d4" />
+              <stop offset="45%" stopColor="#ec4899" />
+              <stop offset="80%" stopColor="#facc15" />
+              <stop offset="100%" stopColor="#22c55e" />
+            </linearGradient>
+          </defs>
+          <circle cx="110" cy="36" r="22" fill="url(#thinFilmGrad)" opacity="0.82" stroke="#ffffff" strokeWidth="1.6" />
+          <ellipse cx="102" cy="28" rx="6" ry="3" fill="#ffffff" opacity="0.7" transform="rotate(-25 102 28)" />
+        </svg>
+      )}
+
+      {/* Wave 5 · World 05 */}
+      {conceptId === 'hlod' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <rect key={i} x={28 + (i % 3) * 18} y={20 + Math.floor(i / 3) * 18} width="12" height="12" fill="#9896a0" />
+          ))}
+          <path d="M 94 36 L 118 36 M 112 31 L 118 36 L 112 41" stroke={accent} strokeWidth="2" fill="none" />
+          <rect x="128" y="18" width="60" height="36" fill={accent} opacity="0.3" stroke={accent} strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'shader-precompilation-pipeline-cache' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <rect key={i} x={32 + i * 32} y="24" width="24" height="24" fill={i < 4 ? '#22c55e' : accent} opacity={i < 4 ? 0.35 : 0.85} stroke={i < 4 ? '#22c55e' : accent} strokeWidth="1.6" />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'bandwidth-bound-fill-rate-bound' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="18" width="52" height="10" fill="#22c55e" />
+          <rect x="28" y="32" width="136" height="10" fill={accent} />
+          <rect x="28" y="46" width="164" height="10" fill="#ef4444" />
+        </svg>
+      )}
+
+      {conceptId === 'a-b-captures' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="32" y="14" width="76" height="44" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.4" />
+          <rect x="112" y="14" width="76" height="44" fill={accent} opacity="0.28" stroke={accent} strokeWidth="1.4" />
+          <line x1="110" y1="8" x2="110" y2="64" stroke="#ffffff" strokeWidth="2" />
+        </svg>
+      )}
     </div>
   );
 };

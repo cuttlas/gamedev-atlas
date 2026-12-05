@@ -1,6 +1,9 @@
-import type { Platform, Vec2, WorldSnapshot } from './api';
+import { DEFAULT_LEG_REACH, solveFootRig, type Platform, type Vec2, type WorldSnapshot } from './api';
 import { WORLD_HEIGHT, type SceneDef } from './level';
 import type { PlatformerSim } from './sim';
+
+const ANIM_ID = 'animation-principles-anticipation-follow-through-overshoot';
+const FOOT_IK_ID = 'inverse-kinematics-ik-foot-planting';
 
 /** Solid hillside polygon + glowing top trim for slope scenes. */
 function drawTerrain(ctx: CanvasRenderingContext2D, terrain: Vec2[], camX: number, viewW: number) {
@@ -310,6 +313,143 @@ function drawSpikes(ctx: CanvasRenderingContext2D, x: number, y: number, w: numb
   ctx.restore();
 }
 
+/** Collectable arcade coins. Sterile (Juice OFF) = dull static boxes; otherwise spinning gold coins with a glow. */
+function drawCoins(ctx: CanvasRenderingContext2D, world: WorldSnapshot, sterile: boolean) {
+  for (const c of world.coins) {
+    if (c.collected) continue;
+    if (sterile) {
+      ctx.fillStyle = '#8F8460';
+      ctx.fillRect(c.x - c.r, c.y - c.r, c.r * 2, c.r * 2);
+      ctx.strokeStyle = '#050507';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(c.x - c.r, c.y - c.r, c.r * 2, c.r * 2);
+      continue;
+    }
+    const bob = Math.sin(c.age * 3 + c.id) * 2;
+    const w = Math.max(2.5, c.r * Math.abs(Math.cos(c.age * 5 + c.id)));
+    const glow = ctx.createRadialGradient(c.x, c.y + bob, 1, c.x, c.y + bob, c.r * 2.4);
+    glow.addColorStop(0, 'rgba(255, 212, 38, 0.35)');
+    glow.addColorStop(1, 'rgba(255, 212, 38, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(c.x - c.r * 2.4, c.y + bob - c.r * 2.4, c.r * 4.8, c.r * 4.8);
+    ctx.fillStyle = '#FFD426';
+    ctx.fillRect(c.x - w, c.y + bob - c.r, w * 2, c.r * 2);
+    ctx.fillStyle = '#FFF1B8';
+    ctx.fillRect(c.x - w + 1.5, c.y + bob - c.r + 1.5, Math.max(1, w * 0.6), c.r * 2 - 3);
+    ctx.strokeStyle = '#050507';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(c.x - w, c.y + bob - c.r, w * 2, c.r * 2);
+  }
+}
+
+/** Signifiers room, OFF baseline: a grey slab and a grey wall with nothing to connect them. */
+function drawSignifiersBase(ctx: CanvasRenderingContext2D, scene: SceneDef) {
+  const pz = scene.puzzle;
+  if (!pz) return;
+  ctx.fillStyle = GREY_FILL;
+  ctx.fillRect(pz.plate.x, pz.plate.y, pz.plate.w, pz.plate.h);
+  ctx.strokeStyle = '#050507';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(pz.plate.x, pz.plate.y, pz.plate.w, pz.plate.h);
+  for (const pl of scene.platforms) {
+    if (pl.role === 'gate' && pl.x >= 0) drawGreyBlock(ctx, pl.x, pl.y, pl.w, pl.h, 1);
+  }
+}
+
+/** Runway ticks + zone captions for the Animation Principles course. */
+function drawAnimCourse(ctx: CanvasRenderingContext2D) {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.lineWidth = 2;
+  for (let x = 120; x <= 700; x += 40) {
+    ctx.beginPath();
+    ctx.moveTo(x, 438);
+    ctx.lineTo(x, x % 120 === 0 ? 454 : 446);
+    ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(218, 228, 255, 0.5)';
+  ctx.font = '700 10px "Silkscreen", monospace';
+  ctx.fillText('RUNWAY →', 120, 476);
+  ctx.fillText('STRIKE PLINTH', 770, 476);
+  ctx.fillText('LANDING PAD', 1040, 476);
+  ctx.restore();
+}
+
+/** Hero with an articulated 2-bone left/right leg rig (hip → knee → ankle) solved by `solveFootRig`. */
+function drawLeggedHero(
+  ctx: CanvasRenderingContext2D,
+  world: WorldSnapshot,
+  blend: number,
+  reach: number,
+  pelvis: number,
+  dyL: number,
+  dyR: number
+) {
+  const p = world.player;
+  const rig = solveFootRig(p, reach, blend, pelvis, dyL, dyR);
+  const cx = p.x + p.w / 2;
+  const topY = rig.pelvisY - rig.torsoH;
+  const runBob = p.grounded && Math.abs(p.vx) > 25 ? Math.sin(world.time * 22) * 1.2 : 0;
+
+  // Back leg first (darker), then the front leg
+  const leg = (l: typeof rig.left, fill: string) => {
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#070914';
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(l.hip.x, l.hip.y);
+    ctx.lineTo(l.knee.x, l.knee.y);
+    ctx.lineTo(l.foot.x, l.foot.y);
+    ctx.stroke();
+    ctx.strokeStyle = fill;
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    // Boot
+    const bx = l.foot.x - 4.5 + (p.facing === 1 ? 1.5 : -1.5);
+    ctx.fillStyle = '#FF3366';
+    ctx.fillRect(bx, l.foot.y - 3, 9, 4);
+    ctx.strokeStyle = '#070914';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(bx, l.foot.y - 3, 9, 4);
+  };
+  leg(p.facing === 1 ? rig.left : rig.right, '#B8AA96');
+  leg(p.facing === 1 ? rig.right : rig.left, '#FAF6E8');
+
+  // Scarf tail
+  const tailDir = -p.facing;
+  const flutter = Math.sin(world.time * 18) * 3;
+  const ext = Math.min(10, Math.abs(p.vx) * 0.03);
+  ctx.fillStyle = '#FF3366';
+  ctx.strokeStyle = '#070914';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cx + tailDir * 8, topY + 23 + runBob);
+  ctx.lineTo(cx + tailDir * (20 + ext), topY + 21 + flutter);
+  ctx.lineTo(cx + tailDir * (18 + ext), topY + 29 + flutter);
+  ctx.lineTo(cx + tailDir * 6, topY + 29 + runBob);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Torso (rides the pelvis)
+  const th = Math.max(8, rig.torsoH + 3);
+  ctx.fillStyle = '#FAF6E8';
+  ctx.strokeStyle = '#070914';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(cx - p.w / 2, topY + runBob, p.w, th - runBob, 5);
+  ctx.fill();
+  ctx.stroke();
+  const eyeX = p.facing === 1 ? 1 : -13;
+  ctx.fillStyle = '#0D1026';
+  ctx.fillRect(cx + eyeX, topY + 7 + runBob, 12, 9);
+  ctx.fillStyle = '#00E5FF';
+  ctx.fillRect(cx + eyeX + (p.facing === 1 ? 6 : 2), topY + 10 + runBob, 4, 4);
+  ctx.fillStyle = '#FF3366';
+  ctx.fillRect(cx - p.w / 2 + 1, topY + 18 + runBob, p.w - 2, 5);
+}
+
 export interface RenderOptions {
   width: number;
   height: number;
@@ -328,6 +468,9 @@ export function renderPlatformer(
   const { world, scene } = sim;
   const scaleY = height / WORLD_HEIGHT;
   const viewWorldW = width / scaleY;
+  // Juice OFF = sterile (no flash / wobble / squash / particles); Anim Principles OFF = rigid pose snapping
+  const sterile = !!scene.sterileUnless && !sim.runtimes.get(scene.sterileUnless)?.enabled;
+  const rigid = sterile || (scene.id === ANIM_ID && !sim.runtimes.get(ANIM_ID)?.enabled);
 
   ctx.save();
 
@@ -509,6 +652,9 @@ export function renderPlatformer(
     drawAffordanceElements(ctx, scene, world, clarity);
   }
 
+  if (scene.id === 'signifiers') drawSignifiersBase(ctx, scene);
+  if (scene.id === ANIM_ID) drawAnimCourse(ctx);
+
   drawPulse(ctx, scene, world);
 
   // Crates (juicy stylized arcade crates!)
@@ -522,21 +668,21 @@ export function renderPlatformer(
       continue;
     }
     ctx.save();
-    ctx.translate(c.x + c.w / 2 + c.wobble, c.y + c.h / 2);
+    ctx.translate(c.x + c.w / 2 + (sterile ? 0 : c.wobble), c.y + c.h / 2);
     // Hard drop shadow
     ctx.fillStyle = 'rgba(0,0,0,0.45)';
     ctx.fillRect(-c.w / 2 + 4, -c.h / 2 + 4, c.w, c.h);
 
     // Crate body
-    ctx.fillStyle = c.hitFlash > 0 ? '#FFFFFF' : c.hp < c.maxHp ? '#D97706' : '#F59E0B';
+    ctx.fillStyle = (c.hitFlash > 0 && !sterile) ? '#FFFFFF' : c.hp < c.maxHp ? '#D97706' : '#F59E0B';
     ctx.fillRect(-c.w / 2, -c.h / 2, c.w, c.h);
 
     // Inner recessed panel
-    ctx.fillStyle = c.hitFlash > 0 ? '#FFFFFF' : c.hp < c.maxHp ? '#B45309' : '#D97706';
+    ctx.fillStyle = (c.hitFlash > 0 && !sterile) ? '#FFFFFF' : c.hp < c.maxHp ? '#B45309' : '#D97706';
     ctx.fillRect(-c.w / 2 + 5, -c.h / 2 + 5, c.w - 10, c.h - 10);
 
     // Diagonal wood brace
-    ctx.strokeStyle = c.hitFlash > 0 ? '#FFF' : '#FFD426';
+    ctx.strokeStyle = (c.hitFlash > 0 && !sterile) ? '#FFF' : '#FFD426';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.moveTo(-c.w / 2 + 6, -c.h / 2 + 6);
@@ -563,13 +709,13 @@ export function renderPlatformer(
     ctx.fillRect(-20, -8, 40, 8);
     ctx.strokeRect(-20, -8, 40, 8);
 
-    ctx.rotate(d.tilt * 0.24);
+    ctx.rotate((sterile ? 0 : d.tilt) * 0.24);
     ctx.fillStyle = '#94A3B8';
     ctx.fillRect(-4, -56, 8, 50);
     ctx.strokeRect(-4, -56, 8, 50);
 
     // Torso
-    ctx.fillStyle = d.hitFlash > 0 ? '#FFFFFF' : '#FAF6E8';
+    ctx.fillStyle = (d.hitFlash > 0 && !sterile) ? '#FFFFFF' : '#FAF6E8';
     ctx.fillRect(-15, -52, 30, 32);
     ctx.strokeRect(-15, -52, 30, 32);
 
@@ -588,13 +734,15 @@ export function renderPlatformer(
     ctx.fill();
 
     // Head
-    ctx.fillStyle = d.hitFlash > 0 ? '#FFFFFF' : '#FFD426';
+    ctx.fillStyle = (d.hitFlash > 0 && !sterile) ? '#FFFFFF' : '#FFD426';
     ctx.beginPath();
     ctx.arc(0, -62, 11, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.restore();
   }
+
+  if (world.coins.length > 0) drawCoins(ctx, world, sterile);
 
   // Crisp square arcade particles
   for (const pt of world.particles) {
@@ -611,7 +759,42 @@ export function renderPlatformer(
   // Expressive Hero Character (Cyber-Runner / Celeste-inspired!)
   const p = world.player;
   const s = sim.getSpriteScale();
-  const runBob = p.grounded && Math.abs(p.vx) > 25 ? Math.sin(world.time * 22) * 2.2 : 0;
+  const runBob = !rigid && p.grounded && Math.abs(p.vx) > 25 ? Math.sin(world.time * 22) * 2.2 : 0;
+
+  // Concept-owned hero rigs (Anim Principles ON) and the legged Foot IK hero replace the default sprite
+  let heroDone = false;
+  for (const rt of sim.runtimes.values()) {
+    if (!rt.enabled || !rt.module.renderHero) continue;
+    if (soloId && rt.module.id !== soloId) continue;
+    ctx.save();
+    const handled = rt.module.renderHero(ctx, {
+      enabled: true,
+      params: rt.params,
+      state: rt.state,
+      world,
+      rng: () => 0.5,
+    });
+    ctx.restore();
+    heroDone = heroDone || handled;
+  }
+  if (!heroDone && scene.id === FOOT_IK_ID) {
+    const rt = sim.runtimes.get(FOOT_IK_ID);
+    const on = !!rt?.enabled;
+    const st = (rt?.state ?? {}) as { pelvis?: number; dyL?: number; dyR?: number };
+    ctx.save();
+    drawLeggedHero(
+      ctx,
+      world,
+      on ? (rt?.params.blend ?? 100) / 100 : 0,
+      on ? (rt?.params.reach ?? DEFAULT_LEG_REACH) : DEFAULT_LEG_REACH,
+      on ? (st.pelvis ?? 0) : 0,
+      on ? (st.dyL ?? 0) : 0,
+      on ? (st.dyR ?? 0) : 0
+    );
+    ctx.restore();
+    heroDone = true;
+  }
+  if (!heroDone) {
 
   ctx.save();
   ctx.translate(p.x + p.w / 2, p.y + p.h + p.stepVisualY);
@@ -620,7 +803,7 @@ export function renderPlatformer(
   ctx.scale(s.x, s.y);
 
   // Ground shadow
-  if (p.grounded) {
+  if (p.grounded && !sterile) {
     ctx.fillStyle = 'rgba(7, 9, 20, 0.55)';
     ctx.beginPath();
     ctx.ellipse(0, 1, p.w * 0.65, 4.5, 0, 0, Math.PI * 2);
@@ -629,14 +812,15 @@ export function renderPlatformer(
 
   // Flowing scarf tail behind the hero
   const tailDir = -p.facing;
-  const flutter = Math.sin(world.time * 18) * 3;
+  const flutter = rigid ? 0 : Math.sin(world.time * 18) * 3;
+  const tailExt = rigid ? 0 : Math.min(10, Math.abs(p.vx) * 0.03);
   ctx.fillStyle = '#FF3366';
   ctx.strokeStyle = '#070914';
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(tailDir * 8, -p.h + 23 + runBob);
-  ctx.lineTo(tailDir * (20 + Math.min(10, Math.abs(p.vx) * 0.03)), -p.h + 21 + flutter);
-  ctx.lineTo(tailDir * (18 + Math.min(10, Math.abs(p.vx) * 0.03)), -p.h + 29 + flutter);
+  ctx.lineTo(tailDir * (20 + tailExt), -p.h + 21 + flutter);
+  ctx.lineTo(tailDir * (18 + tailExt), -p.h + 29 + flutter);
   ctx.lineTo(tailDir * 6, -p.h + 29 + runBob);
   ctx.closePath();
   ctx.fill();
@@ -662,6 +846,7 @@ export function renderPlatformer(
   ctx.fillStyle = '#FF3366';
   ctx.fillRect(-p.w / 2 + 1, -p.h + 21 + runBob, p.w - 2, 6);
   ctx.restore();
+  }
 
   // Neon Energy Slash Arc
   if (p.attackTimer > 0) {
@@ -687,6 +872,15 @@ export function renderPlatformer(
     ctx.restore();
   }
 
+  // Always-on world-space concept layers (popups, signifiers, beams) — independent of X-Ray
+  for (const rt of sim.runtimes.values()) {
+    if (!rt.enabled || !rt.module.renderWorld) continue;
+    if (soloId && rt.module.id !== soloId) continue;
+    ctx.save();
+    rt.module.renderWorld(ctx, { enabled: true, params: rt.params, state: rt.state, world, rng: () => 0.5 });
+    ctx.restore();
+  }
+
   // Per-concept X-Ray overlays
   if (xray) {
     for (const rt of sim.runtimes.values()) {
@@ -694,6 +888,7 @@ export function renderPlatformer(
       if (soloId && rt.module.id !== soloId) continue;
       ctx.save();
       rt.module.renderXray(ctx, {
+        enabled: true,
         params: rt.params,
         state: rt.state,
         world,
@@ -713,7 +908,7 @@ export function renderPlatformer(
     ctx.save();
     rt.module.renderOverlay(
       ctx,
-      { params: rt.params, state: rt.state, world, rng: () => 0.5 },
+      { enabled: true, params: rt.params, state: rt.state, world, rng: () => 0.5 },
       { width, height, scale: scaleY, camX, camY }
     );
     ctx.restore();

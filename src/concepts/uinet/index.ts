@@ -579,6 +579,142 @@ export const BUILT_UINET_CONCEPTS: UiNetConceptModule[] = [
         'Begin async streaming of the next zone the moment the player commits to the transition, play an interactive airlock/elevator sequence at least as long as the expected stream, and only open the doors when every required chunk reports ready.',
     },
   },
+  {
+    id: 'graceful-degradation',
+    shortName: 'Graceful Degrade',
+    category: 'responsiveness',
+    color: '#84CC16',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'bandwidth',
+        label: 'Connection Bandwidth',
+        min: 0.1,
+        max: 25,
+        step: 0.1,
+        defaultValue: 1.5,
+        unit: 'Mbps',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'When the connection tanks, the lobby simply gets plainer — the live feed becomes a pixelated preview, then a static card, then text — but you can always Ready Up and swap your loadout. Without it, the whole screen dies into a spinning error wall.',
+      whyItWorks:
+        'Every feature is assigned a bandwidth budget and a cheaper substitute. As measured throughput falls through each threshold the UI sheds the most expensive feature first (HD stream, then live telemetry, then the canvas preview) while the core action path costs ~0 Mbps and stays alive. A fragile design treats the rich feature as a hard dependency, so one missed threshold blocks everything.',
+      tryThis:
+        'Leave Graceful Degradation OFF at the default 1.5 Mbps — the panel is walled off and even Ready Up is dead. Switch it ON, drag Bandwidth from 25 down to 0.1 Mbps, and hit Simulate Outage. Enable X-Ray to see the tier ladder and the feature-shedding checklist.',
+      examples: ['Fortnite / Apex lobbies on weak Wi-Fi', 'Steam Deck offline mode', 'Destiny 2 Director fallback', 'Twitch low-bandwidth player'],
+      promptTip:
+        'Define capability tiers keyed to measured bandwidth (e.g. HD stream > 8 Mbps, low-res canvas > 2.5, static card > 0.6, text queue below), shed the most expensive feature first with hysteresis, and keep core actions like Ready Up and loadout selection independent of every network-dependent widget.',
+    },
+  },
+  {
+    id: 'progressive-enhancement',
+    shortName: 'Prog Enhance',
+    category: 'responsiveness',
+    color: '#84CC16',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'speed',
+        label: 'Load Speed',
+        min: 0.5,
+        max: 4,
+        step: 0.5,
+        defaultValue: 1,
+        unit: '×',
+      },
+      {
+        id: 'tierCap',
+        label: 'Tier Cap',
+        min: 0,
+        max: 2,
+        step: 1,
+        defaultValue: 2,
+        unit: '',
+        detents: [0, 1, 2],
+        format: (v: number) => (v < 0.5 ? 'T0 Core' : v < 1.5 ? 'T1 Styled+Filter' : 'T2 Live Ping'),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The server list is usable the instant the page appears — you can already click Join Match — then search and sort quietly appear, then live ping sparklines fade in, all without anything you did being reset.',
+      whyItWorks:
+        'Layer the experience: a server-rendered core that works with zero JavaScript, an interactive layer that upgrades it in place when its script lands, and a rich telemetry layer on top when the heavy bundle finally arrives. Time-to-interactive equals the core\'s arrival (0 ms) instead of the slowest bundle. An all-or-nothing SPA shows a blank skeleton until every script finishes.',
+      tryThis:
+        'Press Reload App with Progressive Enhancement OFF and try to click anything while the skeleton shimmers. Turn it ON, Reload again, and click Join Match immediately — then type in the search box the moment it appears. Slow the Load Speed to 0.5× and open X-Ray to compare TTI.',
+      examples: ['Steam Store pages', 'Battle.net launcher news feed', 'Wikipedia-style server-rendered pages', 'GOG Galaxy library'],
+      promptTip:
+        'Ship the server list as plain server-rendered HTML with working Join links, then hydrate search/sort in place from a small script and lazy-load the charting bundle — preserve selection and typed input across each upgrade and never gate the core action on the heaviest script.',
+    },
+  },
+  {
+    id: 'gestalt-principles',
+    shortName: 'Gestalt UI',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'grouping',
+        label: 'Grouping Strength',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 100,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The HUD stops being sixteen identical tiles and reads as four clear families — vitals, weapon, buffs, quest — so a Shield buff or Low Ammo warning jumps out in a glance instead of a hunt.',
+      whyItWorks:
+        'The brain groups by Proximity (close things belong together), Similarity (shared color and glyph), Common Region (an enclosing border) and Figure-Ground (an element that pops from its backdrop). Tight gaps inside groups and wide gaps between them, consistent color per family, a crisp container and a high-contrast danger state turn 16 items into 4 chunks.',
+      tryThis:
+        'Hit Start Scan with Gestalt OFF and find Shield Buff and Low Ammo in the uniform gray grid, then switch it ON and repeat. Drag Grouping Strength from 100% down to 0% and watch the spacing ratio collapse. Enable X-Ray to see each Gestalt law outlined.',
+      examples: ['Diablo / Path of Exile HUDs', 'Overwatch hero panel', 'Destiny 2 loadout screen', 'Dark Souls inventory'],
+      promptTip:
+        'Design the HUD in families: keep intra-group gaps around 3–4px and inter-group gaps 8× larger, give each family one color and glyph language, wrap groups in a bordered container, and reserve a single high-contrast accent for urgent states like low ammo.',
+    },
+  },
+  {
+    id: 'jitter-buffer',
+    shortName: 'Jitter Buffer',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'jitter',
+        label: 'Network Jitter',
+        min: 0,
+        max: 120,
+        step: 5,
+        defaultValue: 55,
+        unit: 'ms',
+      },
+      {
+        id: 'depth',
+        label: 'Buffer Depth',
+        min: 20,
+        max: 160,
+        step: 10,
+        defaultValue: 80,
+        unit: 'ms',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The drone moves with steady, even velocity even though its packets arrive in clumps — in exchange it is always a fixed beat behind. Without the buffer it lurches, freezes and bursts forward.',
+      whyItWorks:
+        'Packets are sent every 33 ms but arrive at uneven times. A jitter buffer holds each packet until its scheduled playout time (send time + base latency + depth) and releases them on a perfectly even clock, trading a fixed added delay for smooth playback. A packet that arrives after its playout slot is too late and gets dropped; the gap is concealed by extrapolating.',
+      tryThis:
+        'With Jitter Buffer OFF, raise Network Jitter to 80–120 ms and watch the red stutter trail. Turn it ON. Then drop Buffer Depth below the jitter and watch Late Drops climb, or raise it and feel the added delay. Enable X-Ray for the arrival-vs-playout timeline.',
+      examples: ['VoIP / Discord voice', 'Valorant & CS2 snapshot buffering', 'Rocket League input buffering', 'Twitch / game-streaming playback'],
+      promptTip:
+        'Queue incoming state packets by sequence number, play them out on a fixed 1/30 s cadence at (sendTime + baseLatency + bufferDepth), drop or conceal packets that miss their slot, and size the depth from measured jitter (e.g. a high percentile of recent arrival variance) rather than a constant.',
+    },
+  },
 ];
 
 export const BUILT_UINET_MAP = new Map<string, UiNetConceptModule>(

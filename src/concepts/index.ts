@@ -3,6 +3,7 @@ import { accelerationCurvesConcept } from './accelerationCurves';
 import { affordanceConcept } from './affordance';
 import { airControlConcept } from './airControl';
 import { animationCancellingConcept } from './animationCancelling';
+import { animPrinciplesConcept } from './animPrinciples';
 import { apexHangConcept } from './apexHang';
 import { cameraDampingConcept } from './cameraDamping';
 import { cameraLookAheadConcept } from './cameraLookAhead';
@@ -11,13 +12,16 @@ import { coyoteTimeConcept } from './coyoteTime';
 import { decelerationFrictionConcept } from './decelerationCurves';
 import { easingCurvesConcept } from './easingCurves';
 import { fastFallConcept } from './fastFall';
+import { footIkConcept } from './footIk';
 import { hitstopConcept } from './hitstop';
 import { impactFrameConcept } from './impactFrame';
 import { inputBufferingConcept } from './inputBuffering';
 import { jumpBufferingConcept } from './jumpBuffering';
+import { juiceConcept } from './juice';
 import { ledgeForgivenessConcept } from './ledgeForgiveness';
 import { screenShakeConcept } from './screenShake';
 import { sfxVariationConcept } from './sfxVariation';
+import { signifiersConcept } from './signifiers';
 import { slopeHandlingConcept } from './slopeHandling';
 import { squashAndStretchConcept } from './squashAndStretch';
 import { stepUpConcept } from './stepUp';
@@ -47,6 +51,10 @@ export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   animationCancellingConcept,
   slopeHandlingConcept,
   affordanceConcept,
+  juiceConcept,
+  animPrinciplesConcept,
+  footIkConcept,
+  signifiersConcept,
 ];
 
 export const BUILT_CONCEPT_MAP = new Map<string, PlatformerConceptModule<any>>(

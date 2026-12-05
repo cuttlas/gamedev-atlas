@@ -530,6 +530,94 @@ export const BUILT_PROFILER_CONCEPTS: ProfilerConceptModule[] = [
         'Wrap every risky subsystem in a runtime feature flag read from cached remote config (with a safe local default), roll new builds out to a canary cohort first, and add a one-click kill switch that bypasses the code path without redeploying.',
     },
   },
+  {
+    id: 'hlod',
+    shortName: 'HLOD',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'camDist', label: 'Camera Distance', min: 20, max: 300, step: 5, defaultValue: 175, unit: 'm' },
+      { id: 'mergeDist', label: 'HLOD Merge Distance', min: 60, max: 220, step: 5, defaultValue: 110, unit: 'm' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'A whole district of 300+ roofs, walls, windows, fences and lamps shrinks to a handful of draws on the horizon — the frame time collapses, yet walking up to a block brings every window and fence post back with no visible pop.',
+      whyItWorks:
+        'LOD helps one mesh at a time, but 50 tiny props per block still cost 50 draw calls and CPU submission each, even when the whole block covers a few pixels. Hierarchical LOD pre-merges each cluster of props into one baked proxy mesh + atlas material (~15% of the triangles) and swaps it in once the cluster passes a distance threshold: 300 calls become 6, and the triangle load drops ~85%, with hysteresis so blocks never flicker at the boundary.',
+      tryThis:
+        'With HLOD OFF, drag Camera Distance out to 300m: the town shrinks to a postage stamp but still burns 300 draw calls. Flip HLOD ON — each block swaps to a single proxy as it crosses the Merge Distance. Slide Merge Distance down to 60m to merge earlier, then turn X-Ray on to see per-block hulls and INDIVIDUAL (50 calls) vs HLOD PROXY (1 call) badges.',
+      examples: ['Unreal Engine HLOD / World Partition', 'Unity Scene Merge / Simplygon', 'Cities: Skylines distant districts', 'Flight Simulator photogrammetry tiles'],
+      promptTip:
+        'Group static props into spatial clusters, bake each cluster into one merged proxy mesh with a shared atlas material (~15% triangles), swap to the proxy beyond a per-cluster distance with a few metres of hysteresis, and keep full-detail meshes for close range.',
+    },
+  },
+  {
+    id: 'shader-precompilation-pipeline-cache',
+    shortName: 'PSO Cache',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'warmth', label: 'Cache Warmth', min: 0, max: 100, step: 5, defaultValue: 100, unit: '%' },
+      { id: 'compileMs', label: 'Compile Cost', min: 60, max: 200, step: 10, defaultValue: 120, unit: 'ms' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The first time a fire, lightning or portal effect appears the whole game freezes for a split second — then never again. With a warm shader cache that hitch simply does not exist, even on the very first encounter.',
+      whyItWorks:
+        'Modern APIs (DX12, Vulkan, Metal) bake shaders + render state into immutable Pipeline State Objects. If a draw needs a PSO the driver has never built, it compiles synchronously on the render thread — tens to hundreds of ms in the middle of a frame. Gathering PSOs offline and precompiling them during load / behind a loading screen (or shipping a driver pipeline cache) turns each first-use into a cache hit at a flat 16.6ms.',
+      tryThis:
+        'With Precompile OFF, press Spawn Next Effect six times (or wait for the auto-encounters) and watch a red hitch spike freeze the scene for every new VFX. Turn it ON at 100% Cache Warmth: the same effects run flat at 16.6ms. Drop Warmth to 50% to see half the shaders stall, push Compile Cost to 200ms, and use X-Ray for the live PSO table.',
+      examples: ['Unreal Engine PSO Precaching / bundled PSO cache', 'Steam Shader Pre-Caching (Vulkan/Proton)', 'Metal Binary Archives', 'Elden Ring & Jedi Survivor shader stutter fixes'],
+      promptTip:
+        'Record every PSO permutation a play-through touches, ship the list, and precompile it on a worker thread during loading (or persist a driver pipeline cache) so no draw ever triggers a synchronous compile in the render loop; log any runtime compile as a stall.',
+    },
+  },
+  {
+    id: 'bandwidth-bound-fill-rate-bound',
+    shortName: 'Fill & Bandwidth',
+    category: 'performance',
+    color: '#3B82F6',
+    stage: 'profiler',
+    params: [
+      { id: 'res', label: 'Resolution Scale', min: 50, max: 200, step: 10, defaultValue: 150, unit: '%' },
+      { id: 'layers', label: 'Alpha Layers', min: 1, max: 8, step: 1, defaultValue: 6, unit: '' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'The frame crawls at ~30fps even though the shader math is trivial — the GPU is idle on ALU but drowning in pixel writes and texture traffic. Trim the quads and compress the textures and it snaps back to 60fps.',
+      whyItWorks:
+        'A GPU frame is limited by its slowest stage. Full-screen translucent quads force the ROPs to blend every fragment (read + write the framebuffer) and stream uncompressed textures from VRAM: fragments = pixels × layers × coverage, bytes = fragments × bytes/fragment. At 150% resolution with 6 layers that is ~28M fragments and ~500MB per frame — far past the fill-rate and bandwidth budgets — while the ALUs sit at ~28%. Tight cutout meshes cut coverage, block-compressed textures with a mip bias cut bytes, and resolution scaling cuts pixels.',
+      tryThis:
+        'With Optimize OFF, watch the ROPs and VRAM gauges slam past 100% while Shader ALU stays low. Drag Alpha Layers to 1 and Resolution Scale to 50% to see them fall back. Flip Optimize ON to restore 60fps, then turn X-Ray on for the per-pixel overdraw heat map and exact GB/s and GPix/s readouts.',
+      examples: ['Mobile GPUs (Mali / Adreno) with particle smoke', 'Unreal Quad Overdraw & GPU Visualizer', 'Console 4K particle budgets', 'Alpha-tested foliage with tight cutout cards'],
+      promptTip:
+        'Profile per GPU stage before optimizing: if ROPs/VRAM are saturated while ALU idles, shrink fragment count (tight cutout geometry, fewer layers, lower res for particles) and bytes per fragment (BC7/ASTC textures, mip bias, 16-bit targets) instead of simplifying shaders.',
+    },
+  },
+  {
+    id: 'a-b-captures',
+    shortName: 'A/B Captures',
+    category: 'production',
+    color: '#F43F5E',
+    stage: 'profiler',
+    params: [
+      { id: 'drift', label: 'Candidate Drift', min: 0, max: 100, step: 5, defaultValue: 45, unit: '%' },
+      { id: 'split', label: 'Split Position', min: 10, max: 90, step: 5, defaultValue: 50, unit: '%' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Subtle lighting, shadow-bias and performance regressions that you would never spot flipping between two screenshots leap out instantly in an aligned swipe, a PSNR number and a glowing diff heat map.',
+      whyItWorks:
+        'Human eyes are poor at comparing frames across time, and any camera or seed difference hides real changes. A deterministic capture (fixed camera, fixed seed, fixed time step) renders Build A and Build B identically except for the change under test, so a per-pixel diff |A − B| is meaningful: MSE → PSNR = 10·log10(255²/MSE) quantifies drift, amplifying the diff ×8 reveals 2% regressions, and pairing frame-time captures flags perf regressions at the same time.',
+      tryThis:
+        'With Locked Capture OFF, watch the unaligned frames flip and try to spot what changed. Turn it ON and drag the split handle across the canvas (or the Split Position slider) to wipe between Build A and Build B, then raise Candidate Drift and watch PSNR fall and the frame-time bars show REGRESSION. X-Ray shows the amplified |A − B| × 8 heat map.',
+      examples: ['Unreal Automation Screenshot Comparison', 'Unity Test Framework graphics tests', 'Perforce / Jenkins nightly golden-image diffs', 'RenderDoc & PIX frame capture diffing'],
+      promptTip:
+        'Render both builds from a fixed camera, seed and fixed timestep, save lossless captures, then diff them in CI: compute MSE / PSNR plus a ×8 amplified |A − B| heat map, and fail the build when pixel diff or frame-time delta exceeds a budget.',
+    },
+  },
 ];
 
 export const BUILT_PROFILER_MAP = new Map<string, ProfilerConceptModule>(

@@ -2,6 +2,7 @@ import { soundEngine } from '../../engine/audio';
 import type { PedalConfig, SimInput } from '../../engine/types';
 import {
   ATTACK_IDLE_AGE,
+  FOOT_DX,
   PLATFORMER_PHYSICS,
   attackPhaseOf,
   platformPhase,
@@ -143,6 +144,12 @@ export class PlatformerSim {
       dangerZones: this.scene.dangerZones ?? [],
       pulse: null,
       interactions: { spring: 0, barrier: 0, spikes: 0 },
+      coins: this.scene.createCoins?.() ?? [],
+      coinsCollected: 0,
+      footProbe: null,
+      puzzle: this.scene.puzzle
+        ? { plateDown: false, open: false, openTimer: 0, presses: 0, goals: 0, inGoal: false }
+        : null,
       camera: {
         x: 0,
         y: 0,
@@ -202,6 +209,7 @@ export class PlatformerSim {
 
   private makeCtx(rt: ActivePedalRuntime): ConceptRuntimeContext<any> {
     return {
+      enabled: rt.enabled,
       params: rt.params,
       state: rt.state,
       world: this.world,
@@ -357,7 +365,14 @@ export class PlatformerSim {
     return rt.module.getReadout(this.makeCtx(rt));
   }
 
+  /** Juice scene OFF baseline: no particles, no default SFX, no flash/wobble (the dry, sterile feel). */
+  private sterile(): boolean {
+    const gate = this.scene.sterileUnless;
+    return !!gate && !this.runtimes.get(gate)?.enabled;
+  }
+
   private spawnParticles(x: number, y: number, color: string, count: number, speed = 180) {
+    if (this.sterile()) return;
     for (let i = 0; i < count; i++) {
       const angle = this.rng() * Math.PI * 2;
       const mag = (0.35 + this.rng() * 0.75) * speed;
@@ -467,7 +482,7 @@ export class PlatformerSim {
     // Slope scenes: the solver (when a concept enables it) integrates speed along the surface tangent;
     // otherwise the naive path runs — plain axis-aligned stepping with no friction on slopes.
     const terrain = this.scene.terrain;
-    const solver = terrain ? this.runSlopeSolver() : null;
+    const solver = terrain ? (this.runSlopeSolver() ?? this.scene.baseSlopeSolver ?? null) : null;
     let tangentLocked = false;
     if (terrain && p.grounded && p.onTerrain) {
       if (solver) {
@@ -515,7 +530,7 @@ export class PlatformerSim {
         y: p.y + p.h,
       });
       this.spawnParticles(p.x + p.w / 2, p.y + p.h, '#D6C7B2', 5, 95);
-      if (this.playAudio) {
+      if (this.playAudio && !this.sterile()) {
         const sfx = this.runSfxMod('jump');
         soundEngine.playJump(sfx.pitch, sfx.volume);
       }
@@ -541,7 +556,7 @@ export class PlatformerSim {
 
     // Move & collide X
     const ledgeMargin = Math.max(0, this.runNumberPipeline('ledgeMargin', 0));
-    const stepHeight = Math.max(0, this.runNumberPipeline('stepHeight', 0));
+    const stepHeight = Math.max(this.scene.autoStep ?? 0, this.runNumberPipeline('stepHeight', 0));
     p.x += p.vx * dt;
     for (const plat of this.scene.platforms) {
       if (plat.kind === 'ledge' || plat.kind === 'bounce') continue;
@@ -655,7 +670,7 @@ export class PlatformerSim {
         y: p.y + p.h,
       });
       this.spawnParticles(p.x + p.w / 2, p.y + p.h, '#B8AA96', 6, 110);
-      if (this.playAudio) {
+      if (this.playAudio && !this.sterile()) {
         const sfx = this.runSfxMod('land');
         soundEngine.playLand(sfx.pitch, sfx.volume);
       }
@@ -691,7 +706,7 @@ export class PlatformerSim {
         p.attackCooldown = 0.24;
         p.attackHitIds.clear();
         this.emit('swing', { x: p.x + p.w / 2, y: p.y + p.h / 2, facing: p.facing });
-        if (this.playAudio) {
+        if (this.playAudio && !this.sterile()) {
           const sfx = this.runSfxMod('swing');
           soundEngine.playSwing(sfx.pitch, sfx.volume);
         }
@@ -711,7 +726,7 @@ export class PlatformerSim {
       const total = p.attackStartupF + p.attackActiveF + p.attackRecoveryF;
       if (p.attackAge < total && p.attackAge === p.attackStartupF) {
         this.emit('swing', { x: p.x + p.w / 2, y: p.y + p.h / 2, facing: p.facing });
-        if (this.playAudio) {
+        if (this.playAudio && !this.sterile()) {
           const sfx = this.runSfxMod('swing');
           soundEngine.playSwing(sfx.pitch, sfx.volume);
         }
@@ -751,7 +766,7 @@ export class PlatformerSim {
             x: crate.x + crate.w / 2,
             y: crate.y + crate.h / 2,
           });
-          if (this.playAudio) {
+          if (this.playAudio && !this.sterile()) {
             const sfx = this.runSfxMod('hit');
             soundEngine.playHit(sfx.pitch, sfx.volume, broke);
           }
@@ -776,7 +791,7 @@ export class PlatformerSim {
           x: d.x + d.w / 2,
           y: d.y + 24,
         });
-        if (this.playAudio) {
+        if (this.playAudio && !this.sterile()) {
           const sfx = this.runSfxMod('hit');
           soundEngine.playHit(sfx.pitch, sfx.volume, true);
         }
@@ -784,6 +799,8 @@ export class PlatformerSim {
     }
 
     this.updateBarriersAndPulse(dt);
+    this.updateCoins(dt);
+    this.updatePuzzle(dt);
 
     for (const crate of this.world.crates) {
       if (crate.hitFlash > 0) crate.hitFlash = Math.max(0, crate.hitFlash - dt);
@@ -818,7 +835,117 @@ export class PlatformerSim {
       pt.y += pt.vy * dt;
     }
 
+    this.updateFootProbe();
     this.updateCamera(viewportWidth);
+  }
+
+  /** Coin pickup + respawn (Juice scene). Concepts may move live coins (magnet) — pickup uses their current position. */
+  private updateCoins(dt: number) {
+    const coins = this.world.coins;
+    if (coins.length === 0) return;
+    const p = this.world.player;
+    for (const c of coins) {
+      if (c.collected) {
+        c.respawn -= dt;
+        if (c.respawn <= 0) {
+          c.collected = false;
+          c.x = c.homeX;
+          c.y = c.homeY;
+          c.age = 0;
+        }
+        continue;
+      }
+      c.age += dt;
+      if (this.overlaps(p.x, p.y, p.w, p.h, c.x - c.r, c.y - c.r, c.r * 2, c.r * 2)) {
+        c.collected = true;
+        c.respawn = 2.8;
+        this.world.coinsCollected += 1;
+        this.emit('coinCollected', { x: c.x, y: c.y });
+      }
+    }
+  }
+
+  /** Pressure plate → energy gate → goal (Signifiers scene). */
+  private updatePuzzle(dt: number) {
+    const pz = this.scene.puzzle;
+    const st = this.world.puzzle;
+    if (!pz || !st) return;
+    const p = this.world.player;
+    const gate = this.scene.platforms.find((pl) => pl.role === 'gate');
+
+    const onPlate =
+      p.grounded &&
+      this.overlaps(p.x, p.y + p.h - 4, p.w, 6, pz.plate.x, pz.plate.y - 2, pz.plate.w, pz.plate.h + 4);
+    if (onPlate) {
+      if (!st.plateDown) {
+        st.presses += 1;
+        this.emit('plateStepped', { x: pz.plate.x + pz.plate.w / 2, y: pz.plate.y });
+      }
+      st.openTimer = pz.openSeconds;
+    }
+    st.plateDown = onPlate;
+
+    if (gate) {
+      if (st.openTimer > 0) {
+        st.openTimer = Math.max(0, st.openTimer - dt);
+        if (gate.x >= 0) {
+          gate.homeX = gate.x;
+          gate.x = -5000;
+          this.spawnParticles((gate.homeX ?? 0) + gate.w / 2, gate.y + gate.h / 2, '#34D399', 14, 200);
+          this.emit('gateOpened', { x: (gate.homeX ?? 0) + gate.w / 2, y: gate.y + gate.h / 2 });
+        }
+      } else if (gate.x < 0 && gate.homeX !== undefined) {
+        // Re-lock only once the doorway is clear
+        if (!this.overlaps(p.x, p.y, p.w, p.h, gate.homeX, gate.y, gate.w, gate.h)) gate.x = gate.homeX;
+      }
+      st.open = gate.x < 0;
+    }
+
+    const inGoal = this.overlaps(p.x, p.y, p.w, p.h, pz.goal.x, pz.goal.y, pz.goal.w, pz.goal.h) && p.grounded;
+    if (inGoal && !st.inGoal) {
+      st.goals += 1;
+      this.spawnParticles(p.x + p.w / 2, p.y, '#F59E0B', 16, 230);
+      this.emit('goalReached', { x: p.x + p.w / 2, y: p.y + p.h });
+    }
+    st.inGoal = inGoal;
+  }
+
+  /** Highest surface top at x at or below `fromY` (platforms + terrain), or null if nothing within `maxDepth`. */
+  private groundTopAt(x: number, fromY: number, maxDepth: number): number | null {
+    let best = Infinity;
+    for (const pl of this.scene.platforms) {
+      if (pl.x < 0 || pl.kind === 'bounce') continue;
+      if (x < pl.x || x > pl.x + pl.w) continue;
+      if (pl.y >= fromY && pl.y < best) best = pl.y;
+    }
+    const terrain = this.scene.terrain;
+    if (terrain) {
+      const ty = terrainSample(terrain, x).y;
+      if (ty >= fromY && ty < best) best = ty;
+    }
+    return best <= fromY + maxDepth ? best : null;
+  }
+
+  /** Foot IK scene: cast one vertical probe under each foot to find the exact ground height there. */
+  private updateFootProbe() {
+    if (!this.scene.footProbe) return;
+    const p = this.world.player;
+    const cx = p.x + p.w / 2;
+    const bottom = p.y + p.h;
+    const lx = cx - FOOT_DX;
+    const rx = cx + FOOT_DX;
+    const from = bottom - 16;
+    const depth = 16 + 40;
+    const l = this.groundTopAt(lx, from, depth);
+    const r = this.groundTopAt(rx, from, depth);
+    this.world.footProbe = {
+      leftX: lx,
+      rightX: rx,
+      leftY: l ?? bottom + 40,
+      rightY: r ?? bottom + 40,
+      leftHit: l !== null,
+      rightHit: r !== null,
+    };
   }
 
   /** Breakable barrier hit-testing + respawn, spring squash decay, and the counter-wave burst. */
@@ -847,7 +974,7 @@ export class PlatformerSim {
             b.respawn = 4;
           }
           this.emit('barrierHit', { broke, x: cx, y: cy });
-          if (this.playAudio) {
+          if (this.playAudio && !this.sterile()) {
             const sfx = this.runSfxMod('hit');
             soundEngine.playHit(sfx.pitch, sfx.volume, broke);
           }

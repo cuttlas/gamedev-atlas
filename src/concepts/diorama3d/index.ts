@@ -630,6 +630,166 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'Use THREE.PCFShadowMap with a multi-tap Vogel-disk kernel (and light.shadow.radius) for soft edges. For contact hardening, add a blocker search that estimates occluder–receiver distance and scale the kernel by it (PCSS), combined with receiver-plane depth bias. Keep shadow.mapSize as high as the budget allows.',
     },
   },
+  {
+    id: 'ambient-occlusion-ssao-gtao-rtao',
+    shortName: 'Ambient Occlusion',
+    category: 'shadows',
+    color: '#8B5CF6',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'aoStrength',
+        label: 'AO Strength',
+        min: 0.2,
+        max: 2.5,
+        step: 0.1,
+        defaultValue: 1.4,
+        unit: '×',
+        format: (v) => `${v.toFixed(1)}×`,
+      },
+      {
+        id: 'aoRadius',
+        label: 'Sample Radius',
+        min: 0.1,
+        max: 1.2,
+        step: 0.05,
+        defaultValue: 0.5,
+        unit: 'm',
+        format: (v) => `${v.toFixed(2)} m`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With AO OFF the courtyard looks flat and washed-out: blocks seem pasted onto the floor and corners have no depth. Switch AO ON and every crevice, niche and contact seam darkens softly, so each block feels firmly seated in the space.',
+      whyItWorks:
+        'Ambient light reaches a surface from the whole hemisphere above it, but a point in a crease sees much of that hemisphere blocked by nearby geometry. Screen-space AO reconstructs view-space positions from the depth buffer, scatters a hemisphere kernel of sample points around each pixel (oriented along the normal), and counts how many land behind the visible surface within a range check. More blocked samples means a darker pixel. GTAO does the same with horizon angles; RTAO uses real rays.',
+      tryThis:
+        'Orbit into the tight corner alcoves and toggle AO OFF/ON. Raise Sample Radius to widen the dark halos and AO Strength to exaggerate them. Turn X-Ray ON to inspect the raw occlusion buffer (white = open sky, black = deep crease).',
+      examples: ['Crysis (original SSAO)', 'Battlefield 3 HBAO', 'Unreal Engine GTAO', 'Metro Exodus RTAO'],
+      promptTip:
+        'Render the scene into a WebGLRenderTarget with a DepthTexture, then in a full-screen pass reconstruct view-space position from depth, sample a normal-oriented hemisphere kernel, compare each sample’s linear depth to the scene depth with a range check, and multiply the ambient term by 1 - occlusion. Blur lightly to hide kernel noise.',
+    },
+  },
+  {
+    id: 'planar-reflections',
+    shortName: 'Planar Reflect',
+    category: 'reflections',
+    color: '#38BDF8',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'reflectivity',
+        label: 'Reflectivity',
+        min: 0.1,
+        max: 1.0,
+        step: 0.05,
+        defaultValue: 0.85,
+        unit: '%',
+        format: (v) => `${Math.round(v * 100)}%`,
+      },
+      {
+        id: 'blur',
+        label: 'Reflection Blur / Tint',
+        min: 0,
+        max: 1.0,
+        step: 0.05,
+        defaultValue: 0.15,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With the mirror pass OFF the obsidian floor is a dull matte slab and the glowing monoliths seem to hover without a surface under them. ON, every moving ring, strip and sculpture reappears upside-down in the floor in perfect sync.',
+      whyItWorks:
+        'A flat mirror is exactly equivalent to a second camera placed on the opposite side of the mirror plane. The scene is re-rendered from that reflected camera (with the floor hidden) into a render target, and the floor shader samples that texture using its own screen-space UV, mixed by a Fresnel term so grazing angles reflect more. Cost: one extra scene render, but physically exact for planar surfaces — unlike screen-space reflections it never misses off-screen objects.',
+      tryThis:
+        'Orbit low over the floor and watch the monoliths mirror in sync. Drop Reflectivity to 0.1 and raise Blur / Tint to frost the mirror. Turn X-Ray ON to see the virtual mirrored camera frustum, the y = 0 reflection plane grid and inverted ghost markers below the floor.',
+      examples: ['Mirror floors in Hitman & Alan Wake', 'Bathroom mirrors in Doom 3', 'Water planes in Wave Race 64 / Wind Waker', 'Reflective showroom floors in car configurators'],
+      promptTip:
+        'Mirror the camera across the plane (reflect position & up vector, flip winding or use an oblique near plane), render the scene without the mirror mesh into a WebGLRenderTarget, then sample it in the mirror material with uv = gl_FragCoord.xy / resolution and mix it by Fresnel × reflectivity.',
+    },
+  },
+  {
+    id: 'film-grain-sensor-noise',
+    shortName: 'Film Grain',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'grain',
+        label: 'Grain Intensity',
+        min: 0,
+        max: 0.25,
+        step: 0.01,
+        defaultValue: 0.09,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'grainSize',
+        label: 'Grain Size',
+        min: 1,
+        max: 3,
+        step: 0.1,
+        defaultValue: 1.5,
+        unit: 'px',
+        format: (v) => `${v.toFixed(1)} px`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'With grain OFF the dark spotlight falloff breaks into visible stair-step bands of flat colour — the digital, plastic look. With grain ON the bands dissolve into organic, shimmering texture that feels like real film or a camera sensor in low light.',
+      whyItWorks:
+        'Smooth dark gradients are quantised to a limited number of code values, so neighbouring pixels jump a whole step and the eye sees contour bands. Adding a little noise before quantisation (dithering) randomises which side of each step a pixel lands on, trading hard bands for fine noise. Real film grain and sensor shot noise are strongest in shadows and midtones and fade in clipped highlights, so the grain is weighted by luminance.',
+      tryThis:
+        'Look at the dark radial falloff on the backdrop with grain OFF, then ON. Raise Grain Size for coarse 16 mm texture and Grain Intensity for a gritty look. Turn X-Ray ON to see the amplified noise field and the luminance weighting curve.',
+      examples: ['Film-look post in Alan Wake 2', 'Cyberpunk 2077 film grain', 'Resident Evil 7 VHS grade', 'Dithered gradients in Return of the Obra Dinn'],
+      promptTip:
+        'In the final post pass, generate animated hash noise per pixel (quantised to a grain-size cell), weight it by 1 - smoothstep(0.5, 1.0, luma) so highlights stay clean, and add it before 8-bit output so it dithers banding in dark gradients.',
+    },
+  },
+  {
+    id: 'thin-film-interference',
+    shortName: 'Thin-Film',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'thickness',
+        label: 'Film Thickness',
+        min: 200,
+        max: 900,
+        step: 10,
+        defaultValue: 480,
+        unit: 'nm',
+        format: (v) => `${v.toFixed(0)} nm`,
+      },
+      {
+        id: 'filmIor',
+        label: 'Film IOR',
+        min: 1.2,
+        max: 2.2,
+        step: 0.05,
+        defaultValue: 1.45,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'Soap bubbles, oil slicks and beetle shells shimmer through rainbow hues that sweep and change as you orbit. Toggle the film OFF and the same meshes become plain, dull plastic and metal with no colour travel at all.',
+      whyItWorks:
+        'Light reflecting off the top and bottom of a micro-thin transparent film travels different distances. The optical path difference OPD = 2·n·d·cosθt decides, per wavelength, whether the two reflections reinforce or cancel: intensity ∝ 1 + cos(2π·OPD/λ + π). Red (650 nm), green (510 nm) and blue (475 nm) have different λ, so they peak at different angles and thicknesses, which paints the rainbow. θt comes from Snell’s law, sinθt = sinθi / n.',
+      tryThis:
+        'Orbit around the bubbles and torus knot and watch the colours slide. Sweep Film Thickness from 200 to 900 nm and change Film IOR. Turn X-Ray ON for false-colour contour bands of cosθ and optical path difference in nanometres.',
+      examples: ['Soap-bubble shaders in Journey / Abzû', 'Beetle & car-paint pearlescence', 'Oil-slick puddles in Cyberpunk 2077', 'glTF KHR_materials_iridescence'],
+      promptTip:
+        'Compute cosθt from Snell’s law with the film IOR, OPD = 2·n·d·cosθt, then for each of R/G/B wavelengths evaluate 0.5 + 0.5·cos(2π·OPD/λ + π) and use that as a Fresnel-weighted reflection tint over the base shading. Or use MeshPhysicalMaterial.iridescence with iridescenceThicknessRange.',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

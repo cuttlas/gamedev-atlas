@@ -36,6 +36,10 @@ Status legend:
 | 72 | `animation-cancelling` | Animation Cancelling | `Pending` | Added in Wave 4 |
 | 73 | `slope-handling` | Slope Handling | `Pending` | Added in Wave 4 |
 | 74 | `affordance` | Affordance | `Pending` | Added in Wave 4 |
+| 85 | `juice` | Juice | `Pending` | Added in Wave 5 |
+| 86 | `animation-principles-anticipation-follow-through-overshoot` | Animation Principles | `Pending` | Added in Wave 5 |
+| 87 | `inverse-kinematics-ik-foot-planting` | Foot IK | `Pending` | Added in Wave 5 |
+| 88 | `signifiers` | Signifiers | `Pending` | Added in Wave 5 |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -60,6 +64,10 @@ Status legend:
 | 76 | `extrapolation-dead-reckoning` | Dead Reckoning | `Pending` | Added in Wave 4 |
 | 77 | `instant-feedback` | Instant Feedback | `Pending` | Added in Wave 4 |
 | 78 | `loading-masking-corridors-elevators-fades` | Loading Masking | `Pending` | Added in Wave 4 |
+| 89 | `graceful-degradation` | Graceful Degradation | `Pending` | Added in Wave 5 |
+| 90 | `progressive-enhancement` | Progressive Enhancement | `Pending` | Added in Wave 5 |
+| 91 | `gestalt-principles` | Gestalt Principles | `Pending` | Added in Wave 5 |
+| 92 | `jitter-buffer` | Jitter Buffer | `Pending` | Added in Wave 5 |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
@@ -82,6 +90,10 @@ Status legend:
 | 79 | `shadow-bias-acne-peter-panning` | Shadow Bias (Acne & Peter Panning) | `Pending` | Added in Wave 4 |
 | 80 | `clear-coat` | Clear Coat | `Pending` | Added in Wave 4 |
 | 81 | `pcf-pcss-soft-shadows` | Soft Shadows (PCF/PCSS) | `Pending` | Added in Wave 4 |
+| 93 | `ambient-occlusion-ssao-gtao-rtao` | Ambient Occlusion (SSAO) | `Pending` | Added in Wave 5 |
+| 94 | `planar-reflections` | Planar Reflections | `Pending` | Added in Wave 5 |
+| 95 | `film-grain-sensor-noise` | Film Grain & Sensor Noise | `Pending` | Added in Wave 5 |
+| 96 | `thin-film-interference` | Thin-Film Interference | `Pending` | Added in Wave 5 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 
@@ -117,3 +129,7 @@ Status legend:
 | 82 | `state-changes` | State Changes | `Pending` | Added in Wave 4 |
 | 83 | `data-oriented-design-cache-locality` | Cache Locality (DOD) | `Pending` | Added in Wave 4 |
 | 84 | `kill-switches-feature-flags` | Kill Switches & Feature Flags | `Pending` | Added in Wave 4 |
+| 97 | `hlod` | HLOD | `Pending` | Added in Wave 5 |
+| 98 | `shader-precompilation-pipeline-cache` | PSO Cache & Precompilation | `Pending` | Added in Wave 5 |
+| 99 | `bandwidth-bound-fill-rate-bound` | Bandwidth & Fill-Rate Bound | `Pending` | Added in Wave 5 |
+| 100 | `a-b-captures` | A/B Captures | `Pending` | Added in Wave 5 |

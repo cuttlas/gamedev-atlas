@@ -1,4 +1,4 @@
-import type { AttackAnim, CounterPulseDef, Crate, Dummy, Platform, Vec2 } from './api';
+import type { AttackAnim, Coin, CounterPulseDef, Crate, Dummy, Platform, Rect, SlopeSolver, Vec2 } from './api';
 
 export interface ZoneLabel {
   x: number;
@@ -15,6 +15,14 @@ export interface DangerZone {
   h: number;
   /** `spikes` zones are counted as a discovered hazard (Affordance scene). */
   role?: 'spikes';
+}
+
+/** Locked-gate puzzle wiring (Signifiers scene): stand on `plate` → the `role: 'gate'` platform opens. */
+export interface PuzzleDef {
+  plate: Rect;
+  goal: Rect;
+  /** Seconds the gate stays open after the plate was last pressed. */
+  openSeconds: number;
 }
 
 export interface SceneDef {
@@ -48,6 +56,21 @@ export interface SceneDef {
   terrain?: Vec2[];
   createCrates: () => Crate[];
   createDummy: () => Dummy | null;
+  /** Collectable coins (Juice scene). */
+  createCoins?: () => Coin[];
+  /** Locked-gate puzzle (Signifiers scene). */
+  puzzle?: PuzzleDef;
+  /** Baseline auto step-up height in px (OFF behaviour of the scene; concepts can only raise it). */
+  autoStep?: number;
+  /** Baseline slope solver for scenes that need stable footing on ramps regardless of any concept. */
+  baseSlopeSolver?: SlopeSolver;
+  /** Compute downward ground probes under each foot every tick (Foot IK scene). */
+  footProbe?: boolean;
+  /**
+   * Id of a concept whose absence makes the scene "sterile": no particles, no default SFX and no
+   * hit-flash / wobble / squash (Juice scene — the dry OFF baseline).
+   */
+  sterileUnless?: string;
 }
 
 export const WORLD_HEIGHT = 540;
@@ -917,6 +940,191 @@ export const SCENES_WAVE4: Record<string, SceneDef> = {
 };
 
 Object.assign(SCENES, SCENES_WAVE4);
+
+/** Signifiers room geometry (shared with the concept's overlay + X-Ray). */
+export const SIGNIFIERS_FLOOR_Y = 420;
+export const SIGNIFIERS_PLATE: Rect = { x: 250, y: 414, w: 64, h: 6 };
+export const SIGNIFIERS_GATE: Rect = { x: 640, y: 130, w: 22, h: 290 };
+export const SIGNIFIERS_GOAL: Rect = { x: 800, y: 282, w: 200, h: 58 };
+
+const makeCoin = (id: number, x: number, y: number): Coin => ({
+  id,
+  x,
+  y,
+  r: 9,
+  homeX: x,
+  homeY: y,
+  collected: false,
+  respawn: 0,
+  age: id * 0.37,
+});
+
+/** Stepped & sloped course for Foot IK: ramps (~24°), low steps (12–16px) and a kerb. */
+export const FOOT_IK_TERRAIN: Vec2[] = [
+  { x: 0, y: 420 },
+  { x: 240, y: 420 },
+  { x: 380, y: 358 },
+  { x: 500, y: 358 },
+  { x: 640, y: 420 },
+  { x: 1380, y: 420 },
+  { x: 1500, y: 362 },
+  { x: 1640, y: 362 },
+  { x: 1780, y: 420 },
+  { x: 1900, y: 420 },
+];
+
+export const SCENES_WAVE5: Record<string, SceneDef> = {
+  juice: {
+    id: 'juice',
+    worldWidth: 1100,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 110,
+    spawnY: 340,
+    sterileUnless: 'juice',
+    platforms: [
+      { x: 0, y: 420, w: 1100, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1100, y: 0, w: 40, h: 540, kind: 'solid' },
+      { x: 190, y: 336, w: 120, h: 16, kind: 'ledge' },
+      { x: 400, y: 278, w: 130, h: 16, kind: 'ledge' },
+      { x: 880, y: 300, w: 140, h: 16, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · JUICE',
+        title: 'THE COIN & COMBO ARCADE',
+        hint: 'Jump, grab the coins & strike the targets (J / Z / Click) — keep the combo alive',
+      },
+    ],
+    createCrates: () => [
+      makeCrate(1, 760, 382, 2),
+      makeCrate(2, 804, 382, 2),
+      makeCrate(3, 782, 344, 1),
+    ],
+    createDummy: () => makeDummy(600, 356),
+    createCoins: () => [
+      makeCoin(1, 170, 392),
+      makeCoin(2, 215, 392),
+      makeCoin(3, 260, 392),
+      makeCoin(4, 220, 306),
+      makeCoin(5, 250, 306),
+      makeCoin(6, 280, 306),
+      makeCoin(7, 440, 248),
+      makeCoin(8, 470, 248),
+      makeCoin(9, 500, 248),
+      makeCoin(10, 690, 392),
+      makeCoin(11, 700, 340),
+      makeCoin(12, 930, 270),
+      makeCoin(13, 960, 270),
+      makeCoin(14, 990, 270),
+    ],
+  },
+
+  'animation-principles-anticipation-follow-through-overshoot': {
+    id: 'animation-principles-anticipation-follow-through-overshoot',
+    worldWidth: 1500,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 110,
+    spawnY: 340,
+    // Strike timeline: instant (0f startup) so OFF is a rigid snap; ON adds a real wind-up before the press fires.
+    attackAnim: { startup: 0, active: 6, recovery: 12, lockMovement: false },
+    platforms: [
+      { x: 0, y: 420, w: 1500, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1500, y: 0, w: 40, h: 540, kind: 'solid' },
+      // Elevated target plinth (90px up — a full jump) with the dummy at its far end
+      { x: 760, y: 330, w: 140, h: 210, kind: 'solid' },
+      // Landing pad
+      { x: 1010, y: 374, w: 300, h: 16, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · ANIMATION PRINCIPLES',
+        title: 'THE JUMP & STRIKE COURSE',
+        hint: 'Sprint the runway, stop dead, leap onto the plinth & strike the target (J) — then land on the pad',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => makeDummy(850, 266),
+  },
+
+  'inverse-kinematics-ik-foot-planting': {
+    id: 'inverse-kinematics-ik-foot-planting',
+    worldWidth: 1900,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 90,
+    spawnY: 340,
+    terrain: FOOT_IK_TERRAIN,
+    footProbe: true,
+    autoStep: 18,
+    baseSlopeSolver: { snap: 0.2, speedMult: 1 },
+    platforms: [
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1900, y: 0, w: 40, h: 540, kind: 'solid' },
+      // Low stairs up and back down (12px risers), then a 16px kerb
+      stairBlock(920, 60, 408),
+      stairBlock(980, 60, 396),
+      stairBlock(1040, 80, 384),
+      stairBlock(1120, 60, 396),
+      stairBlock(1180, 60, 408),
+      stairBlock(1262, 30, 404),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 160,
+        code: 'SCENE · FOOT IK',
+        title: 'THE RAMP & STAIR COURSE',
+        hint: 'Walk the ramps and steps — stop with one foot on an edge and watch both feet',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  signifiers: {
+    id: 'signifiers',
+    worldWidth: 1100,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 90,
+    spawnY: 340,
+    puzzle: { plate: SIGNIFIERS_PLATE, goal: SIGNIFIERS_GOAL, openSeconds: 14 },
+    platforms: [
+      { x: 0, y: SIGNIFIERS_FLOOR_Y, w: 1100, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: 1100, y: 0, w: 40, h: 540, kind: 'solid' },
+      // The energy gate: tall enough that no jump clears it; parked off-world while open
+      {
+        x: SIGNIFIERS_GATE.x,
+        y: SIGNIFIERS_GATE.y,
+        w: SIGNIFIERS_GATE.w,
+        h: SIGNIFIERS_GATE.h,
+        kind: 'solid',
+        role: 'gate',
+        homeX: SIGNIFIERS_GATE.x,
+      },
+      // Goal platform beyond the gate
+      { x: 790, y: 340, w: 220, h: 18, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · SIGNIFIERS',
+        title: 'THE LOCKED GATE ROOM',
+        hint: 'Reach the goal platform beyond the gate — can you tell what opens it?',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+};
+
+Object.assign(SCENES, SCENES_WAVE5);
 
 export function getScene(sceneId: string): SceneDef {
   return SCENES[sceneId] ?? SCENES.sandbox;
