@@ -8,6 +8,10 @@ import {
 } from '../catalog/catalogData';
 import { STAGES } from '../catalog/stageMeta';
 import { BUILT_CONCEPT_MAP } from '../concepts';
+import { BUILT_AUDIO_MAP } from '../concepts/audio';
+import { BUILT_3D_MAP } from '../concepts/diorama3d';
+import { BUILT_PROFILER_MAP } from '../concepts/profiler';
+import { BUILT_UINET_MAP } from '../concepts/uinet';
 
 interface AtlasDrawerProps {
   open: boolean;
@@ -25,7 +29,18 @@ export const AtlasDrawer: React.FC<AtlasDrawerProps> = ({
   const [previewConcept, setPreviewConcept] = useState<CatalogConcept | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const builtCount = BUILT_CONCEPT_MAP.size;
+  const isConceptBuilt = (id: string) =>
+    BUILT_CONCEPT_MAP.has(id) ||
+    BUILT_UINET_MAP.has(id) ||
+    BUILT_3D_MAP.has(id) ||
+    BUILT_AUDIO_MAP.has(id) ||
+    BUILT_PROFILER_MAP.has(id);
+  const builtCount =
+    BUILT_CONCEPT_MAP.size +
+    BUILT_UINET_MAP.size +
+    BUILT_3D_MAP.size +
+    BUILT_AUDIO_MAP.size +
+    BUILT_PROFILER_MAP.size;
 
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -105,7 +120,7 @@ export const AtlasDrawer: React.FC<AtlasDrawerProps> = ({
         <div className="atlas-body">
           <div className="atlas-grid">
             {grouped.map(({ cat, items }) => {
-              const catBuilt = items.filter((i) => BUILT_CONCEPT_MAP.has(i.id)).length;
+              const catBuilt = items.filter((i) => isConceptBuilt(i.id)).length;
               return (
                 <div
                   key={cat.id}
@@ -121,7 +136,7 @@ export const AtlasDrawer: React.FC<AtlasDrawerProps> = ({
                   </div>
                   <div className="atlas-cells">
                     {items.map((item) => {
-                      const isBuilt = BUILT_CONCEPT_MAP.has(item.id);
+                      const isBuilt = isConceptBuilt(item.id);
                       const isPreview = previewConcept?.id === item.id;
                       return (
                         <button

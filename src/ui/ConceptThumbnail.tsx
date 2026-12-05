@@ -160,6 +160,218 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           ))}
         </svg>
       )}
+
+      {conceptId === 'client-side-prediction' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {/* Ghosted server ship trailing behind */}
+          <polygon points="88,36 66,26 70,36 66,46" fill="none" stroke="#f5b82e" strokeWidth="2" />
+          <line x1="90" y1="36" x2="132" y2="36" stroke="#f5b82e" strokeWidth="1.8" strokeDasharray="4 4" />
+          {/* Local predicted ship */}
+          <polygon points="158,36 134,25 139,36 134,47" fill={accent} className="thumb-reticle" />
+        </svg>
+      )}
+
+      {conceptId === 'entity-interpolation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 30 48 Q 76 14 110 38 T 190 26" fill="none" stroke="rgba(245,184,46,0.4)" strokeWidth="2" />
+          <rect x="44" y="34" width="7" height="7" fill="#f5b82e" />
+          <rect x="106" y="34" width="7" height="7" fill="#f5b82e" />
+          <rect x="166" y="26" width="7" height="7" fill="#f5b82e" />
+          <rect x="132" y="27" width="16" height="16" fill={accent} stroke="#050507" strokeWidth="2" className="thumb-reticle" />
+        </svg>
+      )}
+
+      {conceptId === 'optimistic-ui' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="38" y="18" width="58" height="36" fill="#18181f" stroke={accent} strokeWidth="2" />
+          <text x="51" y="40" fill={accent} fontSize="11" fontFamily="JetBrains Mono" fontWeight="700">BUY</text>
+          <line x1="100" y1="36" x2="132" y2="36" stroke="#f5b82e" strokeWidth="2" strokeDasharray="3 3" />
+          <rect x="136" y="18" width="46" height="36" fill="#18181f" stroke="#3a3a4a" strokeWidth="2" />
+          <text x="148" y="40" fill="#f4f2ee" fontSize="11" fontFamily="JetBrains Mono" fontWeight="700">+1</text>
+        </svg>
+      )}
+
+      {conceptId === 'fitts-s-law' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="28" width="16" height="16" fill="#2a2a36" stroke="#9896a0" strokeWidth="1.5" />
+          <line x1="56" y1="36" x2="128" y2="36" stroke={accent} strokeWidth="1.8" strokeDasharray="4 4" />
+          <rect x="134" y="14" width="44" height="44" fill={accent} stroke="#050507" strokeWidth="2" className="thumb-burst" />
+        </svg>
+      )}
+
+      {conceptId === 'hick-s-law' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {/* 4 clean focused slots */}
+          {[32, 74, 116, 158].map((x, i) => (
+            <rect
+              key={x}
+              x={x}
+              y="22"
+              width="32"
+              height="28"
+              fill={i === 2 ? accent : '#1e1e27'}
+              stroke={i === 2 ? '#050507' : '#3a3a4a'}
+              strokeWidth="2"
+            />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'pbr-physically-based-rendering' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <defs>
+            <radialGradient id="pbrOrb" cx="35%" cy="30%" r="65%">
+              <stop offset="0%" stopColor="#fff7d6" />
+              <stop offset="45%" stopColor={accent} />
+              <stop offset="100%" stopColor="#261d08" />
+            </radialGradient>
+          </defs>
+          <ellipse cx="110" cy="58" rx="44" ry="5" fill="#18181f" />
+          <circle cx="110" cy="34" r="22" fill="url(#pbrOrb)" stroke="#050507" strokeWidth="2" className="thumb-burst" />
+        </svg>
+      )}
+
+      {conceptId === 'shadow-maps' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="48" cy="18" r="7" fill="#f5b82e" />
+          <rect x="0" y="54" width="220" height="18" fill="#18181f" />
+          {/* Cast shadow */}
+          <polygon points="108,54 176,54 162,64 108,64" fill="#050507" opacity="0.85" />
+          {/* Monolith */}
+          <rect x="86" y="22" width="22" height="32" fill="#d6d3dc" stroke="#050507" strokeWidth="2" />
+          <line x1="56" y1="22" x2="174" y2="54" stroke={accent} strokeWidth="1.5" strokeDasharray="4 4" />
+        </svg>
+      )}
+
+      {conceptId === 'fresnel' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="110" cy="36" r="22" fill="#14111d" stroke={accent} strokeWidth="4" className="thumb-burst" />
+          <circle cx="110" cy="36" r="17" fill="none" stroke="#ffffff" strokeWidth="1.2" opacity="0.45" />
+        </svg>
+      )}
+
+      {conceptId === 'height-fog' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="16" width="18" height="44" fill="#2a3242" opacity="0.35" />
+          <rect x="74" y="22" width="20" height="38" fill="#2a3242" opacity="0.58" />
+          <rect x="118" y="14" width="22" height="46" fill="#2a3242" opacity="0.82" />
+          <rect x="162" y="26" width="24" height="34" fill="#3a455c" />
+          <rect x="0" y="46" width="220" height="26" fill={accent} opacity="0.22" />
+        </svg>
+      )}
+
+      {conceptId === 'wind-animation-trunk-branch-leaf' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="0" y="56" width="220" height="16" fill="#18181f" />
+          <rect x="0" y="56" width="220" height="3" fill={accent} />
+          <g className="thumb-reticle">
+            <rect x="106" y="42" width="8" height="14" fill="#6b4c35" />
+            <polygon points="110,12 88,44 132,44" fill={accent} stroke="#050507" strokeWidth="1.8" />
+          </g>
+          <path d="M 30 24 Q 52 18 74 24" fill="none" stroke="#38bdf8" strokeWidth="1.8" />
+          <path d="M 146 34 Q 168 28 190 34" fill="none" stroke="#38bdf8" strokeWidth="1.8" />
+        </svg>
+      )}
+
+      {conceptId === 'spatial-audio-hrtf' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="96" cy="36" r="10" fill="#1c1c24" stroke="#f4f2ee" strokeWidth="1.8" />
+          <circle cx="96" cy="36" r="24" fill="none" stroke="rgba(249,115,22,0.35)" strokeWidth="1.2" />
+          <line x1="106" y1="36" x2="150" y2="36" stroke={accent} strokeWidth="1.5" strokeDasharray="3 3" />
+          <rect x="150" y="28" width="16" height="16" fill={accent} className="thumb-burst" />
+        </svg>
+      )}
+
+      {conceptId === 'occlusion-obstruction' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="54" cy="36" r="9" fill="#1c1c24" stroke="#34d399" strokeWidth="1.8" />
+          <rect x="104" y="14" width="12" height="44" fill="#2b2b38" stroke="#f45b7a" strokeWidth="1.8" />
+          <line x1="64" y1="36" x2="156" y2="36" stroke="#f45b7a" strokeWidth="1.8" strokeDasharray="4 3" />
+          <rect x="156" y="28" width="16" height="16" fill={accent} />
+        </svg>
+      )}
+
+      {conceptId === 'reverb-zones-convolution-reverb' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="18" width="44" height="36" fill="#18181f" stroke="#3a3a4a" strokeWidth="1.5" />
+          <rect x="88" y="14" width="44" height="44" fill="#18181f" stroke="#3a3a4a" strokeWidth="1.5" />
+          <rect x="142" y="10" width="44" height="52" fill="#18181f" stroke={accent} strokeWidth="2" />
+          <circle cx="164" cy="36" r="10" fill="none" stroke={accent} strokeWidth="1.8" className="thumb-burst" />
+        </svg>
+      )}
+
+      {conceptId === 'doppler-effect' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="122" cy="36" r="10" fill="none" stroke={accent} strokeWidth="1.5" opacity="0.9" />
+          <circle cx="110" cy="36" r="18" fill="none" stroke={accent} strokeWidth="1.5" opacity="0.6" />
+          <circle cx="94" cy="36" r="26" fill="none" stroke={accent} strokeWidth="1.5" opacity="0.35" />
+          <polygon points="146,36 122,27 126,36 122,45" fill={accent} className="thumb-reticle" />
+        </svg>
+      )}
+
+      {conceptId === 'adaptive-dynamic-music' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="36" y="16" width="148" height="7" fill="#34d399" />
+          <rect x="36" y="28" width="118" height="7" fill="#38bdf8" />
+          <rect x="36" y="40" width="84" height="7" fill="#f5b82e" />
+          <rect x="36" y="52" width="52" height="7" fill={accent} />
+        </svg>
+      )}
+
+      {conceptId === 'culling-frustum-occlusion-distance-small-object' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="54,36 174,10 174,62" fill="rgba(59,130,246,0.16)" stroke={accent} strokeWidth="1.5" />
+          <rect x="48" y="30" width="12" height="12" fill="#f4f2ee" />
+          <rect x="116" y="28" width="8" height="8" fill="#34d399" />
+          <rect x="144" y="38" width="8" height="8" fill="#34d399" />
+          <rect x="92" y="10" width="8" height="8" fill="#3a3a4a" />
+          <rect x="112" y="58" width="8" height="8" fill="#3a3a4a" />
+        </svg>
+      )}
+
+      {conceptId === 'lod-level-of-detail' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="56" cy="36" r="18" fill="none" stroke="#34d399" strokeWidth="2" />
+          <polygon points="118,18 134,27 134,45 118,54 102,45 102,27" fill="none" stroke="#f5b82e" strokeWidth="2" />
+          <polygon points="172,22 184,48 160,48" fill="none" stroke="#f45b7a" strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'frame-budget' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="24" y1="28" x2="196" y2="28" stroke="#34d399" strokeWidth="1.5" strokeDasharray="4 3" />
+          {[32, 52, 72, 92, 112, 132, 152, 172].map((x, i) => {
+            const h = i === 4 ? 48 : 22 + (i % 3) * 6;
+            return (
+              <rect
+                key={x}
+                x={x}
+                y={60 - h}
+                width="12"
+                height={h}
+                fill={i === 4 ? '#f45b7a' : accent}
+              />
+            );
+          })}
+        </svg>
+      )}
+
+      {conceptId === 'overdraw' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="64" y="16" width="52" height="40" fill="rgba(59,130,246,0.28)" stroke={accent} strokeWidth="1.2" />
+          <rect x="84" y="20" width="52" height="40" fill="rgba(245,184,46,0.28)" stroke="#f5b82e" strokeWidth="1.2" />
+          <rect x="104" y="14" width="52" height="40" fill="rgba(244,63,94,0.35)" stroke="#f43f5e" strokeWidth="1.2" />
+        </svg>
+      )}
+
+      {conceptId === 'telemetry-heatmaps' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="16" width="152" height="40" fill="#15151d" stroke="#3a3a4a" strokeWidth="1.5" />
+          <circle cx="96" cy="36" r="16" fill="rgba(244,63,94,0.32)" className="thumb-burst" />
+          <circle cx="96" cy="36" r="7" fill="#f43f5e" />
+          <circle cx="152" cy="34" r="10" fill="rgba(245,184,46,0.28)" />
+        </svg>
+      )}
     </div>
   );
 };

@@ -18,6 +18,10 @@ import {
 } from '../catalog/catalogData';
 import { STAGES } from '../catalog/stageMeta';
 import { BUILT_CONCEPT_MAP, BUILT_PLATFORMER_CONCEPTS } from '../concepts';
+import { BUILT_AUDIO_CONCEPTS, BUILT_AUDIO_MAP } from '../concepts/audio';
+import { BUILT_3D_CONCEPTS, BUILT_3D_MAP } from '../concepts/diorama3d';
+import { BUILT_PROFILER_CONCEPTS, BUILT_PROFILER_MAP } from '../concepts/profiler';
+import { BUILT_UINET_CONCEPTS, BUILT_UINET_MAP } from '../concepts/uinet';
 import { soundEngine } from '../engine/audio';
 import { ConceptThumbnail } from './ConceptThumbnail';
 import { HeroSceneBackdrop } from './HeroSceneBackdrop';
@@ -28,11 +32,19 @@ interface HomeMenuProps {
   onOpenSandbox: () => void;
 }
 
+const isConceptBuilt = (id: string) =>
+  BUILT_CONCEPT_MAP.has(id) ||
+  BUILT_UINET_MAP.has(id) ||
+  BUILT_3D_MAP.has(id) ||
+  BUILT_AUDIO_MAP.has(id) ||
+  BUILT_PROFILER_MAP.has(id);
+
 export const HomeMenu: React.FC<HomeMenuProps> = ({
   exploredIds,
   onSelectConcept,
   onOpenSandbox,
 }) => {
+  const [activeWorldTab, setActiveWorldTab] = useState<StageId>('platformer');
   const [catalogExpanded, setCatalogExpanded] = useState(false);
   const [query, setQuery] = useState('');
   const [stageFilter, setStageFilter] = useState<StageId | 'all'>('all');
@@ -40,16 +52,33 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
   const [copied, setCopied] = useState(false);
 
   const exploredSet = useMemo(() => new Set(exploredIds), [exploredIds]);
-  const exploredBuiltCount = BUILT_PLATFORMER_CONCEPTS.filter((c) =>
+  const totalBuiltCount =
+    BUILT_PLATFORMER_CONCEPTS.length +
+    BUILT_UINET_CONCEPTS.length +
+    BUILT_3D_CONCEPTS.length +
+    BUILT_AUDIO_CONCEPTS.length +
+    BUILT_PROFILER_CONCEPTS.length;
+
+  const displayedConcepts =
+    activeWorldTab === 'platformer'
+      ? BUILT_PLATFORMER_CONCEPTS
+      : activeWorldTab === 'ui-net'
+        ? BUILT_UINET_CONCEPTS
+        : activeWorldTab === '3d-diorama'
+          ? BUILT_3D_CONCEPTS
+          : activeWorldTab === 'audio'
+            ? BUILT_AUDIO_CONCEPTS
+            : BUILT_PROFILER_CONCEPTS;
+
+  const exploredInActiveWorld = displayedConcepts.filter((c) =>
     exploredSet.has(c.id)
   ).length;
 
-  // Compute exact built / total counts per World (Stage)
   const worldStats = useMemo(() => {
     return STAGES.map((st, idx) => {
       const total = CATALOG_CONCEPTS.filter((c) => c.stage === st.id).length;
       const built = CATALOG_CONCEPTS.filter(
-        (c) => c.stage === st.id && BUILT_CONCEPT_MAP.has(c.id)
+        (c) => c.stage === st.id && isConceptBuilt(c.id)
       ).length;
       return {
         ...st,
@@ -78,6 +107,7 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
 
   const handleWorldClick = (stageId: StageId) => {
     soundEngine.playStomp(true);
+    setActiveWorldTab(stageId);
     if (catalogExpanded && stageFilter === stageId) {
       setCatalogExpanded(false);
     } else {
@@ -87,7 +117,7 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
   };
 
   const handleCopyPlannedPrompt = (concept: CatalogConcept) => {
-    const prompt = `Explain and implement "${concept.title}" in our game — include a dedicated micro-scene, parameter tuning knobs, and an ON/OFF comparison so we can feel the difference.`;
+    const prompt = `Explain and implement "${concept.title}" in our game — include a dedicated micro-scene, parameter tuning sliders, and an ON/OFF comparison so we can feel the difference.`;
     navigator.clipboard?.writeText(prompt).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
@@ -101,7 +131,7 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
           <HeroSceneBackdrop />
           <div className="home-hero-content">
             <div className="home-eyebrow">
-              PLAYABLE FIELD GUIDE · {BUILT_PLATFORMER_CONCEPTS.length} / {CATALOG_CONCEPTS.length}{' '}
+              PLAYABLE FIELD GUIDE · {totalBuiltCount} / {CATALOG_CONCEPTS.length}{' '}
               CONCEPTS PLAYABLE
             </div>
             <h1 className="home-title">GameDev Atlas</h1>
@@ -121,23 +151,80 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
             <Layers size={16} />
             <div className="sandbox-launch-text">
               <span>Full Sandbox Playground</span>
-              <small>Combine all {BUILT_PLATFORMER_CONCEPTS.length} levers in one room</small>
+              <small>Combine all {BUILT_PLATFORMER_CONCEPTS.length} World 01 levers</small>
             </div>
             <ArrowRight size={15} />
           </button>
         </header>
 
-        {/* Section 1: Playable Lessons with Illustrated Cartridge Previews */}
+        {/* Section 1: Playable Lessons with World 01 / World 02 Tabs */}
         <section className="home-section">
           <div className="section-heading-row">
-            <h2 className="section-heading">Playable Lessons · World 01</h2>
+            <div className="world-tabs">
+              <button
+                className={`world-tab ${activeWorldTab === 'platformer' ? 'world-tab--active' : ''}`}
+                onClick={() => {
+                  soundEngine.playStomp(true);
+                  setActiveWorldTab('platformer');
+                }}
+              >
+                <span className="world-tab-num">W01</span>
+                <span>2D Platformer</span>
+                <span className="world-tab-count">{BUILT_PLATFORMER_CONCEPTS.length}</span>
+              </button>
+              <button
+                className={`world-tab ${activeWorldTab === 'ui-net' ? 'world-tab--active' : ''}`}
+                onClick={() => {
+                  soundEngine.playStomp(true);
+                  setActiveWorldTab('ui-net');
+                }}
+              >
+                <span className="world-tab-num">W02</span>
+                <span>UI &amp; Network Lab</span>
+                <span className="world-tab-count">{BUILT_UINET_CONCEPTS.length}</span>
+              </button>
+              <button
+                className={`world-tab ${activeWorldTab === '3d-diorama' ? 'world-tab--active' : ''}`}
+                onClick={() => {
+                  soundEngine.playStomp(true);
+                  setActiveWorldTab('3d-diorama');
+                }}
+              >
+                <span className="world-tab-num">W03</span>
+                <span>3D Shader Diorama</span>
+                <span className="world-tab-count">{BUILT_3D_CONCEPTS.length}</span>
+              </button>
+              <button
+                className={`world-tab ${activeWorldTab === 'audio' ? 'world-tab--active' : ''}`}
+                onClick={() => {
+                  soundEngine.playStomp(true);
+                  setActiveWorldTab('audio');
+                }}
+              >
+                <span className="world-tab-num">W04</span>
+                <span>Spatial Audio</span>
+                <span className="world-tab-count">{BUILT_AUDIO_CONCEPTS.length}</span>
+              </button>
+              <button
+                className={`world-tab ${activeWorldTab === 'profiler' ? 'world-tab--active' : ''}`}
+                onClick={() => {
+                  soundEngine.playStomp(true);
+                  setActiveWorldTab('profiler');
+                }}
+              >
+                <span className="world-tab-num">W05</span>
+                <span>Profiler Lab</span>
+                <span className="world-tab-count">{BUILT_PROFILER_CONCEPTS.length}</span>
+              </button>
+            </div>
+
             <span className="progress-pill">
-              <Check size={12} /> {exploredBuiltCount} / {BUILT_PLATFORMER_CONCEPTS.length} explored
+              <Check size={12} /> {exploredInActiveWorld} / {displayedConcepts.length} explored
             </span>
           </div>
 
           <div className="concept-card-grid">
-            {BUILT_PLATFORMER_CONCEPTS.map((mod, idx) => {
+            {displayedConcepts.map((mod, idx) => {
               const cat = CATEGORIES.find((c) => c.id === mod.category);
               const isExplored = exploredSet.has(mod.id);
               return (
@@ -194,13 +281,14 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
               }}
             >
               <span>
-                {catalogExpanded ? 'Hide Full Directory' : `Browse All ${CATALOG_CONCEPTS.length} Concepts`}
+                {catalogExpanded
+                  ? 'Hide Full Directory'
+                  : `Browse All ${CATALOG_CONCEPTS.length} Concepts`}
               </span>
               {catalogExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
             </button>
           </div>
 
-          {/* 5-World Select Strip */}
           <div className="worlds-grid">
             {worldStats.map((w) => {
               const isSelected = catalogExpanded && stageFilter === w.id;
@@ -212,7 +300,9 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
                 >
                   <div className="world-card-top">
                     <span className="world-num">WORLD {w.worldNum}</span>
-                    <span className={`world-status ${w.status === 'playable' ? 'world-status--live' : ''}`}>
+                    <span
+                      className={`world-status ${w.status === 'playable' ? 'world-status--live' : ''}`}
+                    >
                       {w.status === 'playable' ? 'PLAYABLE' : 'PLANNED'}
                     </span>
                   </div>
@@ -234,7 +324,6 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
             })}
           </div>
 
-          {/* Expandable 309-Concept Directory (cleanly hidden until clicked!) */}
           {catalogExpanded && (
             <div className="directory-drawer">
               <div className="home-roadmap-toolbar">
@@ -300,7 +389,7 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
 
               <div className="atlas-grid atlas-grid--inline">
                 {grouped.map(({ cat, items }) => {
-                  const catBuilt = items.filter((i) => BUILT_CONCEPT_MAP.has(i.id)).length;
+                  const catBuilt = items.filter((i) => isConceptBuilt(i.id)).length;
                   return (
                     <div
                       key={cat.id}
@@ -316,7 +405,7 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
                       </div>
                       <div className="atlas-cells">
                         {items.map((item) => {
-                          const isBuilt = BUILT_CONCEPT_MAP.has(item.id);
+                          const isBuilt = isConceptBuilt(item.id);
                           const isPreview = previewConcept?.id === item.id;
                           return (
                             <button

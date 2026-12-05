@@ -2292,3 +2292,553 @@ button {
 .param-range-input::-moz-range-thumb {
   border-radius: 0;
 }
+
+
+/* ==========================================================================
+   WORLD 02: UI & NETWORK LAB STYLES + WORLD TABS (Sharp Square OLED Dark)
+   ========================================================================== */
+.world-tabs {
+  display: inline-flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.world-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--surface-1);
+  border: 1.5px solid var(--line-subtle);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--ink-muted);
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.world-tab:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.world-tab--active {
+  background: var(--surface-2);
+  border-color: var(--cyan);
+  color: #ffffff;
+  box-shadow: inset 0 -3px 0 var(--cyan);
+}
+
+.world-tab-num {
+  font-family: var(--font-pixel);
+  font-size: 9.5px;
+  color: var(--gold);
+}
+
+.world-tab-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  background: var(--surface-0);
+  border: 1px solid var(--line-subtle);
+  color: var(--ink-muted);
+}
+
+.world-tab--active .world-tab-count {
+  color: var(--cyan);
+  border-color: rgba(255, 107, 74, 0.4);
+}
+
+/* Interactive UI/Network Lab Container */
+.uinet-lab-panel {
+  width: 100%;
+  height: 100%;
+  background: var(--surface-0);
+  padding: 22px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  position: relative;
+  overflow-y: auto;
+}
+
+.uinet-lab-arena {
+  overflow: hidden;
+  cursor: crosshair;
+  user-select: none;
+}
+
+.uinet-lab-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.uinet-lab-code {
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  color: #06b6d4;
+  margin-bottom: 4px;
+}
+
+.uinet-lab-title {
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.1;
+  margin-bottom: 4px;
+}
+
+.uinet-lab-hint {
+  font-size: 13.5px;
+  color: var(--ink-muted);
+}
+
+/* Lab 3: Optimistic UI Loot Shop */
+.shop-gold-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--surface-1);
+  border: 1.5px solid var(--line-strong);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.shop-gold-box strong {
+  color: var(--gold);
+  font-size: 16px;
+}
+
+.shop-refill-btn {
+  padding: 4px 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--lime);
+}
+
+.shop-refill-btn:hover {
+  background: var(--surface-3);
+}
+
+.shop-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px;
+}
+
+.shop-card {
+  background: var(--surface-1);
+  border: 1.5px solid var(--line-strong);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  position: relative;
+}
+
+.shop-card--sync {
+  border-color: var(--gold);
+}
+
+.shop-card-top,
+.shop-card-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shop-item-name {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 16px;
+  color: #ffffff;
+}
+
+.shop-item-owned {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--lime);
+}
+
+.shop-item-cost {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--gold);
+}
+
+.shop-buy-btn {
+  padding: 7px 14px;
+  background: var(--lime);
+  color: #050507;
+  border: 1.5px solid #050507;
+  font-family: var(--font-pixel);
+  font-size: 10px;
+}
+
+.shop-buy-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.shop-buy-btn--busy,
+.shop-buy-btn:disabled {
+  background: var(--surface-2);
+  color: var(--ink-muted);
+  border-color: var(--line-strong);
+  cursor: wait;
+}
+
+.shop-xray-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--gold);
+  background: rgba(245, 184, 46, 0.1);
+  border: 1px solid rgba(245, 184, 46, 0.35);
+  padding: 3px 6px;
+}
+
+.shop-toast {
+  margin-top: auto;
+  padding: 10px 14px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  border: 1.5px solid var(--line-strong);
+}
+
+.shop-toast--ok {
+  background: rgba(52, 211, 153, 0.12);
+  border-color: var(--lime);
+  color: var(--lime);
+}
+
+.shop-toast--err {
+  background: rgba(244, 91, 122, 0.14);
+  border-color: var(--pink);
+  color: #ff8fa6;
+}
+
+/* Lab 4: Fitts's Law Target Arena */
+.fitts-stats {
+  display: inline-flex;
+  gap: 14px;
+  padding: 8px 12px;
+  background: var(--surface-1);
+  border: 1.5px solid var(--line-strong);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.fitts-stats strong {
+  color: #ffffff;
+}
+
+.fitts-xray-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.fitts-target {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  background: #14b8a6;
+  color: #050507;
+  border: 2px solid #ffffff;
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 18px rgba(20, 184, 166, 0.45);
+  transition: width 0.12s ease, height 0.12s ease;
+}
+
+.fitts-target:hover {
+  background: #2dd4bf;
+}
+
+/* Lab 5: Hick's Law Combat Hotbar */
+.hick-prompt-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 14px 20px;
+  background: var(--surface-1);
+  border: 1.5px solid var(--gold);
+}
+
+.hick-prompt-banner span {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.hick-prompt-banner strong {
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--gold);
+  letter-spacing: 0.04em;
+}
+
+.hick-grid {
+  display: grid;
+  gap: 10px;
+  flex: 1;
+  align-content: center;
+}
+
+.hick-grid--focused {
+  grid-template-columns: repeat(4, minmax(110px, 1fr));
+}
+
+.hick-grid--cluttered {
+  grid-template-columns: repeat(auto-fill, minmax(105px, 1fr));
+}
+
+.hick-btn {
+  padding: 16px 10px;
+  background: var(--surface-2);
+  border: 1.5px solid var(--line-strong);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 13.5px;
+  color: #ffffff;
+  transition: background 0.1s ease, border-color 0.1s ease;
+}
+
+.hick-btn:hover {
+  background: var(--surface-3);
+  border-color: #14b8a6;
+}
+
+.hick-btn--wrong {
+  background: rgba(244, 91, 122, 0.25);
+  border-color: var(--pink);
+}
+
+
+/* ==========================================================================
+   WORLD 03: 3D SHADER DIORAMA CANVAS WRAPPER
+   ========================================================================== */
+.diorama3d-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #09090d;
+  overflow: hidden;
+  user-select: none;
+}
+
+.diorama3d-mount {
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.diorama3d-mount:active {
+  cursor: grabbing;
+}
+
+.diorama3d-hud {
+  position: absolute;
+  top: 18px;
+  left: 20px;
+  pointer-events: none;
+  max-width: 520px;
+}
+
+
+/* ==========================================================================
+   WORLD 04: SPATIAL AUDIO STUDIO STYLES (Sharp Square OLED Dark)
+   ========================================================================== */
+.audio-stage-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #09090c;
+  user-select: none;
+}
+
+.audio-transport-btn,
+.audio-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  background: #f97316;
+  color: #050507;
+  border: 1.5px solid #050507;
+  font-family: var(--font-pixel);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  box-shadow: 0 3px 0 #000;
+}
+
+.audio-transport-btn {
+  position: absolute;
+  top: 18px;
+  right: 20px;
+  z-index: 4;
+}
+
+.audio-transport-btn:hover,
+.audio-inline-btn:hover {
+  filter: brightness(1.08);
+}
+
+.audio-transport-btn--stop {
+  background: var(--surface-2);
+  color: #ff8fa6;
+  border-color: var(--pink);
+}
+
+/* Lab 3: Reverb Rooms */
+.reverb-rooms-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+  flex: 1;
+  align-content: center;
+}
+
+.reverb-room-card {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  gap: 8px;
+  padding: 20px 18px;
+  background: var(--surface-1);
+  border: 1.5px solid var(--line-strong);
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.reverb-room-card:hover {
+  background: var(--surface-2);
+  border-color: #f97316;
+}
+
+.reverb-room-card--active {
+  background: var(--surface-2);
+  border-color: #f97316;
+  box-shadow: inset 0 3px 0 #f97316;
+}
+
+.reverb-room-name {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 18px;
+  color: #ffffff;
+}
+
+.reverb-room-sub {
+  font-size: 13px;
+  color: var(--ink-muted);
+  margin-bottom: 12px;
+}
+
+.reverb-ping-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  color: #f97316;
+  margin-top: auto;
+}
+
+/* Lab 5: Adaptive Dynamic Music Sequencer */
+.beat-clock {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 6px;
+}
+
+.beat-cell {
+  height: 10px;
+  background: var(--surface-1);
+  border: 1px solid var(--line-subtle);
+}
+
+.beat-cell--lit {
+  background: #f97316;
+  border-color: #f97316;
+  box-shadow: 0 0 10px rgba(249, 115, 22, 0.6);
+}
+
+.stems-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+  justify-content: center;
+}
+
+.stem-row {
+  display: grid;
+  grid-template-columns: 200px 1fr 64px;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  background: var(--surface-1);
+  border: 1.5px solid var(--line-subtle);
+}
+
+.stem-row--active {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+
+.stem-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.stem-name {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 14px;
+  color: #ffffff;
+}
+
+.stem-thresh {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.stem-meter-track {
+  height: 12px;
+  background: var(--surface-0);
+  border: 1px solid var(--line-subtle);
+}
+
+.stem-meter-fill {
+  height: 100%;
+  transition: width 0.25s ease;
+}
+
+.stem-state {
+  font-family: var(--font-pixel);
+  font-size: 9.5px;
+  text-align: right;
+  color: var(--ink-muted);
+}
+
+.stem-row--active .stem-state {
+  color: var(--lime);
+}
