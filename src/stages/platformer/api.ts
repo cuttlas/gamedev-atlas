@@ -1274,6 +1274,345 @@ export interface MetaState {
   ledger: number[];
 }
 
+// ───────────────────────── Wave 11 study scenes ─────────────────────────
+
+// ── Motion matching: the agility arena ──
+
+export const MM_FLOOR_Y = 420;
+export const MM_WORLD_W = 2400;
+/** Look-ahead times (s) of the trajectory feature. */
+export const MM_TAUS = [0.2, 0.4, 0.6] as const;
+/** Velocity relaxation time constant (s) of the trajectory prediction model (matches the arena's snappy accel). */
+export const MM_TAU_V = 0.12;
+/** Stiff state-machine transition lag (s) of the OFF baseline. */
+export const MM_LAG = 0.25;
+/** Inertialization half-life-ish time constant (s) of the pose residual. */
+export const MM_INERT_TAU = 0.07;
+export const MM_PHASES = 16;
+export type MmClip = 'IDLE' | 'START' | 'RUN' | 'STOP' | 'PIVOT' | 'AIR';
+export type MmSmState = 'IDLE' | 'RUN' | 'STOP' | 'TURN';
+
+/** One row of the pose / trajectory database. */
+export interface MmEntry {
+  clip: MmClip;
+  /** Hip yaw feature: which way the pose faces. */
+  yaw: 1 | -1;
+  /** Normalised future displacement at MM_TAUS (world direction, 1 = full run speed the whole time). */
+  traj: [number, number, number];
+  /** Normalised stance-foot world velocity (−root velocity). */
+  footVel: number;
+  /** Gait phase (cycles) for gait clips. */
+  phase: number;
+  /** Authoring condition (normalised start speed → target speed) for the label. */
+  v0: number;
+  target: number;
+}
+
+/** Predicted displacement (normalised by full run speed × τ) of a velocity relaxing from v0 toward target. */
+export function mmTraj(v0: number, target: number): [number, number, number] {
+  const out: [number, number, number] = [0, 0, 0];
+  MM_TAUS.forEach((tau, i) => {
+    const dx = target * tau + (v0 - target) * MM_TAU_V * (1 - Math.exp(-tau / MM_TAU_V));
+    out[i] = dx / tau;
+  });
+  return out;
+}
+
+/** Procedural pose database: every (start speed → target speed) cut × gait phase, like a tiny mocap library. */
+export function buildMmDatabase(): MmEntry[] {
+  const db: MmEntry[] = [];
+  const v0s = [-1, -0.6, -0.25, 0, 0.25, 0.6, 1];
+  const targets = [-1, 0, 1];
+  for (const v0 of v0s) {
+    for (const target of targets) {
+      const traj = mmTraj(v0, target);
+      const same = target !== 0 && (v0 === 0 || Math.sign(v0) === target);
+      if (same) {
+        const yaw = target > 0 ? 1 : -1;
+        const clip: MmClip = v0 === 0 || Math.abs(v0) < 0.3 ? 'START' : 'RUN';
+        for (let k = 0; k < MM_PHASES; k++) db.push({ clip, yaw, traj, footVel: -v0, phase: k / MM_PHASES, v0, target });
+      } else if (target === 0 && v0 !== 0) {
+        db.push({ clip: 'STOP', yaw: v0 > 0 ? 1 : -1, traj, footVel: -v0, phase: 0, v0, target });
+      } else if (target !== 0 && v0 !== 0) {
+        db.push({ clip: 'PIVOT', yaw: target > 0 ? 1 : -1, traj, footVel: -v0, phase: 0, v0, target });
+      } else {
+        db.push({ clip: 'IDLE', yaw: 1, traj, footVel: 0, phase: 0, v0, target });
+        db.push({ clip: 'IDLE', yaw: -1, traj, footVel: 0, phase: 0, v0, target });
+      }
+    }
+  }
+  return db;
+}
+
+export interface MotionMatchState {
+  on: boolean;
+  /** Trajectory weight 0..2. */
+  weight: number;
+  /** Which way the rig faces / the clip it is playing. */
+  facing: 1 | -1;
+  clip: MmClip;
+  /** Gait phase in cycles (advances with distance covered). */
+  phase: number;
+  /** Displayed pose: foot offsets (+ = ahead), foot lifts, torso lean (rad), hip drop (px). */
+  pose: [number, number, number, number, number, number];
+  /** Inertialization residual added to the target pose, decaying exponentially. */
+  resid: [number, number, number, number, number, number];
+  /** OFF: the canned state machine. */
+  sm: MmSmState;
+  smT: number;
+  pend: MmSmState | null;
+  pendT: number;
+  cost: number;
+  costTraj: number;
+  costFoot: number;
+  costYaw: number;
+  costPhase: number;
+  best: number;
+  dbSize: number;
+  /** Per-entry cost of the latest search (for the X-Ray heat strip). */
+  costs: number[];
+  /** Predicted future x displacement (px) at MM_TAUS. */
+  traj: [number, number, number];
+  /** Rig-facing vs capsule-direction sync tracking (ms). */
+  latencyMs: number;
+  awaitSince: number | null;
+  lastDir: -1 | 0 | 1;
+  pops: number;
+  cuts: number;
+  popFlash: number;
+  clipKey: string;
+}
+
+// ── Adaptive triggers: the charge-bow range ──
+
+export const TRIG_FLOOR_Y = 420;
+export const TRIG_WORLD_W = 1500;
+export const TRIG_BREAK = 0.65;
+export const TRIG_FINGER_START = 6;
+export const TRIG_FINGER_RATE = 14;
+export const TRIG_FINGER_MAX = 24;
+export type TrigWeapon = 'BOW' | 'RIFLE' | 'JAMMED';
+export const TRIG_WEAPONS: TrigWeapon[] = ['BOW', 'RIFLE', 'JAMMED'];
+export type TrigState = 'FREE' | 'WALL' | 'BREAK';
+
+/** Peak force (N) of the break wall at a Wall Resistance of `wall` (0.2..1). */
+export function trigPeak(wall: number): number {
+  return 3 + 17 * Math.max(0.2, Math.min(1, wall));
+}
+
+/**
+ * Trigger resistance force (N) at `t` ∈ [0,1] travel. OFF is a plain linear spring; ON sculpts a per-weapon profile:
+ * rising tension to the Break Wall, then a snap-through drop. A jammed gun hits an immovable wall at 35 %.
+ */
+export function trigForce(weapon: TrigWeapon, t: number, wall: number, on: boolean): number {
+  if (!on) return 1.5 + 3.5 * t;
+  const peak = trigPeak(wall);
+  const B = TRIG_BREAK;
+  if (weapon === 'JAMMED') {
+    const jw = 0.35;
+    if (t < jw) return 1.2 + (30 - 1.2) * Math.pow(t / jw, 2.2);
+    return 30 + 60 * (t - jw);
+  }
+  if (t >= B) {
+    const dropEnd = B + 0.08;
+    const lo = 0.18 * peak;
+    if (t < dropEnd) return peak + (lo - peak) * ((t - B) / 0.08);
+    return lo * (1 - 0.5 * ((t - dropEnd) / (1 - dropEnd)));
+  }
+  if (weapon === 'BOW') return 1.2 + (peak - 1.2) * Math.pow(t / B, 1.6);
+  const s1 = 0.45;
+  const f1 = 2 + 0.3 * peak;
+  if (t < s1) return 2 + 0.3 * peak * (t / s1);
+  const u = (t - s1) / (B - s1);
+  return f1 + (peak - f1) * Math.pow(u, 1.4);
+}
+
+export interface TrigTarget {
+  x: number;
+  y: number;
+  r: number;
+  alive: boolean;
+  respawn: number;
+  flash: number;
+}
+
+export interface TrigBolt {
+  x: number;
+  y: number;
+  vx: number;
+  heavy: boolean;
+  life: number;
+}
+
+export interface TriggerState {
+  on: boolean;
+  wall: number;
+  weapon: TrigWeapon;
+  travel: number;
+  force: number;
+  fingerF: number;
+  hold: number;
+  held: boolean;
+  state: TrigState;
+  armed: boolean;
+  breakFlash: number;
+  shots: number;
+  hits: number;
+  dry: number;
+  targets: TrigTarget[];
+  bolts: TrigBolt[];
+  kick: number;
+  muzzle: number;
+  /** Recent (travel, force) samples of the live pull trace. */
+  trace: { t: number; f: number }[];
+  /** Seconds the last pull took from first touch to firing. */
+  lastPull: number;
+  pullTimer: number;
+}
+
+// ── Turn rate / sensitivity curves: the turret gallery ──
+
+export const TURN_WORLD_W = 900;
+export const TURN_FLOOR_Y = 492;
+export const TURN_PIVOT: Vec2 = { x: 450, y: 292 };
+/** Inner fraction of stick travel that is the fine "precision" zone. */
+export const TURN_ZONE = 0.7;
+/** Flat sensitivity: full deflection gives this turn speed (°/s at 100 % Base Sensitivity). */
+export const TURN_FLAT_MAX = 320;
+/** Inner-zone slope: fraction of the flat gain at the edge of the precision zone. */
+export const TURN_INNER_FRAC = 0.3;
+/** Outer-zone peak turn speed (°/s at 100 % Base Sensitivity). */
+export const TURN_BOOST_MAX = 780;
+/** World px of cursor offset that equals full stick deflection. */
+export const TURN_MOUSE_SPAN = 300;
+
+/** Turn speed (°/s, signed) for stick deflection `delta` ∈ [−1,1]. */
+export function turnRate(delta: number, on: boolean, base: number, exp: number): number {
+  const d = Math.max(-1, Math.min(1, delta));
+  const a = Math.abs(d);
+  const sgn = d < 0 ? -1 : 1;
+  if (!on) return sgn * a * TURN_FLAT_MAX * base;
+  const inner = TURN_FLAT_MAX * TURN_INNER_FRAC;
+  if (a <= TURN_ZONE) return sgn * inner * (a / TURN_ZONE) * base;
+  const u = (a - TURN_ZONE) / (1 - TURN_ZONE);
+  return sgn * (inner + (TURN_BOOST_MAX - inner) * Math.pow(u, Math.max(1, exp))) * base;
+}
+
+export type TurnKind = 'slow' | 'fast' | 'wide' | 'flank';
+export interface TurnTarget {
+  id: number;
+  kind: TurnKind;
+  /** Angle (rad, 0 = +x, clockwise on screen) from the pivot. */
+  ang: number;
+  R: number;
+  r: number;
+  alive: boolean;
+  timer: number;
+  flash: number;
+  /** Seconds a flanker stays before it relocates. */
+  ttl: number;
+  /** Base angle the wide drifter oscillates around. */
+  base: number;
+}
+
+export interface TurnState {
+  on: boolean;
+  base: number;
+  exp: number;
+  aim: number;
+  delta: number;
+  omega: number;
+  zone: 'PRECISION' | 'BOOST';
+  src: 'mouse' | 'keys' | 'idle';
+  keyDelta: number;
+  targets: TurnTarget[];
+  hits: number;
+  shots: number;
+  beam: number;
+  beamAng: number;
+  beamHit: boolean;
+  /** Fastest flick (°/s) seen in the last second, for the readout. */
+  peak: number;
+  /** Last quarter-second of (|δ|, |ω|) for the trace. */
+  trace: { d: number; w: number }[];
+  flankSince: number;
+}
+
+// ── Difficulty curve / pacing: the 4-stage gauntlet ──
+
+export const PACE_FLOOR_Y = 420;
+export const PACE_WORLD_W = 3100;
+export const PACE_START_X = 140;
+export const PACE_FINISH_X = 3000;
+export interface PaceStage {
+  id: string;
+  name: string;
+  beat: string;
+  x0: number;
+  x1: number;
+  /** Authored sawtooth intensity at the start / end of the stage (before Pacing Contrast). */
+  i0: number;
+  i1: number;
+  color: string;
+}
+export const PACE_STAGES: PaceStage[] = [
+  { id: 'S1', name: 'INTRO', beat: 'INTRODUCE', x0: 140, x1: 900, i0: 0.18, i1: 0.5, color: '#38D9E8' },
+  { id: 'S2', name: 'ESCALATE', beat: 'TWIST', x0: 900, x1: 1700, i0: 0.55, i1: 0.92, color: '#F59E0B' },
+  { id: 'S3', name: 'BREATHER VALLEY', beat: 'BREATHER', x0: 1700, x1: 2300, i0: 0.12, i1: 0.3, color: '#34D399' },
+  { id: 'S4', name: 'CLIMAX PEAK', beat: 'CLIMAX', x0: 2300, x1: 3000, i0: 0.42, i1: 1, color: '#FF3366' },
+];
+
+export function paceStageIndex(x: number): number {
+  let idx = 0;
+  for (let i = 0; i < PACE_STAGES.length; i++) if (x >= PACE_STAGES[i].x0) idx = i;
+  return idx;
+}
+
+/** Authored sawtooth intensity (0..1) at world x: ramps within each stage and drops at the Breather Valley. */
+export function paceSaw(x: number): number {
+  const s = PACE_STAGES[paceStageIndex(x)];
+  const f = Math.max(0, Math.min(1, (x - s.x0) / (s.x1 - s.x0)));
+  return s.i0 + (s.i1 - s.i0) * f;
+}
+
+/** Live intensity: OFF is flat maximum; ON blends from flat toward the sawtooth by Pacing Contrast (0..1). */
+export function paceIntensity(x: number, on: boolean, contrast: number): number {
+  if (!on) return 1;
+  const c = Math.max(0, Math.min(1, contrast));
+  return 1 - c * (1 - paceSaw(x));
+}
+
+export interface PaceHazard {
+  id: number;
+  kind: 'spike' | 'drone';
+  x: number;
+  w: number;
+  /** Appears when live intensity ≥ thr (thinning, so density tracks intensity). */
+  thr: number;
+  phase: number;
+  active: boolean;
+  alpha: number;
+}
+
+export interface PacingState {
+  on: boolean;
+  contrast: number;
+  hazards: PaceHazard[];
+  stage: number;
+  intensity: number;
+  clears: number;
+  deaths: number;
+  stageDeaths: number;
+  checkpoint: number;
+  phase: 'run' | 'cleared';
+  resetTimer: number;
+  flash: number;
+  deathFlash: number;
+  /** Seconds the hero has survived since the last death (for the stress readout). */
+  streak: number;
+  best: number;
+}
+
 
 export interface Dummy {
   x: number;
@@ -1418,6 +1757,14 @@ export interface WorldSnapshot {
   mastery: MasteryState | null;
   /** 10-second roguelite chamber state (Meta Loop scene), else null. */
   meta: MetaState | null;
+  /** Agility-arena rig state (Motion Matching scene), else null. */
+  motion: MotionMatchState | null;
+  /** Charge-bow range state (Adaptive Triggers scene), else null. */
+  trigger: TriggerState | null;
+  /** Aim-turret gallery state (Turn Rate / Sensitivity Curves scene), else null. */
+  turn: TurnState | null;
+  /** Four-stage gauntlet state (Difficulty Pacing scene), else null. */
+  pacing: PacingState | null;
 }
 
 /** Everything a concept needs to re-integrate horizontal velocity for one fixed tick. */

@@ -1,5 +1,23 @@
 import {
   AIM,
+  MM_FLOOR_Y,
+  MM_TAUS,
+  MM_WORLD_W,
+  PACE_FINISH_X,
+  PACE_FLOOR_Y,
+  PACE_STAGES,
+  PACE_START_X,
+  TRIG_BREAK,
+  TRIG_FINGER_MAX,
+  TRIG_FLOOR_Y,
+  TRIG_WEAPONS,
+  TURN_BOOST_MAX,
+  TURN_FLOOR_Y,
+  TURN_PIVOT,
+  TURN_ZONE,
+  paceIntensity,
+  trigForce,
+  turnRate,
   HAP_DUMMY_X,
   HAP_FLOOR_Y,
   HAP_LEDGE,
@@ -65,6 +83,7 @@ import {
 } from './api';
 import { WORLD_HEIGHT, procOrbAt, type SceneDef } from './level';
 import type { PlatformerSim } from './sim';
+import { MM_DB, paceDroneY } from './studies';
 
 const ANIM_ID = 'animation-principles-anticipation-follow-through-overshoot';
 const FOOT_IK_ID = 'inverse-kinematics-ik-foot-planting';
@@ -3202,6 +3221,936 @@ function drawWave10Hud(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
 }
 
 
+// ───────────────────────── Wave 11 scenes ─────────────────────────
+
+const W11_FONT = '700 11px "JetBrains Mono", monospace';
+
+function w11Text(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, size = 10, align: CanvasTextAlign = 'left') {
+  wave9Text(ctx, text, x, y, color, `700 ${size}px "JetBrains Mono", monospace`, align);
+}
+
+// ── Motion Matching ──
+
+function drawMotionBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot, viewW: number) {
+  const mm = world.motion;
+  if (!mm) return;
+  const x0 = Math.max(0, Math.floor((world.camera.x - 20) / 100) * 100);
+  const x1 = Math.min(MM_WORLD_W, world.camera.x + viewW + 20);
+  // Lane ticks + cones: plant a foot, cut, repeat
+  for (let x = x0; x <= x1; x += 100) {
+    const major = x % 300 === 0;
+    w10Rule(ctx, x + 0.5, MM_FLOOR_Y + 6, x + 0.5, MM_FLOOR_Y + (major ? 26 : 14), major ? '#FDE68A' : 'rgba(255,255,255,0.3)', major ? 2 : 1);
+    if (major) {
+      ctx.fillStyle = '#E85D3F';
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x - 9, MM_FLOOR_Y);
+      ctx.lineTo(x + 9, MM_FLOOR_Y);
+      ctx.lineTo(x, MM_FLOOR_Y - 22);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#FAF6E8';
+      ctx.fillRect(x - 5, MM_FLOOR_Y - 10, 10, 3);
+      w11Text(ctx, String(x), x, MM_FLOOR_Y + 42, 'rgba(253,230,138,0.75)', 9, 'center');
+    }
+  }
+  w10Rule(ctx, x0, MM_FLOOR_Y + 6.5, x1, MM_FLOOR_Y + 6.5, 'rgba(255,255,255,0.4)', 1);
+  // Pose pop flash on the ground under the hero (OFF baseline only ever triggers it)
+  if (mm.popFlash > 0.02) {
+    const cx = world.player.x + world.player.w / 2;
+    ctx.strokeStyle = `rgba(255, 51, 102, ${mm.popFlash})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(cx, MM_FLOOR_Y + 1, 26 + (1 - mm.popFlash) * 22, 7 + (1 - mm.popFlash) * 5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+function drawMotionHero(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const mm = world.motion;
+  if (!mm) return;
+  const p = world.player;
+  const f = mm.facing;
+  const cx = p.x + p.w / 2;
+  const gy = p.y + p.h + p.stepVisualY;
+  const air = !p.grounded;
+  const pose = mm.pose;
+  const feet = [0, 1].map((i) => ({ x: cx + f * pose[i], y: gy - Math.max(0, pose[2 + i]) }));
+  const reach = RM_BONE * 2 - 0.6;
+  const dxMax = Math.max(Math.abs(feet[0].x - cx), Math.abs(feet[1].x - cx));
+  const lowLift = Math.min(pose[2], pose[3]);
+  const hipH = air ? RM_REST_HIP - 6 : Math.min(RM_REST_HIP - pose[5], Math.sqrt(Math.max(36, reach * reach - dxMax * dxMax)) + lowLift);
+  const hip = { x: cx, y: gy - hipH };
+  if (p.grounded) {
+    ctx.fillStyle = 'rgba(7, 9, 20, 0.55)';
+    ctx.beginPath();
+    ctx.ellipse(cx, gy + 1, p.w * 0.7, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const drawLeg = (i: 0 | 1, fill: string) => {
+    const sol = solveLeg({ x: hip.x + (i === 0 ? 3 : -3), y: hip.y }, feet[i], RM_BONE, RM_BONE, f);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(sol.hip.x, sol.hip.y);
+    ctx.lineTo(sol.knee.x, sol.knee.y);
+    ctx.lineTo(sol.foot.x, sol.foot.y);
+    ctx.stroke();
+    ctx.strokeStyle = fill;
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    const bx = sol.foot.x - 4.5 + (f === 1 ? 1.5 : -1.5);
+    ctx.fillStyle = '#FF3366';
+    ctx.fillRect(bx, sol.foot.y - 3, 9, 4);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(bx, sol.foot.y - 3, 9, 4);
+  };
+  drawLeg(1, '#B8AA96');
+  drawLeg(0, '#FAF6E8');
+  ctx.save();
+  ctx.translate(hip.x, hip.y);
+  ctx.rotate(f * pose[4]);
+  const tailDir = -f;
+  const flutter = Math.sin(world.time * 18) * 3;
+  const ext = Math.min(10, Math.abs(p.vx) * 0.03);
+  ctx.fillStyle = '#FF3366';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(tailDir * 8, -9);
+  ctx.lineTo(tailDir * (20 + ext), -11 + flutter);
+  ctx.lineTo(tailDir * (18 + ext), -3 + flutter);
+  ctx.lineTo(tailDir * 6, -3);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = world.frozen ? '#FFD426' : '#FAF6E8';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(-p.w / 2, -21, p.w, 24, 5);
+  ctx.fill();
+  ctx.stroke();
+  const eyeX = f === 1 ? 1 : -13;
+  ctx.fillStyle = '#0D1026';
+  ctx.fillRect(eyeX, -15, 12, 9);
+  ctx.fillStyle = '#00E5FF';
+  ctx.fillRect(eyeX + (f === 1 ? 6 : 2), -12, 4, 4);
+  ctx.fillStyle = '#FF3366';
+  ctx.fillRect(-p.w / 2 + 1, -5, p.w - 2, 5);
+  ctx.restore();
+  // Intent arrow (what the player is asking for) vs the way the rig is facing
+  const dir = world.moveDir;
+  if (dir !== 0) {
+    const ay = p.y - 14;
+    const wrong = dir !== f;
+    ctx.fillStyle = wrong ? '#FF3366' : '#38D9E8';
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx + dir * 14, ay);
+    ctx.lineTo(cx + dir * 2, ay - 7);
+    ctx.lineTo(cx + dir * 2, ay + 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    if (wrong) w11Text(ctx, 'LEGS DISAGREE', cx, ay - 14, '#FF6B8A', 9, 'center');
+  }
+}
+
+function drawMotionXray(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const mm = world.motion;
+  if (!mm) return;
+  const p = world.player;
+  const cx = p.x + p.w / 2;
+  const by = MM_FLOOR_Y + 22;
+  // Predicted future trajectory breadcrumbs
+  ctx.setLineDash([5, 5]);
+  w10Rule(ctx, cx, by, cx + mm.traj[2], by, mm.on ? 'rgba(56,217,232,0.6)' : 'rgba(255,255,255,0.22)', 2);
+  ctx.setLineDash([]);
+  MM_TAUS.forEach((tau, i) => {
+    const x = cx + mm.traj[i];
+    ctx.fillStyle = mm.on ? '#38D9E8' : 'rgba(255,255,255,0.35)';
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, by, 6 - i, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    w11Text(ctx, `+${tau.toFixed(1)}s`, x, by + 20, mm.on ? '#7DE9F2' : 'rgba(255,255,255,0.45)', 9, 'center');
+  });
+  // Search panel (screen-pinned)
+  const w = 262;
+  const h = 134;
+  const x = world.camera.x + 14;
+  const y = world.camera.y + 84;
+  hudPanel(ctx, x, y, w, h, mm.on ? '#E85D3F' : 'rgba(255,255,255,0.22)');
+  ctx.font = W10_MONO;
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.fillText(`POSE DB · ${mm.dbSize} entries · q = futurePos + footVel + hipYaw`, x + 8, y + 14);
+  const e = MM_DB[mm.best];
+  ctx.font = '700 12px "JetBrains Mono", monospace';
+  ctx.fillStyle = mm.on ? '#FF8A6B' : 'rgba(255,255,255,0.7)';
+  ctx.fillText(`${mm.on ? 'BEST' : 'PLAYING'} #${mm.best} · ${e ? e.clip : '—'} · yaw ${e ? (e.yaw > 0 ? '+1' : '−1') : '—'}`, x + 8, y + 32);
+  // Cost bar (stacked terms)
+  const bx = x + 8;
+  const bw = w - 16;
+  ctx.fillStyle = '#101016';
+  ctx.fillRect(bx, y + 40, bw, 10);
+  const scale = 0.5;
+  let cur = 0;
+  const seg = (v: number, col: string) => {
+    const wv = Math.min(bw - cur, (Math.max(0, v) / scale) * bw);
+    ctx.fillStyle = col;
+    ctx.fillRect(bx + cur, y + 40, wv, 10);
+    cur += wv;
+  };
+  seg(mm.costTraj, '#38D9E8');
+  seg(mm.costFoot, '#F59E0B');
+  seg(mm.costYaw, '#A78BFA');
+  seg(mm.costPhase, '#34D399');
+  ctx.font = W10_MONO;
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillText('cost: traj · foot · yaw · phase', bx, y + 63);
+  // Database search heat strip
+  const cell = bw / MM_DB.length;
+  for (let i = 0; i < MM_DB.length; i++) {
+    const c = mm.costs[i];
+    const a = Math.max(0.08, 1 - Math.min(1, c * 2.2));
+    ctx.fillStyle = `rgba(232, 93, 63, ${a})`;
+    ctx.fillRect(bx + i * cell, y + 70, Math.max(1, cell), 22);
+  }
+  w10Rule(ctx, bx + (mm.best + 0.5) * cell, y + 66, bx + (mm.best + 0.5) * cell, y + 96, '#FFFFFF', 2);
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.fillText('search heat (bright = low cost)', bx, y + 108);
+  ctx.fillStyle = mm.on ? '#34D399' : '#FF6B8A';
+  ctx.fillText(
+    mm.on ? `inertialized blend · latency ${mm.latencyMs} ms` : `canned ${mm.sm}${mm.pend ? ` → ${mm.pend} in ${Math.max(0, mm.pendT).toFixed(2)}s` : ''} · pops ${mm.pops}`,
+    bx,
+    y + 124
+  );
+}
+
+// ── Adaptive Triggers ──
+
+function drawTriggerBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const tr = world.trigger;
+  if (!tr) return;
+  const t = world.time;
+  // Targets on posts (low ground board, mid post, high post — jump to line the bolt up)
+  tr.targets.forEach((tg, i) => {
+    ctx.fillStyle = '#25252E';
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.5;
+    ctx.fillRect(tg.x - 4, tg.y + tg.r, 8, TRIG_FLOOR_Y - tg.y - tg.r);
+    ctx.strokeRect(tg.x - 4, tg.y + tg.r, 8, TRIG_FLOOR_Y - tg.y - tg.r);
+    ctx.fillRect(tg.x - 18, TRIG_FLOOR_Y - 7, 36, 7);
+    ctx.strokeRect(tg.x - 18, TRIG_FLOOR_Y - 7, 36, 7);
+    if (!tg.alive) {
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(tg.x, tg.y, tg.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      return;
+    }
+    const flash = tg.flash > 0;
+    const rings = [tg.r, tg.r * 0.68, tg.r * 0.36];
+    rings.forEach((r, k) => {
+      ctx.fillStyle = flash ? '#FFFFFF' : k % 2 === 0 ? '#FAF6E8' : '#FF3366';
+      ctx.beginPath();
+      ctx.arc(tg.x, tg.y, r, 0, Math.PI * 2);
+      ctx.fill();
+      if (k === 0) {
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+    });
+    w11Text(ctx, ['GROUND', 'JUMP', 'APEX'][i], tg.x, tg.y - tg.r - 8, 'rgba(255,255,255,0.5)', 9, 'center');
+  });
+  // Bolts
+  for (const b of tr.bolts) {
+    const dir = Math.sign(b.vx) || 1;
+    const len = b.heavy ? 90 : 34;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = b.heavy ? 'rgba(56,217,232,0.35)' : 'rgba(253,230,138,0.3)';
+    ctx.lineWidth = b.heavy ? 9 : 5;
+    ctx.beginPath();
+    ctx.moveTo(b.x - dir * len, b.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.strokeStyle = b.heavy ? '#E0FBFF' : '#FDE68A';
+    ctx.lineWidth = b.heavy ? 3 : 2;
+    ctx.beginPath();
+    ctx.moveTo(b.x - dir * len, b.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+  void t;
+}
+
+/** The weapon in the hero's hands: bow string / rifle charge follows the live trigger travel. */
+function drawTriggerWeapon(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const tr = world.trigger;
+  if (!tr) return;
+  const p = world.player;
+  const f = p.facing;
+  const cx = p.x + p.w / 2;
+  const cy = p.y + 14;
+  ctx.save();
+  ctx.translate(cx + f * 12, cy);
+  ctx.scale(f, 1);
+  ctx.lineCap = 'round';
+  if (tr.weapon === 'BOW') {
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(8, 0, 22, -1.15, 1.15);
+    ctx.stroke();
+    ctx.strokeStyle = '#E85D3F';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    const pull = tr.travel * 16;
+    ctx.strokeStyle = '#FAF6E8';
+    ctx.lineWidth = 1.5;
+    const tipY = Math.sin(1.15) * 22;
+    const tipX = 8 + Math.cos(1.15) * 22;
+    ctx.beginPath();
+    ctx.moveTo(tipX, -tipY);
+    ctx.lineTo(tipX - pull, 0);
+    ctx.lineTo(tipX, tipY);
+    ctx.stroke();
+    if (tr.armed && tr.travel > 0.02) {
+      ctx.strokeStyle = '#FDE68A';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(tipX - pull, 0);
+      ctx.lineTo(tipX - pull + 26, 0);
+      ctx.stroke();
+    }
+  } else {
+    const jam = tr.weapon === 'JAMMED';
+    const col = jam ? '#FF3366' : '#38D9E8';
+    ctx.fillStyle = '#2B2530';
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.5;
+    ctx.fillRect(-4, -5, 46, 10);
+    ctx.strokeRect(-4, -5, 46, 10);
+    ctx.fillStyle = col;
+    const charge = jam ? 0.35 + (tr.travel > 0.3 ? Math.sin(world.time * 70) * 0.05 : 0) : Math.min(1, tr.travel / 0.65);
+    ctx.fillRect(0, -2, 38 * charge, 4);
+    ctx.fillRect(40, -3, 4, 6);
+  }
+  if (tr.muzzle > 0.02) {
+    ctx.fillStyle = `rgba(255, 255, 255, ${tr.muzzle})`;
+    ctx.beginPath();
+    ctx.arc(tr.weapon === 'BOW' ? 38 : 48, 0, 6 + tr.muzzle * 9, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** Always-on trigger gauge: weapon chips, travel bar with the Break Wall, force meter and state chip. */
+function drawTriggerGauge(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const tr = world.trigger;
+  if (!tr) return;
+  const w = 388;
+  const h = 84;
+  const x = world.camera.x + world.viewW / 2 - w / 2;
+  const y = world.camera.y + 442;
+  const stateCol = tr.state === 'BREAK' ? '#FF3366' : tr.state === 'WALL' ? '#F59E0B' : '#34D399';
+  hudPanel(ctx, x, y, w, h, stateCol);
+  TRIG_WEAPONS.forEach((wp, i) => {
+    const on = tr.weapon === wp;
+    const cx0 = x + 8 + i * 94;
+    ctx.fillStyle = on ? (wp === 'JAMMED' ? '#FF3366' : '#E85D3F') : '#15151B';
+    ctx.fillRect(cx0, y + 7, 88, 16);
+    ctx.strokeStyle = on ? '#FFFFFF' : 'rgba(255,255,255,0.2)';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(cx0, y + 7, 88, 16);
+    w11Text(ctx, `${i + 1} ${wp}`, cx0 + 44, y + 19, on ? '#FFFFFF' : 'rgba(255,255,255,0.45)', 10, 'center');
+  });
+  w11Text(ctx, tr.on ? 'ADAPTIVE' : 'LINEAR', x + w - 8, y + 19, tr.on ? '#FF8A6B' : 'rgba(255,255,255,0.5)', 10, 'right');
+  const bx = x + 10;
+  const bw = w - 20;
+  const by = y + 30;
+  ctx.fillStyle = '#0C0C11';
+  ctx.fillRect(bx, by, bw, 16);
+  if (tr.on && tr.weapon !== 'JAMMED') {
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.28)';
+    ctx.fillRect(bx + bw * 0.45, by, bw * (TRIG_BREAK - 0.45), 16);
+    ctx.fillStyle = 'rgba(255, 51, 102, 0.28)';
+    ctx.fillRect(bx + bw * TRIG_BREAK, by, bw * 0.08, 16);
+    w10Rule(ctx, bx + bw * TRIG_BREAK, by - 3, bx + bw * TRIG_BREAK, by + 19, '#FFFFFF', 2);
+    w11Text(ctx, 'BREAK WALL', bx + bw * TRIG_BREAK, by + 29, '#FDE68A', 8, 'center');
+  } else if (tr.on) {
+    ctx.fillStyle = 'rgba(255, 51, 102, 0.35)';
+    ctx.fillRect(bx + bw * 0.35, by, bw * 0.65, 16);
+    w10Rule(ctx, bx + bw * 0.35, by - 3, bx + bw * 0.35, by + 19, '#FF3366', 2);
+    w11Text(ctx, 'JAM', bx + bw * 0.35, by + 29, '#FF6B8A', 8, 'center');
+  }
+  ctx.fillStyle = stateCol;
+  ctx.fillRect(bx, by, bw * tr.travel, 16);
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(bx, by, bw, 16);
+  w10Rule(ctx, bx + bw * tr.travel, by - 2, bx + bw * tr.travel, by + 18, '#FFFFFF', 2);
+  w11Text(ctx, `TRAVEL ${Math.round(tr.travel * 100)}%`, x + 10, y + 74, 'rgba(255,255,255,0.85)', 10);
+  w11Text(ctx, `FORCE ${tr.force.toFixed(1)} N`, x + 142, y + 74, '#FDE68A', 10);
+  w11Text(ctx, tr.state, x + w - 10, y + 74, stateCol, 11, 'right');
+}
+
+function drawTriggerXray(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const tr = world.trigger;
+  if (!tr) return;
+  const w = 252;
+  const h = 168;
+  const x = world.camera.x + 14;
+  const y = world.camera.y + 84;
+  hudPanel(ctx, x, y, w, h, 'rgba(255,255,255,0.22)');
+  ctx.font = W10_MONO;
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.fillText('FORCE (N) vs TRIGGER TRAVEL (%)', x + 8, y + 14);
+  const px = x + 34;
+  const py = y + 26;
+  const pw = w - 46;
+  const ph = h - 54;
+  const fmax = TRIG_FINGER_MAX;
+  const X = (t: number) => px + t * pw;
+  const Y = (f: number) => py + ph - (Math.min(fmax, f) / fmax) * ph;
+  ctx.fillStyle = '#0C0C11';
+  ctx.fillRect(px, py, pw, ph);
+  // Break-wall zone
+  if (tr.on && tr.weapon !== 'JAMMED') {
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.2)';
+    ctx.fillRect(X(0.45), py, X(TRIG_BREAK) - X(0.45), ph);
+    ctx.fillStyle = 'rgba(255, 51, 102, 0.22)';
+    ctx.fillRect(X(TRIG_BREAK), py, X(TRIG_BREAK + 0.08) - X(TRIG_BREAK), ph);
+  }
+  // Grid
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+  ctx.lineWidth = 1;
+  for (let k = 0; k <= 4; k++) {
+    ctx.beginPath();
+    ctx.moveTo(px, py + (ph * k) / 4);
+    ctx.lineTo(px + pw, py + (ph * k) / 4);
+    ctx.stroke();
+  }
+  // OFF baseline (linear spring)
+  ctx.setLineDash([5, 4]);
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (let k = 0; k <= 40; k++) {
+    const t = k / 40;
+    const f = trigForce(tr.weapon, t, tr.wall, false);
+    if (k === 0) ctx.moveTo(X(t), Y(f));
+    else ctx.lineTo(X(t), Y(f));
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  if (tr.on) {
+    ctx.strokeStyle = tr.weapon === 'JAMMED' ? '#FF3366' : '#FF8A6B';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    for (let k = 0; k <= 100; k++) {
+      const t = k / 100;
+      const f = trigForce(tr.weapon, t, tr.wall, true);
+      if (k === 0) ctx.moveTo(X(t), Y(f));
+      else ctx.lineTo(X(t), Y(f));
+    }
+    ctx.stroke();
+  }
+  // Finger force line
+  if (tr.held) w10Rule(ctx, px, Y(tr.fingerF), px + pw, Y(tr.fingerF), 'rgba(125,211,252,0.6)', 1);
+  // Live pull trace + cursor dot
+  if (tr.trace.length > 1) {
+    ctx.strokeStyle = 'rgba(253,230,138,0.8)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    tr.trace.forEach((s, i) => (i === 0 ? ctx.moveTo(X(s.t), Y(s.f)) : ctx.lineTo(X(s.t), Y(s.f))));
+    ctx.stroke();
+  }
+  ctx.fillStyle = tr.state === 'BREAK' ? '#FF3366' : '#FFFFFF';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(X(tr.travel), Y(tr.force), 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.font = W10_MONO;
+  ctx.fillStyle = 'rgba(255,255,255,0.45)';
+  ctx.fillText('0', px - 4, py + ph + 12);
+  ctx.fillText('50', X(0.5) - 6, py + ph + 12);
+  ctx.fillText('100%', px + pw - 24, py + ph + 12);
+  ctx.fillText(`${fmax}N`, x + 6, py + 8);
+  ctx.fillText('0N', x + 10, py + ph);
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.fillText(tr.on ? 'solid = sculpted · dashed = linear spring' : 'linear spring: no wall, no click', x + 8, y + h - 8);
+}
+
+// ── Turn Curves ──
+
+function drawTurnBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const tn = world.turn;
+  if (!tn) return;
+  const c = TURN_PIVOT;
+  // Arena rings + 30° ticks
+  ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+  ctx.lineWidth = 1;
+  for (const r of [120, 165, 200]) {
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  for (let a = 0; a < 360; a += 30) {
+    const rad = (a * Math.PI) / 180;
+    w10Rule(ctx, c.x + Math.cos(rad) * 214, c.y + Math.sin(rad) * 214, c.x + Math.cos(rad) * 224, c.y + Math.sin(rad) * 224, 'rgba(255,255,255,0.28)', 1);
+  }
+  for (const t of tn.targets) {
+    const x = c.x + Math.cos(t.ang) * t.R;
+    const y = c.y + Math.sin(t.ang) * t.R;
+    if (!t.alive) continue;
+    const flank = t.kind === 'flank';
+    const col = flank ? '#FF3366' : t.kind === 'fast' ? '#F59E0B' : '#38D9E8';
+    ctx.fillStyle = t.flash > 0 ? '#FFFFFF' : '#FAF6E8';
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(x, y, t.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(x, y, t.r * 0.55, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = INK;
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(1.5, t.r * 0.18), 0, Math.PI * 2);
+    ctx.fill();
+    if (flank) {
+      ctx.strokeStyle = 'rgba(255,51,102,0.7)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, y, t.r + 6, -Math.PI / 2, -Math.PI / 2 + (t.ttl / 2.6) * Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  // Fired beam
+  if (tn.beam > 0.02) {
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = tn.beamHit ? `rgba(253,230,138,${tn.beam})` : `rgba(56,217,232,${tn.beam * 0.8})`;
+    ctx.lineWidth = 2 + tn.beam * 5;
+    ctx.beginPath();
+    ctx.moveTo(c.x, c.y);
+    ctx.lineTo(c.x + Math.cos(tn.beamAng) * 250, c.y + Math.sin(tn.beamAng) * 250);
+    ctx.stroke();
+  }
+}
+
+function drawTurret(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const tn = world.turn;
+  if (!tn) return;
+  const c = TURN_PIVOT;
+  // Pylon
+  ctx.fillStyle = '#25252E';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.5;
+  ctx.fillRect(c.x - 10, c.y + 12, 20, TURN_FLOOR_Y - c.y - 12);
+  ctx.strokeRect(c.x - 10, c.y + 12, 20, TURN_FLOOR_Y - c.y - 12);
+  ctx.fillRect(c.x - 34, TURN_FLOOR_Y - 10, 68, 10);
+  ctx.strokeRect(c.x - 34, TURN_FLOOR_Y - 10, 68, 10);
+  // Laser sight
+  ctx.setLineDash([3, 5]);
+  ctx.strokeStyle = tn.on ? 'rgba(52, 211, 153, 0.55)' : 'rgba(255, 107, 138, 0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(c.x, c.y);
+  ctx.lineTo(c.x + Math.cos(tn.aim) * 240, c.y + Math.sin(tn.aim) * 240);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // Barrel
+  ctx.save();
+  ctx.translate(c.x, c.y);
+  ctx.rotate(tn.aim);
+  ctx.fillStyle = '#2B2530';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.5;
+  ctx.fillRect(0, -6, 46, 12);
+  ctx.strokeRect(0, -6, 46, 12);
+  ctx.fillStyle = '#E85D3F';
+  ctx.fillRect(36, -4, 10, 8);
+  ctx.restore();
+  ctx.fillStyle = '#FAF6E8';
+  ctx.beginPath();
+  ctx.arc(c.x, c.y, 13, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#00E5FF';
+  ctx.fillRect(c.x - 5, c.y - 3, 10, 6);
+}
+
+function drawTurnStickGauge(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const tn = world.turn;
+  if (!tn) return;
+  const w = 340;
+  const h = 70;
+  const x = world.camera.x + world.viewW / 2 - w / 2;
+  const y = world.camera.y + 448;
+  hudPanel(ctx, x, y, w, h, tn.zone === 'BOOST' ? '#F59E0B' : 'rgba(255,255,255,0.22)');
+  const bx = x + 14;
+  const bw = w - 28;
+  const by = y + 24;
+  ctx.fillStyle = '#0C0C11';
+  ctx.fillRect(bx, by, bw, 14);
+  const mid = bx + bw / 2;
+  const inner = (bw / 2) * TURN_ZONE;
+  ctx.fillStyle = 'rgba(56,217,232,0.2)';
+  ctx.fillRect(mid - inner, by, inner * 2, 14);
+  ctx.fillStyle = 'rgba(245,158,11,0.24)';
+  ctx.fillRect(bx, by, bw / 2 - inner, 14);
+  ctx.fillRect(mid + inner, by, bw / 2 - inner, 14);
+  w10Rule(ctx, mid - inner, by - 2, mid - inner, by + 16, 'rgba(255,255,255,0.4)', 1);
+  w10Rule(ctx, mid + inner, by - 2, mid + inner, by + 16, 'rgba(255,255,255,0.4)', 1);
+  w10Rule(ctx, mid, by - 2, mid, by + 16, 'rgba(255,255,255,0.7)', 1.5);
+  const nx = mid + tn.delta * (bw / 2);
+  ctx.fillStyle = tn.zone === 'BOOST' ? '#F59E0B' : '#38D9E8';
+  ctx.fillRect(Math.min(mid, nx), by + 3, Math.abs(nx - mid), 8);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2;
+  ctx.fillRect(nx - 3, by - 4, 6, 22);
+  ctx.strokeRect(nx - 3, by - 4, 6, 22);
+  w11Text(ctx, `STICK ${tn.delta >= 0 ? '+' : '−'}${Math.abs(tn.delta).toFixed(2)}  ·  ${tn.src.toUpperCase()}`, x + 14, y + 16, 'rgba(255,255,255,0.8)', 10);
+  w11Text(ctx, tn.on ? 'S-CURVE' : 'FLAT LINEAR', x + w - 14, y + 16, tn.on ? '#34D399' : '#FF8A8A', 10, 'right');
+  w11Text(ctx, 'PRECISION', mid, by + 30, '#7DE9F2', 8, 'center');
+  w11Text(ctx, 'BOOST', bx + (bw / 2 - inner) / 2, by + 30, '#FDE68A', 8, 'center');
+  w11Text(ctx, 'BOOST', bx + bw - (bw / 2 - inner) / 2, by + 30, '#FDE68A', 8, 'center');
+  w11Text(ctx, `${Math.round(Math.abs(tn.omega))} °/s`, x + w / 2, y + 62, tn.zone === 'BOOST' ? '#FDE68A' : '#FFFFFF', 12, 'center');
+}
+
+function drawTurnXray(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const tn = world.turn;
+  if (!tn) return;
+  const c = TURN_PIVOT;
+  // Hit cones: the angular tolerance the beam must land inside
+  for (const t of tn.targets) {
+    if (!t.alive) continue;
+    const rad = Math.atan2(t.r, t.R) + 0.012;
+    ctx.fillStyle = 'rgba(253, 230, 138, 0.14)';
+    ctx.beginPath();
+    ctx.moveTo(c.x, c.y);
+    ctx.arc(c.x, c.y, t.R + t.r, t.ang - rad, t.ang + rad);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const w = 252;
+  const h = 188;
+  const x = world.camera.x + 14;
+  const y = world.camera.y + 84;
+  hudPanel(ctx, x, y, w, h, 'rgba(255,255,255,0.22)');
+  ctx.font = W10_MONO;
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.fillText('STICK INPUT → ANGULAR VELOCITY (°/s)', x + 8, y + 14);
+  const px = x + 36;
+  const py = y + 26;
+  const pw = w - 50;
+  const ph = h - 58;
+  const ymax = Math.max(TURN_BOOST_MAX, 320) * Math.max(0.4, tn.base) * 1.05;
+  const X = (d: number) => px + d * pw;
+  const Y = (v: number) => py + ph - (Math.min(ymax, v) / ymax) * ph;
+  ctx.fillStyle = '#0C0C11';
+  ctx.fillRect(px, py, pw, ph);
+  ctx.fillStyle = 'rgba(56, 217, 232, 0.16)';
+  ctx.fillRect(px, py, pw * TURN_ZONE, ph);
+  ctx.fillStyle = 'rgba(245, 158, 11, 0.2)';
+  ctx.fillRect(px + pw * TURN_ZONE, py, pw * (1 - TURN_ZONE), ph);
+  w11Text(ctx, 'PRECISION', px + (pw * TURN_ZONE) / 2, py + 12, '#7DE9F2', 8, 'center');
+  w11Text(ctx, 'BOOST', px + pw * (TURN_ZONE + (1 - TURN_ZONE) / 2), py + 12, '#FDE68A', 8, 'center');
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+  ctx.lineWidth = 1;
+  for (let k = 1; k < 4; k++) {
+    ctx.beginPath();
+    ctx.moveTo(px, py + (ph * k) / 4);
+    ctx.lineTo(px + pw, py + (ph * k) / 4);
+    ctx.stroke();
+  }
+  const curve = (on: boolean, stroke: string, dash: number[], lw: number) => {
+    ctx.setLineDash(dash);
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    for (let k = 0; k <= 60; k++) {
+      const d = k / 60;
+      const v = Math.abs(turnRate(d, on, tn.base, tn.exp));
+      if (k === 0) ctx.moveTo(X(d), Y(v));
+      else ctx.lineTo(X(d), Y(v));
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+  };
+  curve(false, 'rgba(255,255,255,0.55)', [5, 4], 1.5);
+  curve(true, tn.on ? '#34D399' : 'rgba(52,211,153,0.35)', [], tn.on ? 2.6 : 1.5);
+  // Live cursor dot
+  const dd = Math.abs(tn.delta);
+  const ww = Math.abs(tn.omega);
+  ctx.fillStyle = tn.zone === 'BOOST' ? '#F59E0B' : '#38D9E8';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(X(dd), Y(ww), 5.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.font = W10_MONO;
+  ctx.fillStyle = 'rgba(255,255,255,0.45)';
+  ctx.fillText('0', px - 4, py + ph + 12);
+  ctx.fillText('stick travel', px + pw / 2 - 28, py + ph + 12);
+  ctx.fillText('1.0', px + pw - 14, py + ph + 12);
+  ctx.fillText(`${Math.round(ymax)}`, x + 6, py + 8);
+  ctx.fillText('0', x + 22, py + ph);
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.fillText(tn.on ? `solid = S-curve (boost ^${tn.exp.toFixed(1)}) · dashed = flat` : 'dashed = flat linear (active)', x + 8, y + h - 8);
+}
+
+// ── Difficulty Pacing ──
+
+const PACE_CURVE_Y0 = 190;
+const PACE_CURVE_H = 92;
+
+function drawPacingBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const pc = world.pacing;
+  if (!pc) return;
+  const t = world.time;
+  const on = pc.on;
+  // Stage bands on the floor + breather tint
+  PACE_STAGES.forEach((s, i) => {
+    ctx.fillStyle = s.color;
+    ctx.globalAlpha = 0.55;
+    ctx.fillRect(s.x0, PACE_FLOOR_Y - 3, s.x1 - s.x0, 3);
+    ctx.globalAlpha = 1;
+    if (on && i === 2) {
+      ctx.fillStyle = 'rgba(52, 211, 153, 0.05)';
+      ctx.fillRect(s.x0, 100, s.x1 - s.x0, PACE_FLOOR_Y - 100);
+    }
+    // Stage gate
+    ctx.fillStyle = '#E5E7EB';
+    ctx.fillRect(s.x0, PACE_FLOOR_Y - 120, 3, 120);
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 4; c++) {
+        ctx.fillStyle = (r + c) % 2 === 0 ? s.color : INK;
+        ctx.fillRect(s.x0 + 3 + c * 9, PACE_FLOOR_Y - 120 + r * 9, 9, 9);
+      }
+    }
+    w11Text(ctx, `${s.id}: ${s.name}`, s.x0 + 20, PACE_FLOOR_Y - 130, s.color, 11, 'center');
+    if (on) w11Text(ctx, s.beat, s.x0 + 20, PACE_FLOOR_Y - 144, 'rgba(255,255,255,0.55)', 9, 'center');
+  });
+  // Finish flag
+  ctx.fillStyle = '#E5E7EB';
+  ctx.fillRect(PACE_FINISH_X, PACE_FLOOR_Y - 120, 3, 120);
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 4; c++) {
+      ctx.fillStyle = (r + c) % 2 === 0 ? '#FAF6E8' : '#070914';
+      ctx.fillRect(PACE_FINISH_X + 3 + c * 9, PACE_FLOOR_Y - 120 + r * 9, 9, 9);
+    }
+  }
+  w11Text(ctx, 'FINISH', PACE_FINISH_X + 20, PACE_FLOOR_Y - 130, '#FAF6E8', 11, 'center');
+  // Hazards
+  for (const h of pc.hazards) {
+    if (h.alpha < 0.03) continue;
+    if (h.x < world.camera.x - 80 || h.x > world.camera.x + world.viewW + 80) continue;
+    ctx.globalAlpha = Math.min(1, h.alpha);
+    if (h.kind === 'spike') {
+      const n = Math.max(2, Math.round(h.w / 11));
+      const tw = h.w / n;
+      ctx.fillStyle = '#FF3366';
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2;
+      for (let k = 0; k < n; k++) {
+        ctx.beginPath();
+        ctx.moveTo(h.x + k * tw, PACE_FLOOR_Y);
+        ctx.lineTo(h.x + k * tw + tw / 2, PACE_FLOOR_Y - 24);
+        ctx.lineTo(h.x + (k + 1) * tw, PACE_FLOOR_Y);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else {
+      const y = paceDroneY(h, t);
+      const x = h.x + 11;
+      ctx.strokeStyle = 'rgba(255, 107, 74, 0.25)';
+      ctx.setLineDash([3, 5]);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x, PACE_FLOOR_Y - 20);
+      ctx.lineTo(x, PACE_FLOOR_Y - 130);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#F59E0B';
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(x, y, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = INK;
+      ctx.beginPath();
+      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      const sp = (t * 14) % (Math.PI * 2);
+      w10Rule(ctx, x - 13 * Math.cos(sp), y - 12, x + 13 * Math.cos(sp), y - 12, '#FDE68A', 2);
+    }
+    ctx.globalAlpha = 1;
+  }
+  // Death flash vignette + cleared banner (screen-pinned)
+  if (pc.deathFlash > 0.02) {
+    ctx.fillStyle = `rgba(255, 51, 102, ${pc.deathFlash * 0.22})`;
+    ctx.fillRect(world.camera.x, world.camera.y, world.viewW, 540);
+  }
+  if (pc.phase === 'cleared') {
+    const bx = world.camera.x + world.viewW / 2 - 150;
+    const by = world.camera.y + 150;
+    ctx.fillStyle = 'rgba(5, 5, 8, 0.92)';
+    ctx.fillRect(bx, by, 300, 70);
+    ctx.strokeStyle = on ? '#FDE68A' : '#9CA3AF';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx, by, 300, 70);
+    wave9Text(ctx, 'GAUNTLET CLEARED', bx + 150, by + 28, on ? '#FDE68A' : '#E5E7EB', '700 18px "Chakra Petch", sans-serif', 'center');
+    w11Text(ctx, `${pc.clears} clear${pc.clears === 1 ? '' : 's'} · ${pc.deaths} death${pc.deaths === 1 ? '' : 's'}${on ? '' : ' · flat grind'}`, bx + 150, by + 52, 'rgba(255,255,255,0.8)', 11, 'center');
+  }
+}
+
+function drawPacingXray(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const pc = world.pacing;
+  if (!pc) return;
+  const yOf = (i: number) => PACE_CURVE_Y0 - i * PACE_CURVE_H;
+  const x0 = PACE_START_X;
+  const x1 = PACE_FINISH_X;
+  // Plot backdrop across the whole stage
+  ctx.fillStyle = 'rgba(5, 5, 8, 0.7)';
+  ctx.fillRect(x0 - 12, yOf(1) - 14, x1 - x0 + 24, PACE_CURVE_H + 28);
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x0 - 12, yOf(1) - 14, x1 - x0 + 24, PACE_CURVE_H + 28);
+  w10Rule(ctx, x0 - 12, yOf(1), x1 + 12, yOf(1), 'rgba(255,255,255,0.1)', 1);
+  w10Rule(ctx, x0 - 12, yOf(0), x1 + 12, yOf(0), 'rgba(255,255,255,0.25)', 1);
+  PACE_STAGES.forEach((s) => {
+    ctx.fillStyle = s.color;
+    ctx.globalAlpha = 0.07;
+    ctx.fillRect(s.x0, yOf(1) - 14, s.x1 - s.x0, PACE_CURVE_H + 28);
+    ctx.globalAlpha = 1;
+    w10Rule(ctx, s.x0, yOf(1) - 14, s.x0, yOf(0) + 14, 'rgba(255,255,255,0.18)', 1);
+    w11Text(ctx, `${s.id} ${s.beat}`, s.x0 + 8, yOf(1) - 3, s.color, 9);
+  });
+  w11Text(ctx, 'INTENSITY', x0 - 6, yOf(1) + 12, 'rgba(255,255,255,0.45)', 8);
+  // Flat OFF line
+  ctx.setLineDash([7, 5]);
+  w10Rule(ctx, x0, yOf(1), x1, yOf(1), pc.on ? 'rgba(255,255,255,0.4)' : '#FF3366', pc.on ? 1.5 : 3);
+  ctx.setLineDash([]);
+  // Live curve (filled)
+  ctx.beginPath();
+  ctx.moveTo(x0, yOf(0));
+  for (let x = x0; x <= x1; x += 10) ctx.lineTo(x, yOf(paceIntensity(x, pc.on, pc.contrast)));
+  ctx.lineTo(x1, yOf(0));
+  ctx.closePath();
+  ctx.fillStyle = pc.on ? 'rgba(245, 158, 11, 0.16)' : 'rgba(255, 51, 102, 0.1)';
+  ctx.fill();
+  ctx.strokeStyle = pc.on ? '#FDE68A' : 'rgba(255, 107, 138, 0.8)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  for (let x = x0; x <= x1; x += 4) {
+    const i = paceIntensity(x, pc.on, pc.contrast);
+    // Break the polyline at the sawtooth drops
+    const atEdge = PACE_STAGES.some((s) => Math.abs(x - s.x0) < 2.5 && s.x0 > x0);
+    if (x === x0 || atEdge) ctx.moveTo(x, yOf(i));
+    else ctx.lineTo(x, yOf(i));
+  }
+  ctx.stroke();
+  // Ghosts of hazards the curve currently suppresses
+  ctx.setLineDash([3, 3]);
+  ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+  ctx.lineWidth = 1;
+  for (const h of pc.hazards) {
+    if (h.alpha > 0.5 || h.x < world.camera.x - 40 || h.x > world.camera.x + world.viewW + 40) continue;
+    if (h.kind === 'spike') ctx.strokeRect(h.x, PACE_FLOOR_Y - 24, h.w, 24);
+    else {
+      ctx.beginPath();
+      ctx.arc(h.x + 11, PACE_FLOOR_Y - 75, 10, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.setLineDash([]);
+  // Player marker advancing along the curve
+  const p = world.player;
+  const cx = Math.max(x0, Math.min(x1, p.x + p.w / 2));
+  const iNow = pc.intensity;
+  ctx.setLineDash([2, 4]);
+  w10Rule(ctx, cx, yOf(iNow), cx, p.y - 6, 'rgba(255,255,255,0.35)', 1);
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(cx, yOf(iNow), 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  w11Text(ctx, `${Math.round(iNow * 100)}%`, cx, yOf(iNow) - 12, '#FFFFFF', 11, 'center');
+}
+
+function drawWave11Hud(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const w = 176;
+  const x = world.camera.x + world.viewW - w - 14;
+  const y = world.camera.y + 14;
+  ctx.textAlign = 'left';
+  ctx.font = '700 11px "JetBrains Mono", monospace';
+  const row = (yy: number, label: string, value: string, vx: number, border: string, valueCol: string) => {
+    hudPanel(ctx, x, yy, w, 26, border);
+    ctx.font = '700 11px "JetBrains Mono", monospace';
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText(label, x + 10, yy + 17);
+    ctx.fillStyle = valueCol;
+    ctx.fillText(value, x + vx, yy + 17);
+  };
+  const mm = world.motion;
+  if (mm) {
+    row(y, 'ENGINE', mm.on ? 'MOTION MATCH' : 'STATE MACHINE', 66, mm.on ? '#E85D3F' : 'rgba(255,255,255,0.22)', mm.on ? '#FF8A6B' : 'rgba(255,255,255,0.8)');
+    row(y + 34, 'TURN LAG', `${mm.latencyMs} ms`, 84, mm.latencyMs > 120 ? '#FF3366' : '#34D399', mm.latencyMs > 120 ? '#FF6B8A' : '#34D399');
+    if (!mm.on) row(y + 68, 'POSE POPS', String(mm.pops), 94, mm.popFlash > 0.2 ? '#FF3366' : 'rgba(255,255,255,0.22)', '#FF6B8A');
+  }
+  const tr = world.trigger;
+  if (tr) {
+    row(y, 'HITS', `${tr.hits} / ${tr.shots} shots`, 52, 'rgba(255,255,255,0.22)', '#FDE68A');
+    row(y + 34, 'PULL TIME', tr.lastPull > 0 ? `${tr.lastPull.toFixed(2)} s` : '— —', 90, tr.on ? '#E85D3F' : 'rgba(255,255,255,0.22)', 'rgba(255,255,255,0.85)');
+    if (tr.dry > 0) row(y + 68, 'DRY CLICKS', String(tr.dry), 100, '#FF3366', '#FF6B8A');
+  }
+  const tn = world.turn;
+  if (tn) {
+    row(y, 'HITS', `${tn.hits} / ${tn.shots} shots`, 52, 'rgba(255,255,255,0.22)', '#FDE68A');
+    row(y + 34, 'PEAK FLICK', `${Math.round(tn.peak)} °/s`, 98, tn.on ? '#34D399' : 'rgba(255,255,255,0.22)', 'rgba(255,255,255,0.85)');
+  }
+  const pc = world.pacing;
+  if (pc) {
+    const st = PACE_STAGES[pc.stage];
+    row(y, st.id, pc.on ? st.beat : st.name, 38, st.color, st.color);
+    hudPanel(ctx, x, y + 34, w, 26, pc.intensity > 0.8 ? '#FF3366' : pc.intensity < 0.35 ? '#34D399' : '#F59E0B');
+    ctx.font = '700 11px "JetBrains Mono", monospace';
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('INTENSITY', x + 10, y + 51);
+    ctx.fillStyle = '#101016';
+    ctx.fillRect(x + 84, y + 41, 80, 10);
+    ctx.fillStyle = pc.intensity > 0.8 ? '#FF3366' : pc.intensity < 0.35 ? '#34D399' : '#F59E0B';
+    ctx.fillRect(x + 84, y + 41, 80 * pc.intensity, 10);
+    row(y + 68, 'CLEARS', `${pc.clears}  ·  DEATHS ${pc.deaths}`, 66, 'rgba(255,255,255,0.22)', 'rgba(255,255,255,0.88)');
+  }
+}
+
+
 export interface RenderOptions {
   width: number;
   height: number;
@@ -3241,7 +4190,7 @@ export function renderPlatformer(
   const camY = world.camera.y;
 
   // Cursor → world space (Aim Assist reads it on the next sim tick)
-  if ((scene.aim || scene.analogStick) && ctx.canvas) {
+  if ((scene.aim || scene.analogStick || scene.triggerRange || scene.turretGallery) && ctx.canvas) {
     const ptr = trackPointer(ctx.canvas);
     world.pointer.active = ptr.inside;
     world.pointer.down = ptr.down;
@@ -3525,6 +4474,10 @@ export function renderPlatformer(
   if (world.haptics) drawHapticsBase(ctx, world);
   if (world.mastery) drawMasteryBase(ctx, world);
   if (world.meta) drawMetaBase(ctx, world);
+  if (world.motion) drawMotionBase(ctx, world, viewWorldW);
+  if (world.trigger) drawTriggerBase(ctx, world);
+  if (world.turn) drawTurnBase(ctx, world);
+  if (world.pacing) drawPacingBase(ctx, world);
   if (world.coins.length > 0) drawCoins(ctx, world, sterile);
   if (world.flow) drawFlowBase(ctx, world);
 
@@ -3581,6 +4534,18 @@ export function renderPlatformer(
   if (!heroDone && world.rootMotion) {
     ctx.save();
     drawRootMotionHero(ctx, world);
+    ctx.restore();
+    heroDone = true;
+  }
+  if (!heroDone && world.motion) {
+    ctx.save();
+    drawMotionHero(ctx, world);
+    ctx.restore();
+    heroDone = true;
+  }
+  if (!heroDone && world.turn) {
+    ctx.save();
+    drawTurret(ctx, world);
     ctx.restore();
     heroDone = true;
   }
@@ -3669,6 +4634,7 @@ export function renderPlatformer(
     ctx.restore();
   }
 
+  if (world.trigger) drawTriggerWeapon(ctx, world);
   if (scene.aim) drawAimRange(ctx, scene, world);
   if (world.choice) drawChoiceHeroTint(ctx, world);
 
@@ -3678,6 +4644,9 @@ export function renderPlatformer(
   drawWave8Hud(ctx, world);
   drawWave9Hud(ctx, world);
   drawWave10Hud(ctx, world);
+  drawWave11Hud(ctx, world);
+  if (world.trigger) drawTriggerGauge(ctx, world);
+  if (world.turn) drawTurnStickGauge(ctx, world);
 
   // Always-on world-space concept layers (popups, signifiers, beams) — independent of X-Ray
   for (const rt of sim.runtimes.values()) {
@@ -3695,6 +4664,10 @@ export function renderPlatformer(
     if (world.haptics) drawHapticsXray(ctx, world);
     if (world.mastery) drawMasteryXray(ctx, world);
     if (world.meta) drawMetaXray(ctx, world);
+    if (world.motion) drawMotionXray(ctx, world);
+    if (world.trigger) drawTriggerXray(ctx, world);
+    if (world.turn) drawTurnXray(ctx, world);
+    if (world.pacing) drawPacingXray(ctx, world);
     for (const rt of sim.runtimes.values()) {
       if (!rt.enabled || !rt.module.renderXray) continue;
       if (soloId && rt.module.id !== soloId) continue;

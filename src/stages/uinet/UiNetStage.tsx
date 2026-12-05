@@ -16460,6 +16460,1550 @@ const IdempotencyLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 };
 
 /* ============================================================================
+   WAVE 11 (Consistency, Mental Model, Localization, Cheat Resistance)
+   ============================================================================ */
+
+/* ----------------------------------------------------------------------------
+   LAB 44: CONSISTENCY / STANDARDS (same Confirm/Cancel pattern on every screen)
+   ---------------------------------------------------------------------------- */
+const CS_ACCENT = '#14B8A6';
+const CS_GREY = '#6b7280';
+interface CsScreen {
+  name: string;
+  task: string;
+  item: string;
+  sub: string;
+  label: string;
+  side: 'L' | 'R';
+  color: string;
+  icon: string;
+  key: string;
+  cancelKey: string;
+  cancelColor: string;
+  cancelIcon: string;
+  cancelSolid: boolean;
+  gap: number;
+  btnH: number;
+}
+/** The "design system" values every screen converges on as Pattern Consistency rises. */
+const CS_CANON = { side: 'R' as const, color: CS_ACCENT, icon: '✓', key: 'Enter', cancelKey: 'Esc', cancelColor: CS_GREY, cancelIcon: '×', gap: 10, btnH: 34 };
+/** Each screen drifted on its own: different sides, color roles, icons and shortcut keys. */
+const CS_SCREENS: CsScreen[] = [
+  { name: 'Inventory', task: 'EQUIP IRON SWORD', item: 'Iron Sword', sub: '+12 ATK · Rare weapon', label: 'EQUIP', side: 'R', color: W7_GREEN, icon: '✓', key: 'Space', cancelKey: 'Esc', cancelColor: CS_GREY, cancelIcon: '×', cancelSolid: false, gap: 8, btnH: 30 },
+  { name: 'Shop', task: 'BUY HEALTH POTION', item: 'Health Potion', sub: '50g · Restores 40 HP', label: 'BUY', side: 'L', color: W7_RED, icon: '✓', key: 'Y', cancelKey: 'Space', cancelColor: W7_GREEN, cancelIcon: '×', cancelSolid: true, gap: 22, btnH: 38 },
+  { name: 'Settings', task: 'CONFIRM & SAVE', item: 'Apply Changes', sub: 'Graphics · Audio · Controls', label: 'CONFIRM & SAVE', side: 'L', color: CS_GREY, icon: '×', key: 'S', cancelKey: 'Enter', cancelColor: W7_RED, cancelIcon: '✓', cancelSolid: false, gap: 4, btnH: 26 },
+];
+const CS_CODE: Record<string, string> = { Enter: 'Enter', Esc: 'Escape', Space: 'Space', Y: 'KeyY', S: 'KeyS' };
+/** Effective per-screen spec: attributes lock to the design-system value one by one as consistency grows. */
+const csEff = (i: number, c: number) => {
+  const b = CS_SCREENS[i];
+  const icon = c >= 0.2;
+  const key = c >= 0.4;
+  const color = c >= 0.6;
+  const spacing = c >= 0.6;
+  const pos = c >= 0.8;
+  return {
+    side: pos ? CS_CANON.side : b.side,
+    color: color ? CS_CANON.color : b.color,
+    icon: icon ? CS_CANON.icon : b.icon,
+    key: key ? CS_CANON.key : b.key,
+    cancelKey: key ? CS_CANON.cancelKey : b.cancelKey,
+    cancelColor: color ? CS_CANON.cancelColor : b.cancelColor,
+    cancelIcon: icon ? CS_CANON.cancelIcon : b.cancelIcon,
+    cancelSolid: color ? false : b.cancelSolid,
+    gap: spacing ? CS_CANON.gap : b.gap,
+    btnH: spacing ? CS_CANON.btnH : b.btnH,
+    label: b.label,
+  };
+};
+
+const ConsistencyLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const c = enabled ? (params.pattern ?? 100) / 100 : 0;
+  const propsRef = useRef({ c, xray, onReadout });
+  propsRef.current = { c, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const rng = w10Rand(4401);
+    let screenIdx = 0;
+    let taskStart = performance.now();
+    let phase: 'wait' | 'done' = 'wait';
+    let doneUntil = 0;
+    let misclicks = 0;
+    const times: number[] = [];
+    let tasksDone = 0;
+    let toast = { text: '', until: 0, col: W7_GREEN };
+    let flash = { id: '', screen: -1, until: 0, col: W7_RED };
+    let auto = true;
+    let plan: { at: number; id: 'confirm' | 'cancel' }[] = [];
+    let habit = { side: 'R' as 'L' | 'R', color: CS_ACCENT, icon: '✓' };
+    let hits: W10Hit[] = [];
+    let hover = '';
+
+    const planBot = (now: number) => {
+      const { c: cc } = propsRef.current;
+      const sp = csEff(screenIdx, cc);
+      const posMis = sp.side !== habit.side;
+      const colMis = sp.color !== habit.color;
+      const icoMis = sp.icon !== habit.icon;
+      const base = 360 + rng() * 120;
+      const search = (posMis ? 280 : 0) + (colMis ? 150 : 0) + (icoMis ? 90 : 0);
+      plan = [];
+      if (posMis && rng() < 0.7) {
+        plan.push({ at: now + base, id: 'cancel' });
+        plan.push({ at: now + base + 520 + rng() * 120, id: 'confirm' });
+      } else {
+        plan.push({ at: now + base + search, id: 'confirm' });
+      }
+    };
+
+    const doClick = (id: 'confirm' | 'cancel', now: number) => {
+      if (phase !== 'wait') return;
+      const { c: cc } = propsRef.current;
+      const sp = csEff(screenIdx, cc);
+      if (id === 'confirm') {
+        const ms = now - taskStart;
+        times.push(ms);
+        if (times.length > 12) times.shift();
+        tasksDone += 1;
+        habit = { side: sp.side, color: sp.color, icon: sp.icon };
+        phase = 'done';
+        doneUntil = now + 480;
+        plan = [];
+        toast = { text: `${CS_SCREENS[screenIdx].label} ✓  ${Math.round(ms)} ms`, until: now + 900, col: W7_GREEN };
+        flash = { id: 'confirm', screen: screenIdx, until: now + 300, col: W7_GREEN };
+        soundEngine.playPresetSnap();
+      } else {
+        misclicks += 1;
+        toast = { text: 'MIS-CLICK — that was CANCEL, task not done', until: now + 1100, col: W7_RED };
+        flash = { id: 'cancel', screen: screenIdx, until: now + 350, col: W7_RED };
+        soundEngine.playHit(0.8, 0.5, false);
+      }
+    };
+
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id) => {
+        hover = id;
+      },
+      (id) => {
+        const now = performance.now();
+        if (id === 'auto') {
+          auto = !auto;
+          if (auto && phase === 'wait') planBot(now);
+          else plan = [];
+          soundEngine.playKnobTick(0.6);
+          return;
+        }
+        if (id === 'confirm' || id === 'cancel') {
+          if (auto) {
+            auto = false;
+            plan = [];
+          }
+          doClick(id, now);
+        }
+      }
+    );
+
+    const onKey = (e: KeyboardEvent) => {
+      if (phase !== 'wait') return;
+      const sp = csEff(screenIdx, propsRef.current.c);
+      let id: 'confirm' | 'cancel' | null = null;
+      if (e.code === CS_CODE[sp.key]) id = 'confirm';
+      else if (e.code === CS_CODE[sp.cancelKey]) id = 'cancel';
+      if (!id) return;
+      e.preventDefault();
+      if (auto) {
+        auto = false;
+        plan = [];
+      }
+      doClick(id, performance.now());
+    };
+    window.addEventListener('keydown', onKey);
+
+    planBot(performance.now());
+
+    let rafId = 0;
+    let frame = 0;
+    const loop = (now: number) => {
+      const { c: cc, xray: xOn, onReadout: report } = propsRef.current;
+
+      // ---- simulate
+      if (phase === 'done' && now >= doneUntil) {
+        screenIdx = (screenIdx + 1) % 3;
+        taskStart = now;
+        phase = 'wait';
+        if (auto) planBot(now);
+      }
+      if (phase === 'wait' && auto) {
+        while (plan.length > 0 && plan[0].at <= now) doClick(plan.shift()!.id, now);
+      }
+
+      // parity score = share of (position, color, icon, key) values that match the design system
+      let matches = 0;
+      for (let i = 0; i < 3; i += 1) {
+        const sp = csEff(i, cc);
+        if (sp.side === CS_CANON.side) matches += 1;
+        if (sp.color === CS_CANON.color) matches += 1;
+        if (sp.icon === CS_CANON.icon) matches += 1;
+        if (sp.key === CS_CANON.key) matches += 1;
+      }
+      const parity = Math.round((matches / 12) * 100);
+      const avg = times.length ? times.reduce((a, b) => a + b, 0) / times.length : 0;
+
+      // ---- draw
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · CONSISTENCY / STANDARDS',
+        'GAME MENU FLOW · INVENTORY → SHOP → SETTINGS',
+        cc >= 0.8 ? 'One design system: Confirm is always right, in the accent, with ✓ and Enter.' : 'Every screen invents its own Confirm — find it fast, or mis-click Cancel.'
+      );
+      hits = [];
+      const x0 = 14;
+      const W = w - 28;
+      const gap = 12;
+      const cw = Math.floor((W - gap * 2) / 3);
+      const topY = 90;
+      const ch = Math.max(150, Math.min(205, h * 0.34));
+      const canonBtnW = (cw - 24 - CS_CANON.gap) / 2;
+      const canonX = CS_CANON.side === 'R' ? 12 + canonBtnW + CS_CANON.gap + canonBtnW / 2 : 12 + canonBtnW / 2;
+      const centers: { x: number; y: number }[] = [];
+
+      for (let i = 0; i < 3; i += 1) {
+        const sp = csEff(i, cc);
+        const b = CS_SCREENS[i];
+        const cx = x0 + i * (cw + gap);
+        const cy = topY;
+        const active = i === screenIdx;
+        ctx.globalAlpha = active ? 1 : 0.5;
+        w10Box(ctx, cx, cy, cw, ch, NET_PANEL, active ? CS_ACCENT : NET_LINE, active ? 2 : 1);
+        ctx.fillStyle = NET_PANEL_2;
+        ctx.fillRect(cx + 1, cy + 1, cw - 2, 22);
+        w7Text(ctx, `${i + 1}/3  ${b.name.toUpperCase()}`, cx + 10, cy + 16, `700 9px ${W7_PIX}`, active ? CS_ACCENT : 'rgba(220,218,226,0.6)');
+        ctx.font = `700 14px ${W7_HEAD}`;
+        w7Text(ctx, w10Fit(ctx, b.task, cw - 24), cx + 12, cy + 48, `700 14px ${W7_HEAD}`, '#ffffff');
+        ctx.font = `500 10px ${W7_MONO}`;
+        w7Text(ctx, w10Fit(ctx, b.sub, cw - 24), cx + 12, cy + 66, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.6)');
+        if (active) {
+          const el = phase === 'wait' ? now - taskStart : times.length ? times[times.length - 1] : 0;
+          w7Text(ctx, `⏱ ${(el / 1000).toFixed(2)}s`, cx + 12, cy + 86, `700 10px ${W7_MONO}`, phase === 'wait' ? '#f5b82e' : W7_GREEN);
+          ctx.fillStyle = 'rgba(255,255,255,0.08)';
+          ctx.fillRect(cx + 70, cy + 79, cw - 82, 6);
+          ctx.fillStyle = phase === 'wait' ? '#f5b82e' : W7_GREEN;
+          ctx.fillRect(cx + 70, cy + 79, Math.min(cw - 82, ((cw - 82) * el) / 3000), 6);
+        } else {
+          w7Text(ctx, 'next up…', cx + 12, cy + 86, `600 9px ${W7_MONO}`, 'rgba(220,218,226,0.4)');
+        }
+
+        const btnW = (cw - 24 - sp.gap) / 2;
+        const by = cy + ch - 12 - sp.btnH;
+        const xL = cx + 12;
+        const xR = cx + 12 + btnW + sp.gap;
+        const confirmX = sp.side === 'R' ? xR : xL;
+        const cancelX = sp.side === 'R' ? xL : xR;
+        const drawBtn = (
+          bx: number,
+          text: string,
+          icon: string,
+          key: string,
+          col: string,
+          solid: boolean,
+          id: 'confirm' | 'cancel'
+        ) => {
+          const hot = active && phase === 'wait' && hover === id;
+          const fl = flash.screen === i && flash.id === id && flash.until > now;
+          w10Box(ctx, bx, by, btnW, sp.btnH, solid ? col : hot ? NET_PANEL_2 : NET_BG, fl ? flash.col : col, 2);
+          if (hot && solid) {
+            ctx.fillStyle = 'rgba(255,255,255,0.18)';
+            ctx.fillRect(bx + 2, by + 2, btnW - 4, sp.btnH - 4);
+          }
+          ctx.font = `700 9px ${W7_PIX}`;
+          w7Text(ctx, w10Fit(ctx, `${icon} ${text}`, btnW - 10), bx + btnW / 2, by + sp.btnH / 2 + 3, `700 9px ${W7_PIX}`, solid ? '#09090C' : col, 'center');
+          w7Text(ctx, `[${key}]`, bx + btnW - 4, by + sp.btnH - 3, `600 7px ${W7_MONO}`, solid ? 'rgba(9,9,12,0.7)' : 'rgba(220,218,226,0.45)', 'right');
+          if (active && phase === 'wait') hits.push({ x: bx, y: by, w: btnW, h: sp.btnH, id, n: i });
+        };
+        drawBtn(cancelX, 'CANCEL', sp.cancelIcon, sp.cancelKey, sp.cancelColor, sp.cancelSolid, 'cancel');
+        drawBtn(confirmX, sp.label, sp.icon, sp.key, sp.color, true, 'confirm');
+        centers.push({ x: confirmX + btnW / 2, y: by + sp.btnH / 2 });
+        ctx.globalAlpha = 1;
+
+        if (xOn) {
+          // canonical parity line + this screen's actual confirm marker
+          ctx.strokeStyle = 'rgba(20,184,166,0.7)';
+          ctx.setLineDash([3, 4]);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(cx + canonX, cy + 24);
+          ctx.lineTo(cx + canonX, cy + ch - 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const aligned = Math.abs(centers[i].x - (cx + canonX)) < 2;
+          ctx.fillStyle = aligned ? CS_ACCENT : W7_RED;
+          ctx.fillRect(centers[i].x - 3, centers[i].y - 3, 6, 6);
+        }
+      }
+
+      // parity polyline linking the confirm centres across the three screens (X-Ray)
+      if (xOn) {
+        const dxs = centers.map((p, i) => p.x - (x0 + i * (cw + gap) + canonX));
+        const allAligned = dxs.every((d) => Math.abs(d) < 2) && new Set(centers.map((p) => Math.round(p.y))).size === 1;
+        ctx.strokeStyle = allAligned ? CS_ACCENT : W7_RED;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        centers.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+        ctx.stroke();
+        w7Text(ctx, allAligned ? 'PLACEMENT PARITY: LOCKED' : 'PLACEMENT PARITY: BROKEN (confirm drifts)', x0, topY + ch + 14, `700 9px ${W7_MONO}`, allAligned ? CS_ACCENT : W7_RED);
+      }
+
+      // parity matrix under each card (X-Ray) / instructions otherwise
+      const my = topY + ch + 22;
+      if (xOn) {
+        for (let i = 0; i < 3; i += 1) {
+          const sp = csEff(i, cc);
+          const cx = x0 + i * (cw + gap);
+          const cells: [string, boolean, string][] = [
+            ['POS', sp.side === CS_CANON.side, sp.side === 'R' ? 'RIGHT' : 'LEFT'],
+            ['COLOR', sp.color === CS_CANON.color, sp.color],
+            ['ICON', sp.icon === CS_CANON.icon, sp.icon],
+            ['KEY', sp.key === CS_CANON.key, sp.key],
+          ];
+          const cwid = (cw - 3 * 4) / 4;
+          cells.forEach(([k, ok, v], j) => {
+            const xx = cx + j * (cwid + 4);
+            w10Box(ctx, xx, my, cwid, 42, NET_BG, ok ? 'rgba(20,184,166,0.6)' : 'rgba(244,91,122,0.7)');
+            w7Text(ctx, k, xx + 5, my + 12, `700 8px ${W7_PIX}`, ok ? CS_ACCENT : W7_RED);
+            ctx.font = `600 8px ${W7_MONO}`;
+            w7Text(ctx, w10Fit(ctx, v, cwid - 8), xx + 5, my + 26, `600 8px ${W7_MONO}`, 'rgba(220,218,226,0.7)');
+            w7Text(ctx, ok ? '✓ token' : '✗ drift', xx + 5, my + 38, `700 8px ${W7_MONO}`, ok ? CS_ACCENT : W7_RED);
+          });
+        }
+      }
+
+      // control strip
+      const sy = xOn ? my + 54 : my;
+      const abW = 130;
+      w10Box(ctx, x0, sy, abW, 26, hover === 'auto' ? NET_PANEL_2 : NET_BG, auto ? CS_ACCENT : NET_LINE, 2);
+      w7Text(ctx, auto ? 'AUTO-PLAY: ON' : 'AUTO-PLAY: OFF', x0 + abW / 2, sy + 17, `700 9px ${W7_PIX}`, auto ? CS_ACCENT : 'rgba(220,218,226,0.65)', 'center');
+      hits.push({ x: x0, y: sy, w: abW, h: 26, id: 'auto', n: 0 });
+      const sp0 = csEff(screenIdx, cc);
+      w7Text(
+        ctx,
+        auto ? 'A habit-driven bot plays the flow · click or press a key to take over' : `You: click CONFIRM, or press ${sp0.key} (confirm) / ${sp0.cancelKey} (cancel)`,
+        x0 + abW + 12,
+        sy + 17,
+        `500 10px ${W7_MONO}`,
+        'rgba(220,218,226,0.55)'
+      );
+      if (toast.until > now) w7Text(ctx, toast.text, x0, sy + 46, `700 11px ${W7_MONO}`, toast.col);
+
+      // mis-click error counter (X-Ray: big chip)
+      if (xOn) {
+        const bx = x0 + W - 190;
+        w10Box(ctx, bx, sy, 190, 34, NET_BG, misclicks > 0 ? W7_RED : 'rgba(20,184,166,0.6)', 2);
+        w7Text(ctx, `MIS-CLICK ERRORS  ${misclicks}`, bx + 95, sy + 22, `700 11px ${W7_PIX}`, misclicks > 0 ? W7_RED : CS_ACCENT, 'center');
+      }
+
+      w7Text(
+        ctx,
+        `MIS-CLICKS ${misclicks}   AVG ACTION ${avg ? Math.round(avg) : '—'} ms   PARITY ${parity}%`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        misclicks > 0 && parity < 60 ? W7_RED : parity >= 100 ? CS_ACCENT : '#f5b82e'
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`MIS-CLICKS ${misclicks} · AVG ${avg ? Math.round(avg) : '—'} ms · PARITY ${parity}%`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', onKey);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 45: MENTAL MODEL (spatial control ↔ system mapping on a spaceship console)
+   ---------------------------------------------------------------------------- */
+const MM_NAMES = ['TOP SHIELD', 'FORE THRUSTER', 'LEFT THRUSTER', 'RIGHT THRUSTER', 'AFT THRUSTER', 'BOTTOM SHIELD'];
+const MM_ORDERS = ['RAISE TOP SHIELD', 'FIRE FORE (TOP) THRUSTER', 'FIRE LEFT THRUSTER', 'FIRE RIGHT THRUSTER', 'FIRE AFT (BOTTOM) THRUSTER', 'RAISE BOTTOM SHIELD'];
+/** Control ↔ target pairs that get swapped as fidelity drops: [a, b, swapped-below-fidelity]. */
+const MM_PAIRS: [number, number, number][] = [
+  [0, 5, 0.95],
+  [1, 4, 0.7],
+  [2, 3, 0.35],
+];
+const mmMap = (f: number): number[] => {
+  const m = [0, 1, 2, 3, 4, 5];
+  MM_PAIRS.forEach(([a, b, thr]) => {
+    if (f < thr) {
+      m[a] = b;
+      m[b] = a;
+    }
+  });
+  return m;
+};
+const mmSegCross = (a: number[], b: number[], c: number[], d: number[]): number[] | null => {
+  const r = [b[0] - a[0], b[1] - a[1]];
+  const s = [d[0] - c[0], d[1] - c[1]];
+  const den = r[0] * s[1] - r[1] * s[0];
+  if (Math.abs(den) < 1e-9) return null;
+  const t = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / den;
+  const u = ((c[0] - a[0]) * r[1] - (c[1] - a[1]) * r[0]) / den;
+  if (t <= 0.001 || t >= 0.999 || u <= 0.001 || u >= 0.999) return null;
+  return [a[0] + t * r[0], a[1] + t * r[1]];
+};
+
+const MentalModelLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const f = enabled ? (params.fidelity ?? 100) / 100 : 0;
+  const propsRef = useRef({ f, xray, onReadout });
+  propsRef.current = { f, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const rng = w10Rand(9917);
+    let order = 2;
+    let orderAt = performance.now();
+    let inputs = 0;
+    let correct = 0;
+    let errors = 0;
+    const activeUntil = [0, 0, 0, 0, 0, 0];
+    const activeOk = [true, true, true, true, true, true];
+    const ctrlFlash = [0, 0, 0, 0, 0, 0];
+    let lamp = { kind: 'idle' as 'idle' | 'go' | 'danger', until: 0 };
+    let nextOrderAt = 0;
+    let auto = true;
+    let botAt = performance.now() + 900;
+    let hits: W10Hit[] = [];
+    let hover = '';
+    let hoverN = -1;
+    let ctrlPts: number[][] = [];
+
+    const pickOrder = () => {
+      let n = order;
+      while (n === order) n = Math.floor(rng() * 6);
+      order = n;
+      orderAt = performance.now();
+    };
+
+    const press = (ci: number, now: number) => {
+      if (nextOrderAt > now) return;
+      const m = mmMap(propsRef.current.f);
+      const t = m[ci];
+      inputs += 1;
+      ctrlFlash[ci] = now + 350;
+      const ok = t === order;
+      activeUntil[t] = now + 1100;
+      activeOk[t] = ok;
+      if (ok) {
+        correct += 1;
+        lamp = { kind: 'go', until: now + 1100 };
+        nextOrderAt = now + 800;
+        soundEngine.playPresetSnap();
+      } else {
+        errors += 1;
+        lamp = { kind: 'danger', until: now + 1100 };
+        soundEngine.playHit(0.8, 0.5, false);
+      }
+    };
+
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id, n) => {
+        hover = id;
+        hoverN = n;
+      },
+      (id, n) => {
+        const now = performance.now();
+        if (id === 'auto') {
+          auto = !auto;
+          botAt = now + 700;
+          soundEngine.playKnobTick(0.6);
+        } else if (id === 'ctl') {
+          if (auto) auto = false;
+          press(n, now);
+        }
+      }
+    );
+
+    let rafId = 0;
+    let frame = 0;
+    const loop = (now: number) => {
+      const { f: fid, xray: xOn, onReadout: report } = propsRef.current;
+      const map = mmMap(fid);
+
+      // ---- simulate
+      if (nextOrderAt > 0 && now >= nextOrderAt) {
+        nextOrderAt = 0;
+        pickOrder();
+        botAt = now + 800 + rng() * 500;
+      }
+      if (auto && nextOrderAt === 0 && now >= botAt) {
+        // naive operator: trusts the spatial label, so clicks the control whose NAME matches the order
+        press(order, now);
+        botAt = now + 1100 + rng() * 400;
+      }
+
+      // ---- layout
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · MENTAL MODEL',
+        'SPACESHIP CONTROL CONSOLE',
+        fid >= 0.95 ? 'Every switch sits where its thruster is — your hands already know the mapping.' : 'Left fires Right, Top raises Bottom, red means GO — translate every input.'
+      );
+      hits = [];
+      const x0 = 14;
+      const W = w - 28;
+      const gap = 12;
+      const topY = 92;
+      const panelH = Math.max(280, h - topY - 44);
+      const cw = Math.floor(W * 0.3);
+      const shipW = Math.floor(W * 0.42);
+      const stW = W - cw - shipW - gap * 2;
+      const shipX = x0 + cw + gap;
+      const stX = shipX + shipW + gap;
+
+      // console geometry
+      const padX = x0 + cw / 2;
+      const padY = topY + panelH * 0.5;
+      const off = Math.min(42, panelH * 0.11);
+      const offX = Math.min(58, cw * 0.22);
+      ctrlPts = [
+        [padX, topY + panelH * 0.16],
+        [padX, padY - off],
+        [padX - offX, padY],
+        [padX + offX, padY],
+        [padX, padY + off],
+        [padX, topY + panelH * 0.86],
+      ];
+      // ship geometry
+      const sx = shipX + shipW / 2;
+      const sy = topY + panelH * 0.56;
+      const S = Math.min(shipW * 0.22, panelH * 0.2);
+      const tgtPts = [
+        [sx, sy - S * 2.3],
+        [sx, sy - S * 1.6],
+        [sx - S * 1.5, sy],
+        [sx + S * 1.5, sy],
+        [sx, sy + S * 1.6],
+        [sx, sy + S * 2.3],
+      ];
+
+      // CONSOLE PANEL
+      w10Box(ctx, x0, topY, cw, panelH, NET_PANEL, NET_LINE);
+      w7Text(ctx, 'CONSOLE', x0 + 10, topY + 16, `700 9px ${W7_PIX}`, CS_ACCENT);
+      const abW = 104;
+      w10Box(ctx, x0 + cw - abW - 8, topY + 6, abW, 18, hover === 'auto' ? NET_PANEL_2 : NET_BG, auto ? CS_ACCENT : NET_LINE);
+      w7Text(ctx, auto ? 'AUTO-PILOT ON' : 'AUTO-PILOT OFF', x0 + cw - abW / 2 - 8, topY + 18, `700 7px ${W7_PIX}`, auto ? CS_ACCENT : 'rgba(220,218,226,0.65)', 'center');
+      hits.push({ x: x0 + cw - abW - 8, y: topY + 6, w: abW, h: 18, id: 'auto', n: 0 });
+
+      const drawSwitch = (ci: number, bx: number, by: number, bw: number, bh: number, glyph: string, label: string) => {
+        const lit = ctrlFlash[ci] > now;
+        const hot = hover === 'ctl' && hoverN === ci;
+        w10Box(ctx, bx, by, bw, bh, lit ? CS_ACCENT : hot ? NET_PANEL_2 : NET_BG, lit ? '#ffffff' : CS_ACCENT, 2);
+        w7Text(ctx, glyph, bx + bw / 2, by + bh / 2 + 5, `700 14px ${W7_HEAD}`, lit ? '#09090C' : CS_ACCENT, 'center');
+        w7Text(ctx, label, bx + bw / 2, by + bh + 10, `600 7px ${W7_MONO}`, 'rgba(220,218,226,0.5)', 'center');
+        hits.push({ x: bx, y: by, w: bw, h: bh, id: 'ctl', n: ci });
+      };
+      const drawSlider = (ci: number, label: string, up: boolean) => {
+        const [px, py] = ctrlPts[ci];
+        const tw = cw - 70;
+        const lit = ctrlFlash[ci] > now;
+        w10Box(ctx, px - tw / 2, py - 10, tw, 20, lit ? 'rgba(20,184,166,0.25)' : NET_BG, CS_ACCENT, 2);
+        const kx = lit ? px + tw / 2 - 18 : px - tw / 2 + 4;
+        ctx.fillStyle = lit ? '#ffffff' : CS_ACCENT;
+        ctx.fillRect(kx, py - 7, 14, 14);
+        w7Text(ctx, `${up ? '▲' : '▼'} ${label}`, px, py - 17, `700 8px ${W7_PIX}`, 'rgba(220,218,226,0.75)', 'center');
+        hits.push({ x: px - tw / 2, y: py - 12, w: tw, h: 24, id: 'ctl', n: ci });
+      };
+      drawSlider(0, 'TOP SHIELD', true);
+      drawSwitch(1, ctrlPts[1][0] - 22, ctrlPts[1][1] - 15, 44, 30, '▲', 'FORE');
+      drawSwitch(2, ctrlPts[2][0] - 22, ctrlPts[2][1] - 15, 44, 30, '◀', 'LEFT');
+      drawSwitch(3, ctrlPts[3][0] - 22, ctrlPts[3][1] - 15, 44, 30, '▶', 'RIGHT');
+      drawSwitch(4, ctrlPts[4][0] - 22, ctrlPts[4][1] - 15, 44, 30, '▼', 'AFT');
+      drawSlider(5, 'BOTTOM SHIELD', false);
+
+      // SHIP PANEL
+      w10Box(ctx, shipX, topY, shipW, panelH, NET_BG, NET_LINE);
+      w7Text(ctx, 'SHIP · TOP-DOWN', shipX + 10, topY + 16, `700 9px ${W7_PIX}`, CS_ACCENT);
+      // orders banner
+      const ob = MM_ORDERS[order];
+      w7Text(ctx, `ORDER: ${ob}`, shipX + shipW - 10, topY + 16, `700 9px ${W7_PIX}`, '#f5b82e', 'right');
+      // hull
+      ctx.fillStyle = NET_PANEL_2;
+      ctx.strokeStyle = 'rgba(220,218,226,0.5)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - S * 1.3);
+      ctx.lineTo(sx + S * 0.9, sy + S * 0.9);
+      ctx.lineTo(sx + S * 0.4, sy + S * 1.3);
+      ctx.lineTo(sx - S * 0.4, sy + S * 1.3);
+      ctx.lineTo(sx - S * 0.9, sy + S * 0.9);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      w7Text(ctx, 'NOSE ▲', sx, sy - S * 0.2, `600 8px ${W7_MONO}`, 'rgba(220,218,226,0.35)', 'center');
+      // targets
+      for (let t = 0; t < 6; t += 1) {
+        const act = activeUntil[t] > now;
+        const col = act ? (activeOk[t] ? W7_GREEN : W7_RED) : 'rgba(220,218,226,0.45)';
+        const [tx, ty] = tgtPts[t];
+        if (t === 0 || t === 5) {
+          ctx.strokeStyle = act ? col : 'rgba(6,182,212,0.4)';
+          ctx.lineWidth = act ? 5 : 2;
+          ctx.beginPath();
+          const dir = t === 0 ? -1 : 1;
+          ctx.arc(sx, sy, S * 2.3, dir === -1 ? Math.PI * 1.2 : Math.PI * 0.2, dir === -1 ? Math.PI * 1.8 : Math.PI * 0.8);
+          ctx.stroke();
+          w7Text(ctx, MM_NAMES[t], tx, t === 0 ? ty - 8 : ty + 14, `600 7px ${W7_MONO}`, col, 'center');
+        } else {
+          const horiz = t === 2 || t === 3;
+          const bw2 = horiz ? S * 0.5 : S * 0.7;
+          const bh2 = horiz ? S * 0.7 : S * 0.5;
+          ctx.fillStyle = act ? col : NET_PANEL_2;
+          ctx.fillRect(tx - bw2 / 2, ty - bh2 / 2, bw2, bh2);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(tx - bw2 / 2, ty - bh2 / 2, bw2, bh2);
+          if (act) {
+            // exhaust plume away from the hull
+            ctx.fillStyle = '#f5b82e';
+            const L = S * 0.9;
+            ctx.beginPath();
+            if (t === 1) ctx.rect(tx - bw2 / 4, ty - bh2 / 2 - L, bw2 / 2, L);
+            else if (t === 4) ctx.rect(tx - bw2 / 4, ty + bh2 / 2, bw2 / 2, L);
+            else if (t === 2) ctx.rect(tx - bw2 / 2 - L, ty - bh2 / 4, L, bh2 / 2);
+            else ctx.rect(tx + bw2 / 2, ty - bh2 / 4, L, bh2 / 2);
+            ctx.fill();
+          }
+          const lblY = t === 1 ? ty - bh2 / 2 - 6 : t === 4 ? ty + bh2 / 2 + 12 : ty + bh2 / 2 + 12;
+          w7Text(ctx, MM_NAMES[t], tx, lblY, `600 7px ${W7_MONO}`, col, 'center');
+        }
+      }
+
+      // X-Ray connectors + crossing count (always computed so telemetry is honest)
+      const segs = ctrlPts.map((cp, ci) => [cp, tgtPts[map[ci]]]);
+      let crossings = 0;
+      const crossPts: number[][] = [];
+      const involved = new Set<number>();
+      for (let a = 0; a < 6; a += 1) {
+        for (let b = a + 1; b < 6; b += 1) {
+          const p = mmSegCross(segs[a][0], segs[a][1], segs[b][0], segs[b][1]);
+          if (p) {
+            crossings += 1;
+            crossPts.push(p);
+            involved.add(a);
+            involved.add(b);
+          }
+        }
+      }
+      if (xOn) {
+        segs.forEach(([a, b], ci) => {
+          const bad = involved.has(ci);
+          ctx.strokeStyle = bad ? 'rgba(244,91,122,0.85)' : 'rgba(6,182,212,0.85)';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash(bad ? [5, 4] : []);
+          ctx.beginPath();
+          ctx.moveTo(a[0], a[1]);
+          ctx.lineTo(b[0], b[1]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        });
+        crossPts.forEach((p) => {
+          ctx.fillStyle = W7_RED;
+          ctx.fillRect(p[0] - 3, p[1] - 3, 6, 6);
+        });
+        w7Text(ctx, `${crossings} MAPPING CROSSING${crossings === 1 ? '' : 'S'}`, shipX + 10, topY + panelH - 10, `700 9px ${W7_MONO}`, crossings > 0 ? W7_RED : '#06B6D4');
+      }
+
+      // STATUS PANEL
+      w10Box(ctx, stX, topY, stW, panelH, NET_PANEL, NET_LINE);
+      w7Text(ctx, 'STATUS LAMPS', stX + 10, topY + 16, `700 9px ${W7_PIX}`, CS_ACCENT);
+      const conv = fid >= 0.5; // universal convention: green = go, red = danger
+      const goCol = conv ? W7_GREEN : W7_RED;
+      const dangerCol = conv ? W7_RED : W7_GREEN;
+      const lampOn = lamp.until > now ? lamp.kind : 'idle';
+      const lampCol = lampOn === 'go' ? goCol : lampOn === 'danger' ? dangerCol : 'rgba(255,255,255,0.12)';
+      ctx.fillStyle = lampCol;
+      ctx.fillRect(stX + stW / 2 - 24, topY + 34, 48, 48);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = lampOn === 'idle' ? 1 : 2;
+      ctx.strokeRect(stX + stW / 2 - 24, topY + 34, 48, 48);
+      w7Text(ctx, lampOn === 'go' ? 'GO' : lampOn === 'danger' ? 'DANGER' : 'STANDBY', stX + stW / 2, topY + 100, `700 10px ${W7_PIX}`, lampOn === 'idle' ? 'rgba(220,218,226,0.5)' : '#ffffff', 'center');
+      ctx.font = `600 9px ${W7_MONO}`;
+      w7Text(ctx, `● GREEN = ${conv ? 'GO' : 'DANGER'}`, stX + 10, topY + 128, `700 9px ${W7_MONO}`, W7_GREEN);
+      w7Text(ctx, `● RED   = ${conv ? 'DANGER' : 'GO'}`, stX + 10, topY + 144, `700 9px ${W7_MONO}`, W7_RED);
+      w7Text(ctx, conv ? 'universal convention' : 'INVERTED vs convention', stX + 10, topY + 162, `600 8px ${W7_MONO}`, conv ? 'rgba(220,218,226,0.45)' : '#f5b82e');
+      const rate = inputs ? Math.round((errors / inputs) * 100) : 0;
+      w7Text(ctx, `INPUTS ${inputs}`, stX + 10, topY + 192, `600 10px ${W7_MONO}`, 'rgba(220,218,226,0.75)');
+      w7Text(ctx, `CORRECT ${correct}`, stX + 10, topY + 208, `700 10px ${W7_MONO}`, W7_GREEN);
+      w7Text(ctx, `ERRORS ${errors}`, stX + 10, topY + 224, `700 10px ${W7_MONO}`, errors > 0 ? W7_RED : 'rgba(220,218,226,0.5)');
+      w7Text(ctx, `ERROR RATE ${rate}%`, stX + 10, topY + 244, `700 11px ${W7_MONO}`, rate > 25 ? W7_RED : W7_GREEN);
+
+      w7Text(
+        ctx,
+        `MAPPING CROSSINGS ${crossings}   CORRECT INPUTS ${correct}   ERROR RATE ${rate}%`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        crossings === 0 ? CS_ACCENT : W7_RED
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`CROSSINGS ${crossings} · CORRECT ${correct} · ERROR RATE ${rate}%`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 46: LOCALIZATION (hard-coded English layout vs fluid, RTL-aware, Intl-formatted UI)
+   ---------------------------------------------------------------------------- */
+type LocId = 'en' | 'de' | 'ja' | 'ar' | 'ps';
+interface LocDef {
+  id: LocId;
+  chip: string;
+  intl: string;
+  rtl: boolean;
+  font: string;
+  title: string;
+  body: string;
+  accept: string;
+  later: string;
+  stat: string;
+}
+const LOC_PSEUDO_MAP: Record<string, string> = {
+  a: 'ã', b: 'ƀ', c: 'ç', d: 'ď', e: 'é', f: 'ƒ', g: 'ĝ', h: 'ĥ', i: 'í', j: 'ĵ', k: 'ķ', l: 'ĺ', m: 'ḿ',
+  n: 'ñ', o: 'ő', p: 'ƥ', q: 'ɋ', r: 'ŕ', s: 'š', t: 'ţ', u: 'ů', v: 'ṽ', w: 'ŵ', x: 'ẋ', y: 'ý', z: 'ž',
+  A: 'Ã', B: 'Ɓ', C: 'Ç', D: 'Ď', E: 'É', F: 'Ƒ', G: 'Ĝ', H: 'Ĥ', I: 'Í', J: 'Ĵ', K: 'Ķ', L: 'Ḻ', M: 'Ḿ',
+  N: 'Ñ', O: 'Ő', P: 'Ƥ', Q: 'Ɋ', R: 'Ŕ', S: 'Š', T: 'Ţ', U: 'Ů', V: 'Ṽ', W: 'Ŵ', X: 'Ẋ', Y: 'Ý', Z: 'Ž',
+};
+/** Real pseudolocalization: accent every letter (keeps {tokens}), pad longer, bracket the ends. */
+const locPseudo = (s: string): string => {
+  let out = '';
+  let inTok = false;
+  for (const ch of s) {
+    if (ch === '{') inTok = true;
+    out += inTok ? ch : (LOC_PSEUDO_MAP[ch] ?? ch);
+    if (ch === '}') inTok = false;
+  }
+  return `[!!${out} ${'~'.repeat(Math.max(1, Math.round(s.length * 0.08)))}!!]`;
+};
+const LOC_EN = {
+  title: 'Quest Reward',
+  body: 'Defeat {n} goblins to earn {gold} gold before {date}.',
+  accept: 'Accept Quest',
+  later: 'Maybe Later',
+  stat: 'Level {lvl} · {hp} HP',
+};
+const LOCALES: LocDef[] = [
+  { id: 'en', chip: 'EN English', intl: 'en-US', rtl: false, font: '"Space Grotesk", sans-serif', ...LOC_EN },
+  {
+    id: 'de',
+    chip: 'DE Deutsch +35%',
+    intl: 'de-DE',
+    rtl: false,
+    font: '"Space Grotesk", sans-serif',
+    title: 'Questbelohnung',
+    body: 'Besiege {n} Kobolde in der Dunklen Höhle von Schattenfels, um bis zum {date} die Belohnung von {gold} Gold zu verdienen.',
+    accept: 'Auftrag annehmen',
+    later: 'Vielleicht später',
+    stat: 'Stufe {lvl} · {hp} Lebenspunkte',
+  },
+  {
+    id: 'ja',
+    chip: 'JA 日本語',
+    intl: 'ja-JP',
+    rtl: false,
+    font: '"Noto Sans JP", "Hiragino Sans", "Yu Gothic", sans-serif',
+    title: 'クエスト報酬',
+    body: '{date}までにゴブリンを{n}体倒して{gold}ゴールドを獲得しよう。',
+    accept: 'クエストを受ける',
+    later: 'あとで',
+    stat: 'レベル {lvl} · HP {hp}',
+  },
+  {
+    id: 'ar',
+    chip: 'AR العربية RTL',
+    intl: 'ar-EG',
+    rtl: true,
+    font: '"Noto Sans Arabic", "Geeza Pro", "Segoe UI", sans-serif',
+    title: 'مكافأة المهمة',
+    body: 'اهزم {n} من الغيلان لتحصل على {gold} ذهب قبل {date}.',
+    accept: 'قبول المهمة',
+    later: 'ربما لاحقاً',
+    stat: 'المستوى {lvl} · {hp} نقطة صحة',
+  },
+  {
+    id: 'ps',
+    chip: 'PSEUDO [!!Ḻőçãĺ!!]',
+    intl: 'en-US',
+    rtl: false,
+    font: '"Space Grotesk", sans-serif',
+    title: locPseudo(LOC_EN.title),
+    body: locPseudo(LOC_EN.body),
+    accept: locPseudo(LOC_EN.accept),
+    later: locPseudo(LOC_EN.later),
+    stat: locPseudo(LOC_EN.stat),
+  },
+];
+const LOC_DATE = new Date(2026, 2, 5);
+const locMeasure = (() => {
+  let c: CanvasRenderingContext2D | null = null;
+  return (text: string, font: string, ls: number): number => {
+    if (!c) c = document.createElement('canvas').getContext('2d');
+    if (!c) return text.length * 7;
+    c.font = font;
+    return c.measureText(text).width + ls * text.length;
+  };
+})();
+
+interface LocMeas {
+  ov: boolean;
+  cw: number;
+  sw: number;
+  ch: number;
+  sh: number;
+}
+type LocMeasMap = Record<string, LocMeas>;
+const LOC_IDS = ['title', 'body', 'accept', 'later'] as const;
+
+const LocalizationLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const stress = params.stress ?? 135;
+  const [locId, setLocId] = useState<LocId>('de');
+  const [meas, setMeas] = useState<LocMeasMap>({});
+  const refs = useRef<Record<string, HTMLElement | null>>({});
+  const loc = LOCALES.find((l) => l.id === locId) ?? LOCALES[0];
+  const on = enabled;
+  const accent = '#14B8A6';
+
+  useEffect(() => {
+    setLocId('de');
+  }, [resetSignal]);
+
+  // text-expansion stress: DE + pseudo strings grow/shrink around their natural ~+35% (letter-spacing ≈ width)
+  const stressActive = loc.id === 'de' || loc.id === 'ps';
+  const ls = stressActive ? ((stress - 135) / 100) * 0.55 : 0; // em
+
+  const rtlOn = on && loc.rtl;
+  const fmtGold = on ? new Intl.NumberFormat(loc.intl, { minimumFractionDigits: 2 }).format(1234.56) : '1,234.56';
+  const fmtN = on ? new Intl.NumberFormat(loc.intl).format(12) : '12';
+  const fmtLvl = on ? new Intl.NumberFormat(loc.intl).format(27) : '27';
+  const fmtHp = on ? new Intl.NumberFormat(loc.intl).format(1340) : '1,340';
+  const fmtDate = on
+    ? new Intl.DateTimeFormat(loc.intl, { year: 'numeric', month: 'short', day: 'numeric' }).format(LOC_DATE)
+    : '03/05/2026';
+  const fill = (s: string) =>
+    s.replace('{n}', fmtN).replace('{gold}', fmtGold).replace('{date}', fmtDate).replace('{lvl}', fmtLvl).replace('{hp}', fmtHp);
+  const T = {
+    title: loc.title,
+    body: fill(loc.body),
+    accept: loc.accept,
+    later: loc.later,
+    stat: fill(loc.stat),
+  };
+
+  // measure real DOM overflow after every render (guarded setState so it settles)
+  useEffect(() => {
+    const next: LocMeasMap = {};
+    LOC_IDS.forEach((id) => {
+      const el = refs.current[id];
+      if (!el) return;
+      const ov = el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
+      next[id] = { ov, cw: el.clientWidth, sw: el.scrollWidth, ch: el.clientHeight, sh: el.scrollHeight };
+    });
+    setMeas((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+  });
+
+  const overflows = LOC_IDS.filter((id) => meas[id]?.ov).length;
+  const expand = (() => {
+    const strs = (l: LocDef, lsEm: number) =>
+      [l.title, l.accept, l.later].reduce((a, s) => a + locMeasure(s, `600 13px ${l.font}`, lsEm * 13), 0);
+    const en = strs(LOCALES[0], 0);
+    return Math.round((strs(loc, ls) / en) * 100);
+  })();
+
+  useEffect(() => {
+    onReadout(`LOCALE ${loc.id.toUpperCase()} · EXPANSION ${expand}% · OVERFLOWS ${overflows}`);
+  });
+
+  const lsStyle = ls !== 0 ? { letterSpacing: `${ls.toFixed(3)}em` } : {};
+  const textBase: React.CSSProperties = { fontFamily: loc.font, margin: 0, ...lsStyle };
+  const offBidi: React.CSSProperties = loc.rtl ? { direction: 'ltr', unicodeBidi: 'bidi-override', textAlign: 'left' } : {};
+  const offBreak: React.CSSProperties = loc.id === 'ja' ? { wordBreak: 'break-all' } : {};
+
+  // X-Ray tag + outline per measured element
+  const outline = (id: string): React.CSSProperties => {
+    if (!xray) return {};
+    const bad = meas[id]?.ov;
+    return { outline: `1px dashed ${bad ? '#f45b7a' : accent}`, outlineOffset: 1 };
+  };
+  const tag = (id: string) => {
+    if (!xray) return null;
+    const m = meas[id];
+    const bad = m?.ov;
+    const text = bad
+      ? `✗ CLIPPED ${Math.max(m ? m.sw - m.cw : 0, m ? m.sh - m.ch : 0)}px`
+      : on
+        ? `+${Math.max(0, stress - 100)}% headroom`
+        : `${m ? m.cw : 0}px fixed`;
+    return (
+      <span
+        style={{
+          position: 'absolute',
+          top: -13,
+          right: 0,
+          fontFamily: '"JetBrains Mono", monospace',
+          fontSize: 8,
+          fontWeight: 700,
+          padding: '0 3px',
+          background: bad ? '#f45b7a' : '#09090C',
+          color: bad ? '#09090C' : accent,
+          border: bad ? 'none' : `1px solid ${accent}`,
+          pointerEvents: 'none',
+          whiteSpace: 'nowrap',
+          zIndex: 3,
+        }}
+      >
+        {text}
+      </span>
+    );
+  };
+  const setRef = (id: string) => (el: HTMLElement | null) => {
+    refs.current[id] = el;
+  };
+
+  const btnBase: React.CSSProperties = {
+    fontFamily: loc.font,
+    fontWeight: 700,
+    fontSize: 12,
+    borderRadius: 0,
+    cursor: 'default',
+    boxSizing: 'border-box',
+    ...lsStyle,
+  };
+  const mirror = rtlOn ? { transform: 'scaleX(-1)', display: 'inline-block' } : { display: 'inline-block' };
+
+  // card + element styles per mode
+  const cardStyle: React.CSSProperties = on
+    ? { width: 'min(100%, 540px)', boxSizing: 'border-box', padding: 16, background: '#131318', border: `2px solid ${accent}`, borderRadius: 0 }
+    : { width: 380, boxSizing: 'border-box', padding: 16, background: '#131318', border: '2px solid #3a3a4a', borderRadius: 0 };
+  const titleStyle: React.CSSProperties = on
+    ? { ...textBase, fontSize: 17, fontWeight: 700, color: '#fff', lineHeight: 1.3, overflowWrap: 'anywhere', ...outline('title') }
+    : { ...textBase, ...offBidi, fontSize: 16, fontWeight: 700, color: '#fff', width: 118, height: 22, overflow: 'hidden', whiteSpace: 'nowrap', ...outline('title') };
+  const bodyStyle: React.CSSProperties = on
+    ? { ...textBase, fontSize: 13, color: 'rgba(220,218,226,0.85)', lineHeight: 1.55, marginTop: 10, overflowWrap: 'anywhere', ...outline('body') }
+    : { ...textBase, ...offBidi, ...offBreak, fontSize: 13, color: 'rgba(220,218,226,0.85)', lineHeight: '17px', marginTop: 10, width: 346, height: 38, overflow: 'hidden', ...outline('body') };
+  const acceptStyle: React.CSSProperties = on
+    ? { ...btnBase, minWidth: 'max-content', padding: '9px 16px', background: accent, color: '#09090C', border: `2px solid ${accent}`, ...outline('accept') }
+    : { ...btnBase, ...offBidi, width: 112, height: 34, padding: '0 8px', background: accent, color: '#09090C', border: `2px solid ${accent}`, overflow: 'hidden', whiteSpace: 'nowrap', ...outline('accept') };
+  const laterStyle: React.CSSProperties = on
+    ? { ...btnBase, minWidth: 'max-content', padding: '9px 16px', background: 'transparent', color: 'rgba(220,218,226,0.75)', border: '2px solid #6b7280', ...outline('later') }
+    : { ...btnBase, ...offBidi, width: 100, height: 34, padding: '0 8px', background: 'transparent', color: 'rgba(220,218,226,0.75)', border: '2px solid #6b7280', overflow: 'hidden', whiteSpace: 'nowrap', ...outline('later') };
+  const rowStyle: React.CSSProperties = on
+    ? { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14 }
+    : { display: 'flex', flexWrap: 'nowrap', gap: 8, marginTop: 14 };
+  const cellWrap = (extra?: React.CSSProperties): React.CSSProperties => ({ position: 'relative', ...extra });
+
+  return (
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        boxSizing: 'border-box',
+        background: '#09090C',
+        color: '#fff',
+        padding: '16px 18px',
+        overflow: 'auto',
+        fontFamily: '"Space Grotesk", sans-serif',
+        userSelect: 'none',
+      }}
+    >
+      <div style={{ fontFamily: '"Silkscreen", monospace', fontSize: 10, fontWeight: 700, color: '#06B6D4' }}>SCENE · LOCALIZATION</div>
+      <div style={{ fontFamily: '"Chakra Petch", sans-serif', fontSize: 24, fontWeight: 700, marginTop: 4 }}>QUEST REWARD DIALOG · 5 LOCALES</div>
+      <div style={{ fontSize: 13, color: 'rgba(220,218,226,0.78)', marginTop: 4 }}>
+        {on
+          ? 'Fluid flex layout, dir="rtl" mirroring and Intl formatting absorb every language.'
+          : 'Pixel-locked English boxes: switch language and watch labels clip, wrap and flip backwards.'}
+      </div>
+
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 14 }}>
+        {LOCALES.map((l) => {
+          const act = l.id === locId;
+          return (
+            <button
+              key={l.id}
+              type="button"
+              onClick={(e) => {
+                soundEngine.playKnobTick(0.7);
+                setLocId(l.id);
+                e.currentTarget.blur();
+              }}
+              style={{
+                fontFamily: '"Silkscreen", "Noto Sans Arabic", "Noto Sans JP", monospace',
+                fontSize: 10,
+                fontWeight: 700,
+                padding: '7px 10px',
+                borderRadius: 0,
+                cursor: 'pointer',
+                background: act ? accent : '#131318',
+                color: act ? '#09090C' : 'rgba(220,218,226,0.8)',
+                border: `2px solid ${act ? accent : '#3a3a4a'}`,
+              }}
+            >
+              {l.chip}
+            </button>
+          );
+        })}
+      </div>
+
+      <div style={{ marginTop: 26 }}>
+        <div dir={rtlOn ? 'rtl' : 'ltr'} lang={loc.id === 'ps' ? 'en-XA' : loc.id} style={cardStyle}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: on ? 'wrap' : 'nowrap' }}>
+            <span style={{ ...mirror, color: accent, fontSize: 14, fontFamily: '"Chakra Petch", sans-serif' }}>{rtlOn ? '▶' : '◀'}</span>
+            <div style={cellWrap({ minWidth: 0 })}>
+              {tag('title')}
+              <h3 ref={setRef('title')} style={titleStyle}>
+                {T.title}
+              </h3>
+            </div>
+          </div>
+          <div style={cellWrap()}>
+            {tag('body')}
+            <p ref={setRef('body')} style={bodyStyle}>
+              {T.body}
+            </p>
+          </div>
+          <div
+            style={{
+              ...textBase,
+              fontSize: 11,
+              fontFamily: '"JetBrains Mono", monospace',
+              color: '#f5b82e',
+              marginTop: 10,
+              ...(on ? {} : offBidi),
+            }}
+          >
+            {T.stat}
+          </div>
+          <div style={rowStyle}>
+            <div style={cellWrap(on ? { flex: '1 1 auto' } : undefined)}>
+              {tag('accept')}
+              <button type="button" ref={setRef('accept')} style={{ ...acceptStyle, width: on ? '100%' : acceptStyle.width }}>
+                {T.accept} <span style={mirror}>▶</span>
+              </button>
+            </div>
+            <div style={cellWrap(on ? { flex: '1 1 auto' } : undefined)}>
+              {tag('later')}
+              <button type="button" ref={setRef('later')} style={{ ...laterStyle, width: on ? '100%' : laterStyle.width }}>
+                {T.later}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {xray && (
+        <div
+          style={{
+            marginTop: 18,
+            padding: '8px 10px',
+            border: `1px solid ${accent}`,
+            background: '#131318',
+            fontFamily: '"JetBrains Mono", monospace',
+            fontSize: 10,
+            color: 'rgba(220,218,226,0.75)',
+            lineHeight: 1.7,
+            maxWidth: 560,
+          }}
+        >
+          <div style={{ color: accent, fontWeight: 700, fontFamily: '"Silkscreen", monospace', fontSize: 9 }}>X-RAY · CONTAINER BOUNDS</div>
+          {LOC_IDS.map((id) => {
+            const m = meas[id];
+            if (!m) return null;
+            return (
+              <div key={id} style={{ color: m.ov ? '#f45b7a' : 'rgba(220,218,226,0.75)' }}>
+                {id.padEnd(7, ' ')} box {m.cw}×{m.ch}px · content {m.sw}×{m.sh}px · {m.ov ? 'OVERFLOW / CLIPPED' : 'fits'}
+              </div>
+            );
+          })}
+          <div>
+            direction: <b style={{ color: rtlOn ? accent : '#fff' }}>{rtlOn ? 'rtl (mirrored)' : loc.rtl ? 'ltr (BROKEN: bidi-override)' : 'ltr'}</b> · numbers: {fmtGold} · date: {fmtDate}
+          </div>
+        </div>
+      )}
+
+      <div
+        style={{
+          marginTop: 18,
+          fontFamily: '"JetBrains Mono", monospace',
+          fontSize: 12,
+          fontWeight: 600,
+          color: overflows > 0 ? '#f45b7a' : accent,
+        }}
+      >
+        LOCALE {loc.id.toUpperCase()}   EXPANSION {expand}%   OVERFLOWS {overflows}
+      </div>
+    </div>
+  );
+};
+
+/* ----------------------------------------------------------------------------
+   LAB 47: CHEAT RESISTANCE (trusting client vs fog-of-war + heuristics + signed nonces)
+   ---------------------------------------------------------------------------- */
+const CR_W = 600;
+const CR_H = 360;
+const CR_WALLS = [
+  { x: 200, y: 40, w: 22, h: 200 },
+  { x: 330, y: 130, w: 22, h: 200 },
+  { x: 450, y: 40, w: 100, h: 20 },
+];
+const CR_PLAYER = { x: 60, y: 180 };
+const CR_ENEMIES = [
+  { id: 'E1', cx: 280, cy: 120, rx: 40, ry: 55, w: 0.9, ph: 0.2 },
+  { id: 'E2', cx: 410, cy: 235, rx: 40, ry: 60, w: 0.7, ph: 1.7 },
+  { id: 'E3', cx: 150, cy: 300, rx: 60, ry: 22, w: 1.1, ph: 3.1 },
+  { id: 'E4', cx: 520, cy: 160, rx: 38, ry: 70, w: 0.6, ph: 4.4 },
+];
+const CR_BASE_LIMIT = 1500; // deg/s a strong human can sustain; score 1.0 == this
+/** Liang–Barsky: does the segment p0→p1 touch the rect? */
+const crSegHits = (x1: number, y1: number, x2: number, y2: number, r: { x: number; y: number; w: number; h: number }): boolean => {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const p = [-dx, dx, -dy, dy];
+  const q = [x1 - r.x, r.x + r.w - x1, y1 - r.y, r.y + r.h - y1];
+  for (let i = 0; i < 4; i += 1) {
+    if (p[i] === 0) {
+      if (q[i] < 0) return false;
+    } else {
+      const t = q[i] / p[i];
+      if (p[i] < 0) {
+        if (t > t1) return false;
+        if (t > t0) t0 = t;
+      } else {
+        if (t < t0) return false;
+        if (t < t1) t1 = t;
+      }
+    }
+  }
+  return true;
+};
+
+const CheatResistanceLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const s = enabled ? (params.strictness ?? 100) / 100 : 0;
+  const propsRef = useRef({ s, xray, onReadout });
+  propsRef.current = { s, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    interface WireRow {
+      id: string;
+      x: number;
+      y: number;
+      visible: boolean;
+      sent: boolean;
+    }
+    let wire: WireRow[] = [];
+    let nextTick = 0;
+    let wallhack = false;
+    let blocked = 0;
+    let exploits = 0;
+    let anomaly = 0;
+    let anomalyAt = 0;
+    let anomalyFlag = false;
+    let aim = 0;
+    let aimGhost = { a: 0, until: 0 };
+    let seq = 1040;
+    let nextSeq = 0;
+    const log: { t: number; text: string; col: string }[] = [];
+    let hits: W10Hit[] = [];
+    let hover = '';
+    let kill = { id: '', until: 0 };
+    const enemyPos = (e: (typeof CR_ENEMIES)[number], t: number) => ({
+      x: e.cx + Math.cos(t * e.w + e.ph) * e.rx,
+      y: e.cy + Math.sin(t * e.w * 1.3 + e.ph) * e.ry,
+    });
+    const pushLog = (text: string, col: string) => {
+      log.unshift({ t: performance.now(), text, col });
+      if (log.length > 30) log.pop();
+    };
+    const leakedNow = () => wire.filter((r) => r.sent && !r.visible).length;
+    const hiddenNow = () => wire.filter((r) => !r.visible).length;
+
+    const evalAngVel = (deg: number, ms: number, now: number, label: string): boolean => {
+      const sNow = propsRef.current.s;
+      const angVel = deg / (ms / 1000);
+      anomaly = angVel / CR_BASE_LIMIT;
+      anomalyAt = now;
+      const tau = 1 / Math.max(sNow, 0.001);
+      const heurOn = sNow > 0.05;
+      const flagged = heurOn && anomaly > tau;
+      anomalyFlag = flagged;
+      if (flagged) {
+        blocked += 1;
+        pushLog(`${label} FLAGGED · ${Math.round(angVel)}°/s > limit ${Math.round(CR_BASE_LIMIT * tau)}°/s`, '#06B6D4');
+        soundEngine.playKnobTick(0.9);
+      } else if (deg >= 150) {
+        exploits += 1;
+        pushLog(`${label} ACCEPTED · ${Math.round(angVel)}°/s ${heurOn ? '(under limit)' : '(unchecked)'} → HEADSHOT`, '#f45b7a');
+        soundEngine.playHit(0.8, 0.6, false);
+      } else {
+        pushLog(`${label} OK · ${Math.round(angVel)}°/s · score ${anomaly.toFixed(2)}`, W7_GREEN);
+      }
+      return flagged;
+    };
+
+    const act = (id: string, now: number) => {
+      const sNow = propsRef.current.s;
+      if (id === 'wall') {
+        wallhack = !wallhack;
+        if (wallhack) {
+          const hid = hiddenNow();
+          const leak = leakedNow();
+          if (hid > 0 && leak === 0) {
+            blocked += 1;
+            pushLog('WALLHACK BLOCKED · 0 occluded enemies on the wire', '#06B6D4');
+            soundEngine.playKnobTick(0.9);
+          } else if (leak > 0) {
+            exploits += 1;
+            pushLog(`WALLHACK WORKS · ${leak} occluded enemies read from memory`, '#f45b7a');
+            soundEngine.playHit(0.8, 0.6, false);
+          }
+        }
+      } else if (id === 'aim') {
+        const known = wire.filter((r) => r.sent);
+        const tgt = known.length
+          ? known.reduce((a, b) => (Math.hypot(a.x - CR_PLAYER.x, a.y - CR_PLAYER.y) < Math.hypot(b.x - CR_PLAYER.x, b.y - CR_PLAYER.y) ? a : b))
+          : null;
+        const ea = tgt ? Math.atan2(tgt.y - CR_PLAYER.y, tgt.x - CR_PLAYER.x) : aim;
+        aimGhost = { a: ea + Math.PI, until: now + 500 };
+        aim = ea;
+        if (tgt) kill = { id: tgt.id, until: now + 600 };
+        evalAngVel(180, 1000 / 60, now, 'AIMBOT SNAP 180°');
+      } else if (id === 'legit') {
+        aimGhost = { a: aim, until: now + 500 };
+        aim += (90 * Math.PI) / 180;
+        evalAngVel(90, 150, now, 'HUMAN FLICK 90°');
+      } else if (id === 'replay') {
+        const old = seq - 4;
+        const nonceOn = sNow >= 0.25;
+        if (nonceOn) {
+          blocked += 1;
+          pushLog(`REPLAY seq=${old} REJECTED · stale nonce (last ${seq}), bad signature`, '#06B6D4');
+          soundEngine.playKnobTick(0.9);
+        } else {
+          exploits += 1;
+          pushLog(`REPLAY seq=${old} ACCEPTED · duplicate FIRE +25 dmg applied`, '#f45b7a');
+          soundEngine.playHit(0.8, 0.6, false);
+        }
+      }
+    };
+
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id) => {
+        hover = id;
+      },
+      (id) => act(id, performance.now())
+    );
+
+    let rafId = 0;
+    let frame = 0;
+    const t00 = performance.now();
+    const loop = (now: number) => {
+      const { s: st, xray: xOn, onReadout: report } = propsRef.current;
+      const tSec = (now - t00) / 1000;
+
+      // ---- server tick @ 20 Hz builds the snapshot sent over the wire
+      if (now >= nextTick) {
+        nextTick = now + 50;
+        const margin = (1 - st) * 260;
+        wire = CR_ENEMIES.map((e) => {
+          const p = enemyPos(e, tSec);
+          const blockedLos = CR_WALLS.some((r) => crSegHits(CR_PLAYER.x, CR_PLAYER.y, p.x, p.y, r));
+          const visible = !blockedLos;
+          const fogOn = st > 0;
+          const sent = !fogOn || visible || Math.hypot(p.x - CR_PLAYER.x, p.y - CR_PLAYER.y) < margin;
+          return { id: e.id, x: p.x, y: p.y, visible, sent };
+        });
+      }
+      if (now >= nextSeq) {
+        nextSeq = now + 450;
+        seq += 1;
+      }
+      const anomShown = anomaly * Math.max(0, 1 - (now - anomalyAt) / 2500);
+      const hid = hiddenNow();
+      const leak = leakedNow();
+      const leakTxt = leak === 0 ? '0' : leak === hid ? 'ALL' : `${leak}/${hid}`;
+
+      // ---- draw
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · CHEAT RESISTANCE',
+        'LIVE MATCH · ATTACKER VS ANTI-CHEAT',
+        st > 0 ? 'Layered defense: fog-of-war culling, angular-velocity heuristics, signed nonces.' : 'Naive trusting client: every enemy on the wire, every packet believed.'
+      );
+      hits = [];
+      const x0 = 14;
+      const W = w - 28;
+      const gap = 12;
+      const topY = 92;
+      const btnH = 34;
+      const panelH = Math.max(200, h - topY - btnH - 66);
+      const arW = Math.floor(W * 0.6);
+      const rX = x0 + arW + gap;
+      const rW = W - arW - gap;
+
+      // ARENA
+      w10Box(ctx, x0, topY, arW, panelH, NET_BG, NET_LINE);
+      const sc = Math.min((arW - 12) / CR_W, (panelH - 12) / CR_H);
+      const ox = x0 + (arW - CR_W * sc) / 2;
+      const oy = topY + (panelH - CR_H * sc) / 2;
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.scale(sc, sc);
+      ctx.fillStyle = '#0d0d12';
+      ctx.fillRect(0, 0, CR_W, CR_H);
+      ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+      ctx.lineWidth = 1;
+      for (let gx = 0; gx <= CR_W; gx += 40) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, CR_H);
+        ctx.stroke();
+      }
+      for (let gy = 0; gy <= CR_H; gy += 40) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(CR_W, gy);
+        ctx.stroke();
+      }
+      CR_WALLS.forEach((r) => {
+        ctx.fillStyle = NET_PANEL_2;
+        ctx.fillRect(r.x, r.y, r.w, r.h);
+        ctx.strokeStyle = 'rgba(220,218,226,0.55)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(r.x, r.y, r.w, r.h);
+      });
+      // LOS rays + ground truth (X-Ray)
+      wire.forEach((r) => {
+        if (xOn) {
+          ctx.strokeStyle = r.visible ? 'rgba(6,182,212,0.7)' : 'rgba(150,150,160,0.5)';
+          ctx.setLineDash(r.visible ? [] : [5, 5]);
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(CR_PLAYER.x, CR_PLAYER.y);
+          ctx.lineTo(r.x, r.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          if (!r.visible) {
+            ctx.strokeStyle = 'rgba(244,91,122,0.35)';
+            ctx.strokeRect(r.x - 8, r.y - 8, 16, 16);
+          }
+        }
+        const drawn = r.visible || (wallhack && r.sent);
+        if (drawn) {
+          const esp = !r.visible;
+          if (esp) {
+            ctx.strokeStyle = '#f45b7a';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([4, 3]);
+            ctx.strokeRect(r.x - 12, r.y - 12, 24, 24);
+            ctx.setLineDash([]);
+            w7Text(ctx, `ESP ${r.id}`, r.x, r.y - 16, `700 9px ${W7_MONO}`, '#f45b7a', 'center');
+          }
+          const dead = kill.id === r.id && kill.until > now;
+          ctx.fillStyle = dead ? '#ffffff' : '#f45b7a';
+          ctx.fillRect(r.x - 7, r.y - 7, 14, 14);
+          if (r.visible) w7Text(ctx, r.id, r.x, r.y - 11, `700 9px ${W7_MONO}`, 'rgba(255,255,255,0.8)', 'center');
+        } else if (wallhack && !r.sent) {
+          const pp = CR_ENEMIES.find((e) => e.id === r.id)!;
+          w7Text(ctx, '?', pp.cx, pp.cy, `700 14px ${W7_MONO}`, 'rgba(150,150,160,0.5)', 'center');
+        }
+      });
+      // player + aim
+      const aimLen = 70;
+      if (aimGhost.until > now) {
+        ctx.strokeStyle = 'rgba(244,91,122,0.55)';
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(CR_PLAYER.x, CR_PLAYER.y);
+        ctx.lineTo(CR_PLAYER.x + Math.cos(aimGhost.a) * aimLen, CR_PLAYER.y + Math.sin(aimGhost.a) * aimLen);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.strokeStyle = '#06B6D4';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(CR_PLAYER.x, CR_PLAYER.y);
+      ctx.lineTo(CR_PLAYER.x + Math.cos(aim) * aimLen, CR_PLAYER.y + Math.sin(aim) * aimLen);
+      ctx.stroke();
+      ctx.fillStyle = '#06B6D4';
+      ctx.fillRect(CR_PLAYER.x - 8, CR_PLAYER.y - 8, 16, 16);
+      w7Text(ctx, 'YOU', CR_PLAYER.x, CR_PLAYER.y + 22, `700 9px ${W7_MONO}`, '#06B6D4', 'center');
+      ctx.restore();
+      w7Text(ctx, wallhack ? 'WALLHACK ESP: ON' : 'ARENA (top-down)', x0 + 10, topY + 16, `700 9px ${W7_PIX}`, wallhack ? '#f45b7a' : '#06B6D4');
+
+      // RIGHT COLUMN: wire payload / gauge / log
+      const wireH = Math.floor(panelH * 0.4);
+      w10Box(ctx, rX, topY, rW, wireH, NET_PANEL, hid > 0 && leak > 0 ? '#f45b7a' : NET_LINE, hid > 0 && leak > 0 ? 2 : 1);
+      w7Text(ctx, 'SERVER → CLIENT @ 20 Hz', rX + 10, topY + 16, `700 9px ${W7_PIX}`, '#06B6D4');
+      if (xOn) {
+        w7Text(ctx, leak > 0 ? 'ENEMIES LEAKED' : 'CULLED BY LOS', rX + rW - 10, topY + 16, `700 9px ${W7_PIX}`, leak > 0 ? '#f45b7a' : '#06B6D4', 'right');
+        wire.forEach((r, i) => {
+          const yy = topY + 36 + i * 15;
+          if (r.sent) {
+            const bad = !r.visible;
+            ctx.font = `600 10px ${W7_MONO}`;
+            w7Text(ctx, w10Fit(ctx, `${r.id} x=${Math.round(r.x)} y=${Math.round(r.y)} ${bad ? '← LEAKED THROUGH WALL' : '[visible]'}`, rW - 20), rX + 10, yy, `600 10px ${W7_MONO}`, bad ? '#f45b7a' : 'rgba(220,218,226,0.8)');
+          } else {
+            w7Text(ctx, `${r.id} — CULLED BY LOS (not sent)`, rX + 10, yy, `600 10px ${W7_MONO}`, '#06B6D4');
+          }
+        });
+        w7Text(ctx, `client seq=${seq}  sig=${Math.floor(netHash01(seq) * 0xffffff).toString(16).padStart(6, '0')}`, rX + 10, topY + wireH - 8, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+      } else {
+        w7Text(ctx, `${wire.filter((r) => r.sent).length}/${wire.length} enemies sent`, rX + 10, topY + 40, `700 12px ${W7_MONO}`, leak > 0 ? '#f45b7a' : '#06B6D4');
+        w7Text(ctx, 'Enable X-RAY to inspect the raw payload', rX + 10, topY + 60, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.45)');
+      }
+
+      const gY = topY + wireH + 8;
+      const gH = 62;
+      w10Box(ctx, rX, gY, rW, gH, NET_PANEL, NET_LINE);
+      w7Text(ctx, 'ANOMALY SCORE', rX + 10, gY + 16, `700 9px ${W7_PIX}`, '#06B6D4');
+      w7Text(ctx, anomShown.toFixed(2), rX + rW - 10, gY + 16, `700 11px ${W7_MONO}`, anomalyFlag && anomShown > 0.05 ? '#f45b7a' : '#ffffff', 'right');
+      const bx = rX + 10;
+      const bw = rW - 20;
+      const gmax = 8;
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fillRect(bx, gY + 26, bw, 10);
+      ctx.fillStyle = anomalyFlag ? '#f45b7a' : '#06B6D4';
+      ctx.fillRect(bx, gY + 26, Math.min(bw, (bw * anomShown) / gmax), 10);
+      const heurOn = st > 0.05;
+      if (heurOn) {
+        const tx = bx + Math.min(bw, (bw * (1 / Math.max(st, 0.001))) / gmax);
+        ctx.fillStyle = '#f5b82e';
+        ctx.fillRect(tx - 1, gY + 22, 3, 18);
+        w7Text(ctx, `LIMIT ${(1 / st).toFixed(1)}`, tx, gY + 52, `600 8px ${W7_MONO}`, '#f5b82e', tx > bx + bw - 40 ? 'right' : 'center');
+      } else {
+        w7Text(ctx, 'NO HEURISTIC CHECKS — every aim is believed', bx, gY + 52, `600 8px ${W7_MONO}`, '#f45b7a');
+      }
+
+      const lY = gY + gH + 8;
+      const lH = topY + panelH - lY;
+      w10Box(ctx, rX, lY, rW, lH, NET_BG, NET_LINE);
+      w7Text(ctx, 'SERVER LOG', rX + 10, lY + 14, `700 9px ${W7_PIX}`, '#06B6D4');
+      const rows = Math.max(0, Math.floor((lH - 24) / 13));
+      for (let i = 0; i < Math.min(rows, log.length); i += 1) {
+        ctx.font = `500 9px ${W7_MONO}`;
+        w7Text(ctx, w10Fit(ctx, log[i].text, rW - 20), rX + 10, lY + 30 + i * 13, `500 9px ${W7_MONO}`, log[i].col);
+      }
+      if (log.length === 0) w7Text(ctx, 'Launch an attack…', rX + 10, lY + 30, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.35)');
+
+      // ATTACK BUTTONS
+      const by = topY + panelH + 10;
+      const bwid = (W - gap * 3) / 4;
+      const btns: [string, string, string][] = [
+        ['wall', wallhack ? 'WALLHACK: ON' : 'WALLHACK (READ MEMORY)', '#f45b7a'],
+        ['aim', 'AIMBOT (SNAP 180°)', '#f45b7a'],
+        ['replay', 'PACKET REPLAY', '#f45b7a'],
+        ['legit', 'LEGIT FLICK (90°)', '#34d399'],
+      ];
+      btns.forEach(([id, label, col], i) => {
+        const bxx = x0 + i * (bwid + gap);
+        w10Box(ctx, bxx, by, bwid, btnH, hover === id ? NET_PANEL_2 : NET_BG, col, 2);
+        ctx.font = `700 8px ${W7_PIX}`;
+        w7Text(ctx, w10Fit(ctx, label, bwid - 10), bxx + bwid / 2, by + btnH / 2 + 3, `700 8px ${W7_PIX}`, col, 'center');
+        hits.push({ x: bxx, y: by, w: bwid, h: btnH, id, n: 0 });
+      });
+      w7Text(ctx, `EXPLOITS LANDED ${exploits}`, x0, by + btnH + 16, `700 10px ${W7_MONO}`, exploits > 0 ? '#f45b7a' : 'rgba(220,218,226,0.5)');
+
+      w7Text(
+        ctx,
+        `CHEATS BLOCKED ${blocked}   WIRE LEAKS ${leakTxt}   ANOMALY ${anomShown.toFixed(2)}`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        leak === 0 && st > 0 ? '#06B6D4' : exploits > 0 ? '#f45b7a' : '#f5b82e'
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`BLOCKED ${blocked} · WIRE LEAKS ${leakTxt} · ANOMALY ${anomShown.toFixed(2)}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
    STAGE ROUTER
    ============================================================================ */
 export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
@@ -16550,6 +18094,14 @@ export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
       return <WayfindingLab {...props} />;
     case 'idempotency':
       return <IdempotencyLab {...props} />;
+    case 'consistency-standards':
+      return <ConsistencyLab {...props} />;
+    case 'mental-model':
+      return <MentalModelLab {...props} />;
+    case 'localization':
+      return <LocalizationLab {...props} />;
+    case 'cheat-resistance':
+      return <CheatResistanceLab {...props} />;
     default:
       return <ClientPredictionLab {...props} />;
   }

@@ -1,4 +1,13 @@
 import {
+  MM_FLOOR_Y,
+  MM_WORLD_W,
+  PACE_FLOOR_Y,
+  PACE_WORLD_W,
+  TRIG_FLOOR_Y,
+  TRIG_WORLD_W,
+  TURN_FLOOR_Y,
+  TURN_PIVOT,
+  TURN_WORLD_W,
   HAP_DUMMY_X,
   HAP_FLOOR_Y,
   HAP_LEDGE,
@@ -149,6 +158,14 @@ export interface SceneDef {
   masteryCourse?: boolean;
   /** 10-second roguelite sprint & extraction chamber (Meta Loop). */
   metaChamber?: boolean;
+  /** Rapid direction-change agility arena (Motion Matching). */
+  motionArena?: boolean;
+  /** Charge-bow / railgun firing range with a trigger gauge (Adaptive Triggers). */
+  triggerRange?: boolean;
+  /** Fixed aim-turret gallery with a stick-driven turn rate (Turn Rate / Sensitivity Curves). */
+  turretGallery?: boolean;
+  /** Four-stage hazard gauntlet (Difficulty Curve / Pacing). */
+  pacingGauntlet?: boolean;
   /** Baseline gravity multiplier for the scene's OFF state (1 = normal; concepts' gravityMult pipelines run on top of it). */
   gravityBase?: number;
 }
@@ -1933,6 +1950,114 @@ export const SCENES_WAVE10: Record<string, SceneDef> = {
 };
 
 Object.assign(SCENES, SCENES_WAVE10);
+
+// ───────────────────────── Wave 11 scene geometry ─────────────────────────
+
+export const SCENES_WAVE11: Record<string, SceneDef> = {
+  'motion-matching': {
+    id: 'motion-matching',
+    worldWidth: MM_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 1200,
+    spawnY: 360,
+    motionArena: true,
+    moveBaseline: { groundAccel: 4200, groundDecel: 4200 },
+    platforms: [
+      { x: 0, y: MM_FLOOR_Y, w: MM_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: MM_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · MOTION MATCHING',
+        title: 'THE AGILITY ARENA',
+        hint: 'Sprint (A / D), cut hard left ↔ right, jump and plant — watch whether the legs keep up with your intent',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'adaptive-triggers': {
+    id: 'adaptive-triggers',
+    worldWidth: TRIG_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 140,
+    spawnY: 360,
+    triggerRange: true,
+    platforms: [
+      { x: 0, y: TRIG_FLOOR_Y, w: TRIG_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: TRIG_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · ADAPTIVE TRIGGERS',
+        title: 'THE CHARGE RANGE',
+        hint: 'Hold J / Z / Mouse to pull the trigger — 1 / 2 / 3 swaps Bow · Rifle · Jammed',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'turn-rate-sensitivity-curves': {
+    id: 'turn-rate-sensitivity-curves',
+    worldWidth: TURN_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: TURN_PIVOT.x - 14,
+    spawnY: 420,
+    turretGallery: true,
+    platforms: [
+      { x: 0, y: TURN_FLOOR_Y, w: TURN_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: TURN_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · TURN CURVES',
+        title: 'THE TURRET GALLERY',
+        hint: 'Mouse left / right of centre (or A / D) is the stick — fire with J / Z / Click',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'difficulty-curve-pacing': {
+    id: 'difficulty-curve-pacing',
+    worldWidth: PACE_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 150,
+    spawnY: 360,
+    pacingGauntlet: true,
+    moveBaseline: { groundAccel: Infinity, groundDecel: Infinity },
+    platforms: [
+      { x: 0, y: PACE_FLOOR_Y, w: PACE_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: PACE_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · DIFFICULTY PACING',
+        title: 'THE FOUR-STAGE GAUNTLET',
+        hint: 'Run and jump to the finish flag — spikes and drones come in waves',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+};
+
+Object.assign(SCENES, SCENES_WAVE11);
 
 export function getScene(sceneId: string): SceneDef {
   return SCENES[sceneId] ?? SCENES.sandbox;

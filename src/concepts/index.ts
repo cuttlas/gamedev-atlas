@@ -46,6 +46,10 @@ import { rootMotionConcept } from './rootMotion';
 import { hapticsRumbleConcept } from './hapticsRumble';
 import { masteryCurveConcept } from './masteryCurve';
 import { metaLoopConcept } from './metaLoop';
+import { motionMatchingConcept } from './motionMatching';
+import { adaptiveTriggersConcept } from './adaptiveTriggers';
+import { turnCurvesConcept } from './turnCurves';
+import { difficultyPacingConcept } from './difficultyPacing';
 
 export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   coyoteTimeConcept,
@@ -95,6 +99,10 @@ export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   hapticsRumbleConcept,
   masteryCurveConcept,
   metaLoopConcept,
+  motionMatchingConcept,
+  adaptiveTriggersConcept,
+  turnCurvesConcept,
+  difficultyPacingConcept,
 ];
 
 export const BUILT_CONCEPT_MAP = new Map<string, PlatformerConceptModule<any>>(

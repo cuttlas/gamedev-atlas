@@ -24,6 +24,12 @@ import {
   META_GATE,
   META_MAGNET_R,
   META_RUN_SECONDS,
+  PACE_FINISH_X,
+  PACE_FLOOR_Y,
+  PACE_START_X,
+  PACE_STAGES,
+  TRIG_WEAPONS,
+  TURN_PIVOT,
   metaTierFor,
   RM_FLOOR_Y,
   EMG_BRAZIER,
@@ -93,6 +99,16 @@ import {
   createHaptics,
   createMastery,
   createMeta,
+  createMotionMatch,
+  createPacing,
+  createTrigger,
+  createTurn,
+  PACE_DRONE_R,
+  paceDroneY,
+  stepMotionMatch,
+  stepPaceHazards,
+  stepTrigger,
+  stepTurn,
   createRootMotion,
   hapFire,
   hapStep,
@@ -153,6 +169,31 @@ function ensureChoiceKeys() {
       choiceKeySeq += 1;
     }
   });
+}
+// Adaptive Triggers / Turn Curves need *held* keys (SimInput only carries presses) and weapon-swap digits.
+const heldKeys = new Set<string>();
+let weaponSeq = 0;
+let weaponLast = 0;
+let heldKeysInstalled = false;
+function ensureHeldKeys() {
+  if (heldKeysInstalled || typeof window === 'undefined') return;
+  heldKeysInstalled = true;
+  const typing = (e: KeyboardEvent) => {
+    const el = e.target as HTMLElement | null;
+    return !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && (el as HTMLInputElement).type !== 'range'));
+  };
+  window.addEventListener('keydown', (e) => {
+    if (typing(e)) return;
+    heldKeys.add(e.code);
+    if (e.repeat) return;
+    const n = e.code === 'Digit1' || e.code === 'Numpad1' ? 1 : e.code === 'Digit2' || e.code === 'Numpad2' ? 2 : e.code === 'Digit3' || e.code === 'Numpad3' ? 3 : e.code === 'KeyQ' ? -1 : 0;
+    if (n) {
+      weaponLast = n;
+      weaponSeq += 1;
+    }
+  });
+  window.addEventListener('keyup', (e) => heldKeys.delete(e.code));
+  window.addEventListener('blur', () => heldKeys.clear());
 }
 const GRAVITY = PLATFORMER_PHYSICS.gravity;
 const MOVE_SPEED = PLATFORMER_PHYSICS.moveSpeed;
@@ -224,11 +265,13 @@ export class PlatformerSim {
   private hapSpring = false;
   private hapStruck = false;
   private mastWasOn: boolean | null = null;
+  private seenWeaponSeq = weaponSeq;
 
   constructor(modules: PlatformerConceptModule<any>[], sceneId = 'sandbox', playAudio = true) {
     this.modules = modules;
     this.scene = instantiateScene(sceneId);
     if (this.scene.choiceChamber) ensureChoiceKeys();
+    if (this.scene.triggerRange || this.scene.turretGallery) ensureHeldKeys();
     this.playAudio = playAudio;
     this.rng = createRng(1337);
     this.world = this.createInitialWorld();
@@ -239,6 +282,7 @@ export class PlatformerSim {
   public setScene(sceneId: string) {
     this.scene = instantiateScene(sceneId);
     if (this.scene.choiceChamber) ensureChoiceKeys();
+    if (this.scene.triggerRange || this.scene.turretGallery) ensureHeldKeys();
     this.reset();
   }
 
@@ -347,6 +391,10 @@ export class PlatformerSim {
       haptics: this.scene.hapticsArena ? createHaptics() : null,
       mastery: this.scene.masteryCourse ? createMastery() : null,
       meta: this.scene.metaChamber ? createMeta() : null,
+      motion: this.scene.motionArena ? createMotionMatch() : null,
+      trigger: this.scene.triggerRange ? createTrigger() : null,
+      turn: this.scene.turretGallery ? createTurn() : null,
+      pacing: this.scene.pacingGauntlet ? createPacing() : null,
       camera: {
         x: 0,
         y: 0,
@@ -688,6 +736,8 @@ export class PlatformerSim {
     }
     // Rubber-Banding: a tripped hero is rooted for the stumble
     if (this.world.race && this.world.race.trip > 0) locked = true;
+    // Turret gallery: the hero is the fixed turret — A / D drive the stick instead of walking
+    if (this.scene.turretGallery) locked = true;
     const moveDir = (locked ? 0 : dir) as -1 | 0 | 1;
 
     if (moveDir !== 0) {
@@ -982,7 +1032,7 @@ export class PlatformerSim {
       if (p.attackTimer > 0) p.attackTimer = Math.max(0, p.attackTimer - dt);
 
       // (Dead Zones: mouse clicks drag the stick, so there is no melee in that scene)
-      if (input.attackJustPressed && p.attackCooldown <= 0 && !this.scene.analogStick) {
+      if (input.attackJustPressed && p.attackCooldown <= 0 && !this.scene.analogStick && !this.scene.triggerRange && !this.scene.turretGallery) {
         p.attackTimer = 0.14;
         p.attackCooldown = 0.24;
         p.attackHitIds.clear();
@@ -1100,6 +1150,10 @@ export class PlatformerSim {
     this.updateHaptics(dt);
     this.updateMastery(dt);
     this.updateMeta(dt);
+    this.updateMotionMatch(dt);
+    this.updateTrigger(dt);
+    this.updateTurn(dt, input);
+    this.updatePacing(dt);
 
     for (const crate of this.world.crates) {
       if (crate.hitFlash > 0) crate.hitFlash = Math.max(0, crate.hitFlash - dt);
@@ -2130,6 +2184,175 @@ export class PlatformerSim {
     }
   }
 
+
+  // ───────────────────────── Wave 11 study scenes ─────────────────────────
+
+  /** Motion Matching: pose search + inertialization (ON) or the canned state machine (OFF). */
+  private updateMotionMatch(dt: number) {
+    const mm = this.world.motion;
+    if (!mm) return;
+    const p = this.world.player;
+    stepMotionMatch(mm, {
+      dt,
+      time: this.world.time,
+      vx: p.vx,
+      dir: this.world.moveDir,
+      grounded: p.grounded,
+      on: this.sceneConceptParams('motion-matching') !== null,
+      weight: Math.max(0, Math.min(2, this.paramOf('motion-matching', 'weight', 100) / 100)),
+    });
+  }
+
+  /** Adaptive Triggers: held-pull trigger physics, recoil, bolts and the three targets. */
+  private updateTrigger(dt: number) {
+    const tr = this.world.trigger;
+    if (!tr) return;
+    const p = this.world.player;
+    if (weaponSeq !== this.seenWeaponSeq) {
+      this.seenWeaponSeq = weaponSeq;
+      const idx = weaponLast === -1 ? (TRIG_WEAPONS.indexOf(tr.weapon) + 1) % TRIG_WEAPONS.length : weaponLast - 1;
+      tr.weapon = TRIG_WEAPONS[Math.max(0, Math.min(TRIG_WEAPONS.length - 1, idx))];
+      tr.armed = tr.travel < 0.15;
+    }
+    const held = heldKeys.has('KeyJ') || heldKeys.has('KeyZ') || heldKeys.has('Enter') || this.world.pointer.down;
+    const on = this.sceneConceptParams('adaptive-triggers') !== null;
+    const r = stepTrigger(tr, {
+      dt,
+      held,
+      on,
+      wall: Math.max(0.2, Math.min(1, this.paramOf('adaptive-triggers', 'wall', 75) / 100)),
+      mx: p.x + p.w / 2 + p.facing * 22,
+      my: p.y + 14,
+      facing: p.facing,
+    });
+    if (r.fired) {
+      const heavy = tr.weapon === 'RIFLE';
+      if (r.dry) {
+        if (this.playAudio) soundEngine.playHit(0.6, 0.2, false);
+      } else {
+        if (on) p.vx -= p.facing * (heavy ? 260 : 120);
+        this.spawnParticles(p.x + p.w / 2 + p.facing * 24, p.y + 14, heavy ? '#38D9E8' : '#FDE68A', heavy ? 10 : 5, heavy ? 260 : 150);
+        if (this.playAudio) {
+          if (on) playThump(heavy ? 62 : 110, heavy ? 0.5 : 0.32, heavy ? 0.34 : 0.22);
+          soundEngine.playSwing(heavy ? 0.7 : 1.5, on ? 0.55 : 0.3);
+        }
+      }
+    }
+    for (const h of r.hits) {
+      this.fountain(h.x, h.y, '#FF3366', 12, 0.7);
+      if (this.playAudio) soundEngine.playHit(1.3, 0.55, true);
+    }
+  }
+
+  /** Turn Curves: stick → angular velocity through the sensitivity curve, then the beam / target tests. */
+  private updateTurn(dt: number, input: SimInput) {
+    const tn = this.world.turn;
+    if (!tn) return;
+    const ptr = this.world.pointer;
+    const r = stepTurn(tn, {
+      dt,
+      time: this.world.time,
+      on: this.sceneConceptParams('turn-rate-sensitivity-curves') !== null,
+      base: Math.max(0.4, Math.min(1.6, this.paramOf('turn-rate-sensitivity-curves', 'base', 100) / 100)),
+      exp: Math.max(1, Math.min(3.5, this.paramOf('turn-rate-sensitivity-curves', 'exp', 2.3))),
+      keyL: input.left,
+      keyR: input.right,
+      fast: input.jumpHeld,
+      slow: heldKeys.has('KeyS') || heldKeys.has('ArrowDown'),
+      pointerActive: ptr.active,
+      pointerX: ptr.x,
+      fire: input.attackJustPressed,
+      rng: this.rng,
+    });
+    if (r.fired && this.playAudio) soundEngine.playSwing(r.hit ? 1.9 : 1.1, 0.35);
+    if (r.hit) {
+      for (const t of tn.targets) {
+        if (t.flash > 0.99) {
+          this.fountain(TURN_PIVOT.x + Math.cos(t.ang) * t.R, TURN_PIVOT.y + Math.sin(t.ang) * t.R, '#FDE68A', 10, 0.6);
+        }
+      }
+      if (this.playAudio) soundEngine.playHit(1.5, 0.5, true);
+    }
+  }
+
+  /** Difficulty Pacing: hazard thinning by intensity, spike / drone collisions, stage checkpoints and the finish flag. */
+  private updatePacing(dt: number) {
+    const pc = this.world.pacing;
+    if (!pc) return;
+    const p = this.world.player;
+    const cx = p.x + p.w / 2;
+    const on = this.sceneConceptParams('difficulty-curve-pacing') !== null;
+    const contrast = Math.max(0, Math.min(1, this.paramOf('difficulty-curve-pacing', 'contrast', 100) / 100));
+    stepPaceHazards(pc, { dt, time: this.world.time, cx, on, contrast });
+    pc.flash = Math.max(0, pc.flash - dt * 1.8);
+    pc.deathFlash = Math.max(0, pc.deathFlash - dt * 2.2);
+    if (pc.phase === 'cleared') {
+      pc.resetTimer -= dt;
+      if (pc.resetTimer <= 0) {
+        pc.phase = 'run';
+        pc.checkpoint = PACE_START_X;
+        pc.streak = 0;
+        pc.stageDeaths = 0;
+        p.x = this.scene.spawnX;
+        p.y = this.scene.spawnY;
+        p.vx = 0;
+        p.vy = 0;
+        p.grounded = false;
+      }
+      return;
+    }
+    pc.streak += dt;
+    const st = PACE_STAGES[pc.stage];
+    if (cx >= st.x0 + 40 && st.x0 > pc.checkpoint) {
+      pc.checkpoint = st.x0;
+      pc.stageDeaths = 0;
+      pc.flash = 0.7;
+      if (this.playAudio) soundEngine.playJump(1.6, 0.12);
+    }
+    const hx0 = p.x + 4;
+    const hx1 = p.x + p.w - 4;
+    const hy0 = p.y + 4;
+    const hy1 = p.y + p.h;
+    let dead = false;
+    for (const h of pc.hazards) {
+      if (h.alpha < 0.7) continue;
+      if (h.x > hx1 + 40 || h.x + h.w < hx0 - 40) continue;
+      if (h.kind === 'spike') {
+        if (hx1 > h.x + 4 && hx0 < h.x + h.w - 4 && hy1 > PACE_FLOOR_Y - 22) dead = true;
+      } else {
+        const dx = h.x + 11;
+        const dy = paceDroneY(h, this.world.time);
+        const nx = Math.max(hx0, Math.min(dx, hx1));
+        const ny = Math.max(hy0, Math.min(dy, hy1));
+        if (Math.hypot(nx - dx, ny - dy) < PACE_DRONE_R) dead = true;
+      }
+      if (dead) break;
+    }
+    if (dead) {
+      pc.deaths += 1;
+      pc.stageDeaths += 1;
+      pc.deathFlash = 1;
+      pc.streak = 0;
+      this.spawnParticles(cx, p.y + p.h / 2, '#FF3366', 14, 240);
+      if (this.playAudio) soundEngine.playHit(0.7, 0.5, true);
+      p.x = pc.checkpoint <= PACE_START_X ? this.scene.spawnX : pc.checkpoint + 20;
+      p.y = this.scene.spawnY;
+      p.vx = 0;
+      p.vy = 0;
+      p.grounded = false;
+      return;
+    }
+    if (cx >= PACE_FINISH_X) {
+      pc.clears += 1;
+      pc.phase = 'cleared';
+      pc.resetTimer = 2.4;
+      pc.flash = 1;
+      pc.best = Math.max(pc.best, pc.clears);
+      this.fountain(cx, p.y, on ? '#FDE68A' : '#9CA3AF', 26, 0.9);
+      if (this.playAudio) playFanfare(on ? 5 : 3);
+    }
+  }
+
   /** Applies the Meta Loop on/gain slider and wipes persistence when OFF (called at the top of the movement step). */
   private refreshMeta() {
     const m = this.world.meta;
@@ -2781,6 +3004,13 @@ export class PlatformerSim {
     this.world.camera.shakeX = offset.x;
     this.world.camera.shakeY = offset.y;
     this.world.camera.shakeAngle = offset.angle;
+    // Adaptive Triggers: the ON break fires a recoil kick (camera shoves back, then settles)
+    const kick = this.world.trigger?.kick ?? 0;
+    if (kick > 0) {
+      const k = kick * kick;
+      this.world.camera.x -= p.facing * 16 * k;
+      this.world.camera.y += Math.sin(this.world.time * 95) * 3 * k;
+    }
   }
 
   private overlaps(

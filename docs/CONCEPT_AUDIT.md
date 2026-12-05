@@ -60,6 +60,10 @@ Status legend:
 | 166 | `haptics-rumble` | Haptics & Rumble | `Pending` | Added in Wave 10 |
 | 167 | `mastery-curve` | Mastery Curve | `Pending` | Added in Wave 10 |
 | 168 | `meta-loop` | Meta Loop | `Pending` | Added in Wave 10 |
+| 181 | `motion-matching` | Motion Matching | `Pending` | Added in Wave 11 (completes Game Feel 100%!) |
+| 182 | `adaptive-triggers` | Adaptive Triggers | `Pending` | Added in Wave 11 (completes Game Feel 100%!) |
+| 183 | `turn-rate-sensitivity-curves` | Turn Rate & Sensitivity Curves | `Pending` | Added in Wave 11 (completes Game Feel 100%!) |
+| 184 | `difficulty-curve-pacing` | Difficulty Curve & Pacing | `Pending` | Added in Wave 11 |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -108,6 +112,10 @@ Status legend:
 | 170 | `recognition-over-recall` | Recognition over Recall | `Pending` | Added in Wave 10 |
 | 171 | `wayfinding` | Wayfinding | `Pending` | Added in Wave 10 |
 | 172 | `idempotency` | Idempotency | `Pending` | Added in Wave 10 |
+| 185 | `consistency-standards` | Consistency & Standards | `Pending` | Added in Wave 11 (completes Interface 100%!) |
+| 186 | `mental-model` | Mental Model | `Pending` | Added in Wave 11 (completes Interface 100%!) |
+| 187 | `localization` | Localization | `Pending` | Added in Wave 11 (completes Interface 100%!) |
+| 188 | `cheat-resistance` | Cheat Resistance | `Pending` | Added in Wave 11 |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
@@ -154,6 +162,11 @@ Status legend:
 | 174 | `reflection-probes-box-projection` | Reflection Probes (Box Projection) | `Pending` | Added in Wave 10 |
 | 175 | `lens-distortion` | Lens Distortion | `Pending` | Added in Wave 10 |
 | 176 | `alpha-testing-vs-alpha-blending` | Alpha Testing vs Blending | `Pending` | Added in Wave 10 |
+| 189 | `sheen` | Sheen (Velvet) | `Pending` | Added in Wave 11 |
+| 190 | `triplanar-mapping` | Triplanar Mapping | `Pending` | Added in Wave 11 |
+| 191 | `rain-rain-streaks-splashes` | Rain, Streaks & Splashes | `Pending` | Added in Wave 11 |
+| 192 | `halation` | Film Halation | `Pending` | Added in Wave 11 |
+| 193 | `silhouette-detail` | Silhouette Detail | `Pending` | Added in Wave 11 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 

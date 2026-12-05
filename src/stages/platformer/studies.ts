@@ -1,5 +1,35 @@
 import { soundEngine } from '../../engine/audio';
 import {
+  MM_INERT_TAU,
+  MM_LAG,
+  MM_TAUS,
+  PACE_FLOOR_Y,
+  PACE_FINISH_X,
+  PACE_STAGES,
+  PLATFORMER_PHYSICS,
+  TRIG_BREAK,
+  TRIG_FINGER_MAX,
+  TRIG_FINGER_RATE,
+  TRIG_FINGER_START,
+  TRIG_FLOOR_Y,
+  TURN_PIVOT,
+  TURN_MOUSE_SPAN,
+  TURN_ZONE,
+  buildMmDatabase,
+  mmTraj,
+  paceIntensity,
+  paceStageIndex,
+  trigForce,
+  turnRate,
+  type MmClip,
+  type MotionMatchState,
+  type PaceHazard,
+  type PacingState,
+  type TriggerState,
+  type TurnState,
+  type TurnTarget,
+} from './api';
+import {
   EMG_BRAZIER,
   EMG_FAN,
   EMG_FLOOR_Y,
@@ -1343,4 +1373,605 @@ export function createMeta(): MetaState {
     flash: 0,
     ledger: [],
   };
+}
+
+
+// ───────────────────────── Wave 11 study scenes ─────────────────────────
+
+const w11clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const w11wrap = (a: number) => {
+  let r = a % (Math.PI * 2);
+  if (r > Math.PI) r -= Math.PI * 2;
+  if (r < -Math.PI) r += Math.PI * 2;
+  return r;
+};
+
+// ── Motion matching ──
+
+export const MM_DB = buildMmDatabase();
+type Pose6 = MotionMatchState['pose'];
+
+export function createMotionMatch(): MotionMatchState {
+  return {
+    on: false,
+    weight: 1,
+    facing: 1,
+    clip: 'IDLE',
+    phase: 0,
+    pose: [6, -6, 0, 0, 0, 0],
+    resid: [0, 0, 0, 0, 0, 0],
+    sm: 'IDLE',
+    smT: 0,
+    pend: null,
+    pendT: 0,
+    cost: 0,
+    costTraj: 0,
+    costFoot: 0,
+    costYaw: 0,
+    costPhase: 0,
+    best: 0,
+    dbSize: MM_DB.length,
+    costs: new Array(MM_DB.length).fill(1),
+    traj: [0, 0, 0],
+    latencyMs: 0,
+    awaitSince: null,
+    lastDir: 0,
+    pops: 0,
+    cuts: 0,
+    popFlash: 0,
+    clipKey: 'IDLE1',
+  };
+}
+
+/** Facing-local target pose of a clip: foot offsets (+ = ahead), lifts, lean (rad, + = forward) and hip drop (px). */
+export function mmClipPose(clip: MmClip, phase: number, sp: number): Pose6 {
+  switch (clip) {
+    case 'IDLE':
+      return [6, -6, 0, 0, 0, 0];
+    case 'STOP':
+      return [25, -3, 0, 0, -0.16, 2];
+    case 'PIVOT':
+      return [-13, 15, 0, 5, 0.24, 5];
+    case 'AIR':
+      return [10, -6, 11, 8, 0.1, 0];
+    default: {
+      const A = 21 * w11clamp(sp, 0.45, 1.1);
+      const feet: number[] = [0, 0];
+      const lifts: number[] = [0, 0];
+      for (let i = 0; i < 2; i++) {
+        const ph = (phase + 0.5 * i) % 1;
+        if (ph < 0.5) {
+          feet[i] = A * (1 - 4 * ph);
+        } else {
+          const u = (ph - 0.5) / 0.5;
+          feet[i] = -A + 2 * A * u;
+          lifts[i] = 10 * Math.sin(Math.PI * u);
+        }
+      }
+      return [feet[0], feet[1], lifts[0], lifts[1], clip === 'START' ? 0.22 : 0.07, clip === 'START' ? 2 : 0];
+    }
+  }
+}
+
+const SM_CLIP: Record<string, MmClip> = { IDLE: 'IDLE', RUN: 'RUN', STOP: 'STOP', TURN: 'PIVOT' };
+
+/**
+ * Motion Matching step. Runs the continuous pose search every tick (for ON, and for the X-Ray readouts in both modes);
+ * ON plays the lowest-cost entry with inertialization, OFF plays the canned Idle/Run/Stop/Turn state machine with
+ * a stiff transition lag and hard pose pops.
+ */
+export function stepMotionMatch(
+  mm: MotionMatchState,
+  a: { dt: number; time: number; vx: number; dir: -1 | 0 | 1; grounded: boolean; on: boolean; weight: number }
+) {
+  const { dt, time, vx, dir, grounded, on } = a;
+  const MOVE = PLATFORMER_PHYSICS.moveSpeed;
+  mm.on = on;
+  mm.weight = a.weight;
+  mm.popFlash = Math.max(0, mm.popFlash - dt * 3);
+  const vN = w11clamp(vx / MOVE, -1.2, 1.2);
+  if (grounded) mm.phase = (mm.phase + (Math.abs(vx) * dt) / 84) % 1;
+  if (dir !== mm.lastDir) {
+    if (dir !== 0 && mm.lastDir !== 0) mm.cuts += 1;
+    mm.lastDir = dir;
+  }
+  if (dir !== 0 && mm.facing !== dir && mm.awaitSince === null) mm.awaitSince = time;
+  if (dir === 0) mm.awaitSince = null;
+
+  // Trajectory query: where the root will be at +0.2 / +0.4 / +0.6 s given the current velocity and the held input
+  const q = mmTraj(vN, dir);
+  mm.traj = [q[0] * MOVE * MM_TAUS[0], q[1] * MOVE * MM_TAUS[1], q[2] * MOVE * MM_TAUS[2]];
+  const qFoot = -vN;
+
+  // Pose database search (always computed; ON plays it, OFF reads it as the "what a matcher would pick" reference)
+  const wT = mm.weight;
+  const wF = 1.4;
+  let best = -1;
+  let bestCost = Infinity;
+  let bT = 0;
+  let bF = 0;
+  let bY = 0;
+  let bP = 0;
+  let sBest = -1;
+  let sCost = Infinity;
+  let sT = 0;
+  let sF = 0;
+  let sY = 0;
+  let sP = 0;
+  const smClip = SM_CLIP[mm.sm];
+  const curYaw = mm.facing;
+  for (let i = 0; i < MM_DB.length; i++) {
+    const e = MM_DB[i];
+    const dt0 = q[0] - e.traj[0];
+    const dt1 = q[1] - e.traj[1];
+    const dt2 = q[2] - e.traj[2];
+    const cT = (wT * (dt0 * dt0 + dt1 * dt1 + dt2 * dt2)) / 3;
+    const df = qFoot - e.footVel;
+    const cF = wF * df * df;
+    const cY = e.yaw !== curYaw ? 0.06 : 0;
+    let cP = 0;
+    if (e.clip === 'RUN' || e.clip === 'START') {
+      const dphi = Math.abs(((e.phase - mm.phase + 1.5) % 1) - 0.5) * 2;
+      cP = 0.08 * dphi * dphi;
+    }
+    const c = cT + cF + cY + cP;
+    mm.costs[i] = Math.min(1, c);
+    if (c < bestCost) {
+      bestCost = c;
+      best = i;
+      bT = cT;
+      bF = cF;
+      bY = cY;
+      bP = cP;
+    }
+    const sameClip = e.clip === smClip || (smClip === 'RUN' && e.clip === 'START');
+    if (sameClip && e.yaw === curYaw && c < sCost) {
+      sCost = c;
+      sBest = i;
+      sT = cT;
+      sF = cF;
+      sY = cY;
+      sP = cP;
+    }
+  }
+
+  let target: Pose6;
+  let clip: MmClip;
+  let facing: 1 | -1 = mm.facing;
+  if (on) {
+    const e = MM_DB[best];
+    clip = grounded ? e.clip : 'AIR';
+    facing = e.yaw;
+    mm.best = best;
+    mm.cost = bestCost;
+    mm.costTraj = bT;
+    mm.costFoot = bF;
+    mm.costYaw = bY;
+    mm.costPhase = bP;
+    target = mmClipPose(clip, mm.phase, Math.abs(vN));
+  } else {
+    // Canned state machine: transitions wait 0.25 s before committing and the pose never blends
+    if (grounded) {
+      if (mm.sm === 'TURN' && mm.smT > 0) {
+        mm.smT -= dt;
+        if (mm.smT <= 0) {
+          mm.sm = dir !== 0 ? 'RUN' : 'STOP';
+          if (dir !== 0) mm.facing = dir;
+          mm.pend = null;
+        }
+      } else {
+        const moving = Math.abs(vx) > 30;
+        const desired = dir !== 0 ? (dir !== mm.facing ? 'TURN' : 'RUN') : moving ? 'STOP' : 'IDLE';
+        if (desired !== mm.sm) {
+          if (mm.pend !== desired) {
+            mm.pend = desired;
+            mm.pendT = MM_LAG;
+          } else {
+            mm.pendT -= dt;
+            if (mm.pendT <= 0) {
+              mm.sm = desired;
+              mm.pend = null;
+              if (desired === 'TURN') mm.smT = 0.12;
+              if ((desired === 'TURN' || desired === 'RUN') && dir !== 0) mm.facing = dir;
+            }
+          }
+        } else {
+          mm.pend = null;
+        }
+      }
+    }
+    facing = mm.facing;
+    clip = grounded ? SM_CLIP[mm.sm] : 'AIR';
+    if (sBest >= 0) {
+      mm.best = sBest;
+      mm.cost = sCost;
+      mm.costTraj = sT;
+      mm.costFoot = sF;
+      mm.costYaw = sY;
+      mm.costPhase = sP;
+    } else {
+      mm.best = best;
+      mm.cost = 3;
+      mm.costTraj = 3;
+      mm.costFoot = 0;
+      mm.costYaw = 0;
+      mm.costPhase = 0;
+    }
+    target = mmClipPose(clip, mm.phase, 1);
+  }
+  if (on) mm.facing = facing;
+  else mm.facing = facing;
+
+  // Latency: how long the rig took to face the way the player is actually going
+  if (dir !== 0 && mm.facing === dir && mm.awaitSince !== null) {
+    mm.latencyMs = Math.round((time - mm.awaitSince) * 1000);
+    mm.awaitSince = null;
+  }
+
+  // Compose the displayed pose
+  const key = `${clip}${facing}`;
+  const prev = mm.pose;
+  const prevFacing = mm.clipKey.endsWith('-1') ? -1 : 1;
+  if (key !== mm.clipKey) {
+    const flip = prevFacing / facing;
+    const old: Pose6 = [prev[0] * flip, prev[1] * flip, prev[2], prev[3], prev[4] * flip, prev[5]];
+    if (on) {
+      for (let k = 0; k < 6; k++) mm.resid[k] = old[k] - target[k];
+    } else {
+      let jump = 0;
+      for (let k = 0; k < 4; k++) jump = Math.max(jump, Math.abs(old[k] - target[k]));
+      if (jump > 8 && mm.clipKey !== 'IDLE1') {
+        mm.pops += 1;
+        mm.popFlash = 1;
+      }
+      mm.resid = [0, 0, 0, 0, 0, 0];
+    }
+    mm.clipKey = key;
+  }
+  const decay = Math.exp(-dt / MM_INERT_TAU);
+  for (let k = 0; k < 6; k++) {
+    mm.resid[k] = on ? mm.resid[k] * decay : 0;
+    mm.pose[k] = target[k] + mm.resid[k];
+  }
+  mm.clip = clip;
+}
+
+// ── Adaptive triggers ──
+
+export function createTrigger(): TriggerState {
+  const mk = (x: number, y: number, r: number) => ({ x, y, r, alive: true, respawn: 0, flash: 0 });
+  return {
+    on: false,
+    wall: 0.75,
+    weapon: 'BOW',
+    travel: 0,
+    force: trigForce('BOW', 0, 0.75, false),
+    fingerF: 0,
+    hold: 0,
+    held: false,
+    state: 'FREE',
+    armed: true,
+    breakFlash: 0,
+    shots: 0,
+    hits: 0,
+    dry: 0,
+    targets: [mk(560, TRIG_FLOOR_Y - 40, 22), mk(900, TRIG_FLOOR_Y - 92, 22), mk(1250, TRIG_FLOOR_Y - 130, 22)],
+    bolts: [],
+    kick: 0,
+    muzzle: 0,
+    trace: [],
+    lastPull: 0,
+    pullTimer: 0,
+  };
+}
+
+/**
+ * Trigger step: a finger whose force ramps while held pushes the trigger against the weapon's resistance curve
+ * (travel velocity ∝ finger − resistance). ON breaks at 65 % with a snap-through; OFF is a featureless linear spring.
+ */
+export function stepTrigger(
+  tr: TriggerState,
+  a: { dt: number; held: boolean; on: boolean; wall: number; mx: number; my: number; facing: 1 | -1 }
+): { fired: boolean; dry: boolean; hits: { x: number; y: number }[] } {
+  const { dt, held, on } = a;
+  tr.on = on;
+  tr.wall = a.wall;
+  tr.held = held;
+  tr.hold = held ? tr.hold + dt : 0;
+  tr.fingerF = held ? Math.min(TRIG_FINGER_MAX, TRIG_FINGER_START + TRIG_FINGER_RATE * tr.hold) : 0;
+  tr.breakFlash = Math.max(0, tr.breakFlash - dt * 3);
+  tr.kick = Math.max(0, tr.kick - dt * 4.5);
+  tr.muzzle = Math.max(0, tr.muzzle - dt * 7);
+  let fired = false;
+  let dry = false;
+  const SUB = 4;
+  const h = dt / SUB;
+  for (let s = 0; s < SUB; s++) {
+    const F = trigForce(tr.weapon, tr.travel, a.wall, on);
+    const v = w11clamp(1.4 * (tr.fingerF - F), -9, 22);
+    tr.travel = w11clamp(tr.travel + v * h, 0, 1);
+    if (!tr.armed) continue;
+    const breaks = on ? tr.weapon !== 'JAMMED' && tr.travel >= TRIG_BREAK : tr.travel >= 0.985;
+    if (breaks) {
+      tr.armed = false;
+      fired = true;
+      tr.breakFlash = 1;
+      tr.shots += 1;
+      tr.lastPull = tr.pullTimer;
+      if (tr.weapon === 'JAMMED' && !on) {
+        dry = true;
+        tr.dry += 1;
+      } else {
+        const heavy = tr.weapon === 'RIFLE';
+        tr.bolts.push({ x: a.mx, y: a.my, vx: a.facing * (heavy ? 2600 : 1100), heavy, life: 1.6 });
+        tr.muzzle = 1;
+        if (on) tr.kick = heavy ? 1 : 0.55;
+      }
+    }
+  }
+  tr.force = trigForce(tr.weapon, tr.travel, a.wall, on);
+  if (tr.travel < 0.15) tr.armed = true;
+  if (tr.travel > 0.02) tr.pullTimer += dt;
+  else tr.pullTimer = 0;
+  tr.state = tr.breakFlash > 0.05 ? 'BREAK' : on && held && tr.travel >= 0.2 && (tr.weapon === 'JAMMED' || tr.travel < TRIG_BREAK) ? 'WALL' : 'FREE';
+  if (tr.travel > 0.004 || held) {
+    tr.trace.push({ t: tr.travel, f: tr.force });
+    if (tr.trace.length > 110) tr.trace.shift();
+  } else if (tr.trace.length > 0) {
+    tr.trace.shift();
+  }
+
+  // Bolts & targets
+  const hits: { x: number; y: number }[] = [];
+  for (const t of tr.targets) {
+    t.flash = Math.max(0, t.flash - dt * 3);
+    if (!t.alive) {
+      t.respawn -= dt;
+      if (t.respawn <= 0) t.alive = true;
+    }
+  }
+  for (let i = tr.bolts.length - 1; i >= 0; i--) {
+    const b = tr.bolts[i];
+    const x0 = b.x;
+    b.x += b.vx * dt;
+    b.life -= dt;
+    let dead = b.life <= 0 || b.x < -60 || b.x > 1600;
+    const lo = Math.min(x0, b.x) - 3;
+    const hi = Math.max(x0, b.x) + 3;
+    for (const t of tr.targets) {
+      if (!t.alive) continue;
+      if (t.x + t.r < lo || t.x - t.r > hi) continue;
+      if (Math.abs(b.y - t.y) > t.r + 3) continue;
+      t.alive = false;
+      t.respawn = 1.8;
+      t.flash = 1;
+      tr.hits += 1;
+      hits.push({ x: t.x, y: t.y });
+      if (!b.heavy) dead = true;
+    }
+    if (dead) tr.bolts.splice(i, 1);
+  }
+  return { fired, dry, hits };
+}
+
+// ── Turn rate / sensitivity curves ──
+
+export function createTurn(): TurnState {
+  const mk = (id: number, kind: TurnTarget['kind'], ang: number, R: number, r: number): TurnTarget => ({
+    id,
+    kind,
+    ang,
+    R,
+    r,
+    alive: true,
+    timer: 0,
+    flash: 0,
+    ttl: 2.6,
+    base: ang,
+  });
+  return {
+    on: false,
+    base: 1,
+    exp: 2.3,
+    aim: -Math.PI / 2,
+    delta: 0,
+    omega: 0,
+    zone: 'PRECISION',
+    src: 'idle',
+    keyDelta: 0,
+    targets: [
+      mk(1, 'slow', -0.9, 190, 7),
+      mk(2, 'fast', 0.6, 165, 8),
+      mk(3, 'wide', -2.4, 200, 12),
+      mk(4, 'flank', Math.PI / 2, 175, 13),
+    ],
+    hits: 0,
+    shots: 0,
+    beam: 0,
+    beamAng: 0,
+    beamHit: false,
+    peak: 0,
+    trace: [],
+    flankSince: 0,
+  };
+}
+
+/** Turret step: stick deflection → angular velocity through the curve, then target motion, flank relocation and hit tests. */
+export function stepTurn(
+  tn: TurnState,
+  a: {
+    dt: number;
+    time: number;
+    on: boolean;
+    base: number;
+    exp: number;
+    keyL: boolean;
+    keyR: boolean;
+    fast: boolean;
+    slow: boolean;
+    pointerActive: boolean;
+    pointerX: number;
+    fire: boolean;
+    rng: () => number;
+  }
+): { fired: boolean; hit: boolean } {
+  const { dt, time } = a;
+  tn.on = a.on;
+  tn.base = a.base;
+  tn.exp = a.exp;
+  const kd = (a.keyR ? 1 : 0) - (a.keyL ? 1 : 0);
+  if (kd !== 0) {
+    const rate = 1.6 * (a.fast ? 2 : a.slow ? 0.5 : 1);
+    tn.keyDelta = w11clamp(tn.keyDelta + kd * rate * dt * (tn.keyDelta * kd < 0 ? 2.5 : 1), -1, 1);
+  } else {
+    tn.keyDelta *= Math.exp(-dt * 9);
+    if (Math.abs(tn.keyDelta) < 0.01) tn.keyDelta = 0;
+  }
+  let delta = 0;
+  if (kd !== 0 || Math.abs(tn.keyDelta) > 0.01) {
+    delta = tn.keyDelta;
+    tn.src = 'keys';
+  } else if (a.pointerActive) {
+    const s = w11clamp((a.pointerX - TURN_PIVOT.x) / TURN_MOUSE_SPAN, -1, 1);
+    delta = Math.abs(s) < 0.04 ? 0 : Math.sign(s) * ((Math.abs(s) - 0.04) / 0.96);
+    tn.src = 'mouse';
+  } else {
+    tn.src = 'idle';
+  }
+  tn.delta = delta;
+  tn.omega = turnRate(delta, a.on, a.base, a.exp);
+  tn.zone = Math.abs(delta) > TURN_ZONE ? 'BOOST' : 'PRECISION';
+  tn.aim = w11wrap(tn.aim + (tn.omega * Math.PI * dt) / 180);
+  tn.peak = Math.max(tn.peak * Math.exp(-dt * 0.9), Math.abs(tn.omega));
+  tn.beam = Math.max(0, tn.beam - dt * 5);
+  tn.trace.push({ d: Math.abs(delta), w: Math.abs(tn.omega) });
+  if (tn.trace.length > 20) tn.trace.shift();
+
+  for (const t of tn.targets) {
+    t.flash = Math.max(0, t.flash - dt * 3.5);
+    if (!t.alive) {
+      t.timer -= dt;
+      if (t.timer <= 0) {
+        t.alive = true;
+        if (t.kind === 'flank') {
+          t.ang = w11wrap(tn.aim + Math.PI + (a.rng() - 0.5) * 0.9);
+          t.ttl = 2.6;
+        } else {
+          t.ang = a.rng() * Math.PI * 2 - Math.PI;
+          t.base = t.ang;
+        }
+      }
+      continue;
+    }
+    if (t.kind === 'slow') t.ang = w11wrap(t.ang + 0.3 * dt);
+    else if (t.kind === 'fast') t.ang = w11wrap(t.ang - 0.95 * dt);
+    else if (t.kind === 'wide') t.ang = w11wrap(t.base + 1.1 * Math.sin(0.8 * time + t.id));
+    else {
+      t.ttl -= dt;
+      if (t.ttl <= 0) {
+        t.ang = w11wrap(tn.aim + Math.PI + (a.rng() - 0.5) * 0.9);
+        t.ttl = 2.6;
+      }
+    }
+  }
+
+  let fired = false;
+  let hit = false;
+  if (a.fire) {
+    fired = true;
+    tn.shots += 1;
+    tn.beam = 1;
+    tn.beamAng = tn.aim;
+    tn.beamHit = false;
+    for (const t of tn.targets) {
+      if (!t.alive) continue;
+      const rad = Math.atan2(t.r, t.R) + 0.012;
+      if (Math.abs(w11wrap(tn.aim - t.ang)) <= rad) {
+        t.alive = false;
+        t.timer = t.kind === 'flank' ? 0.9 : 0.7;
+        t.flash = 1;
+        tn.hits += 1;
+        hit = true;
+        tn.beamHit = true;
+      }
+    }
+  }
+  return { fired, hit };
+}
+
+// ── Difficulty curve / pacing ──
+
+/** Deterministic hazard slots: thinned by intensity so density follows the pacing curve. */
+export function paceHazardList(): PaceHazard[] {
+  const out: PaceHazard[] = [];
+  let seed = 90210;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const frac = (v: number) => v - Math.floor(v);
+  let x = 400;
+  let id = 0;
+  while (x < PACE_FINISH_X - 120) {
+    const si = paceStageIndex(x);
+    const s = PACE_STAGES[si];
+    if (si > 0 && x < s.x0 + 130) {
+      x = s.x0 + 130;
+      continue;
+    }
+    id += 1;
+    const heavyStage = si === 1 || si === 3;
+    const drone = heavyStage ? id % 3 === 0 : id % 7 === 3;
+    out.push({
+      id,
+      kind: drone ? 'drone' : 'spike',
+      x,
+      w: drone ? 22 : 32 + (id % 3) * 9,
+      thr: drone && !heavyStage ? 0.999 : frac(id * 0.6180339 + 0.17) * 0.94,
+      phase: frac(id * 0.37) * Math.PI * 2,
+      active: true,
+      alpha: 1,
+    });
+    x += 150 + rnd() * 50;
+  }
+  return out;
+}
+
+export function createPacing(): PacingState {
+  return {
+    on: false,
+    contrast: 1,
+    hazards: paceHazardList(),
+    stage: 0,
+    intensity: 1,
+    clears: 0,
+    deaths: 0,
+    stageDeaths: 0,
+    checkpoint: 140,
+    phase: 'run',
+    resetTimer: 0,
+    flash: 0,
+    deathFlash: 0,
+    streak: 0,
+    best: 0,
+  };
+}
+
+export const PACE_DRONE_R = 10;
+export function paceDroneY(h: PaceHazard, time: number): number {
+  return PACE_FLOOR_Y - 75 - 55 * Math.sin(2.2 * time + h.phase);
+}
+
+/** Latches which hazards exist (never popping one in or out next to the hero) and eases their fade. */
+export function stepPaceHazards(pc: PacingState, a: { dt: number; time: number; cx: number; on: boolean; contrast: number }) {
+  pc.on = a.on;
+  pc.contrast = a.contrast;
+  pc.stage = paceStageIndex(a.cx);
+  pc.intensity = paceIntensity(a.cx, a.on, a.contrast);
+  const k = 1 - Math.exp(-6 * a.dt);
+  for (const h of pc.hazards) {
+    const want = h.thr <= paceIntensity(h.x, a.on, a.contrast) + 1e-9;
+    if (want !== h.active && Math.abs(h.x - a.cx) > 170) h.active = want;
+    h.alpha += ((h.active ? 1 : 0) - h.alpha) * k;
+  }
 }

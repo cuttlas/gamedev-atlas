@@ -1322,6 +1322,122 @@ export const BUILT_UINET_CONCEPTS: UiNetConceptModule[] = [
         'Make shop and reward endpoints idempotent: have the client generate a unique Idempotency-Key per user action and resend the same key on every retry; on the server store key → result (with a TTL) in the same transaction as the state change, and replay the stored response for repeated keys.',
     },
   },
+  {
+    id: 'consistency-standards',
+    shortName: 'Consistency',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'pattern',
+        label: 'Pattern Consistency',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 100,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: Inventory, Shop and Settings each hide Confirm somewhere different — right and green here, left and red there, grey with a × icon on the third — so you hunt for the button, hit Cancel by habit and watch the Mis-Click counter climb. ON: Confirm is always bottom-right in the accent colour with a ✓, Cancel is always a muted outline on the left, and every action takes roughly half the time with zero mis-clicks.',
+      whyItWorks:
+        'Jakob\'s Law and Nielsen\'s consistency heuristic: players build a motor and visual habit from the first screen and expect it to transfer. A shared design system (position, colour roles, icons, spacing, shortcut keys) turns that habit into a free, correct prediction; every deviation forces a fresh visual search and a chance of a slip, which costs both time and trust.',
+      tryThis:
+        'Let AUTO-PLAY run at 100% and read Avg Action, then toggle the concept OFF and compare — then click or press keys yourself (Enter / Esc vs Space / Y / S). Drag Pattern Consistency to see icons, keys, colours, spacing and finally placement lock to the design system one by one. Enable X-Ray for placement-parity lines, per-screen token chips and the live Mis-Click counter.',
+      examples: ['Zelda / Mario menu A=confirm, B=back', 'Steam and Epic launcher dialogs', 'Overwatch and Valorant settings screens', 'Apple and Material design systems'],
+      promptTip:
+        'Build a single menu design system for the game: define tokens for button roles (primary confirm on the right in the accent colour, secondary cancel on the left as a muted outline), shared icons, spacing scale and keyboard shortcuts (Enter confirm, Esc cancel), then audit every screen against it and measure mis-click rate and task time.',
+    },
+  },
+  {
+    id: 'mental-model',
+    shortName: 'Mental Model',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'fidelity',
+        label: 'Spatial Mapping Fidelity',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 100,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: the LEFT switch fires the RIGHT thruster, the TOP shield slider raises the BOTTOM shield and red means GO — every order needs a mental translation, so a naive operator is wrong most of the time. ON: each switch sits where the system it controls sits and status colours follow convention, so your first instinct is the right input.',
+      whyItWorks:
+        'Norman\'s natural mapping: when controls are laid out in the same spatial arrangement as the things they control (and signals use learned conventions), the user\'s mental model of how it works matches the system\'s real model, so no translation or memorisation is needed. Crossed mappings create stimulus-response incompatibility, which raises reaction time and error rate.',
+      tryThis:
+        'Watch the auto-pilot operator at 100% fidelity, then toggle the concept OFF and watch Error Rate jump. Click AUTO-PILOT to take over and try to fire the LEFT thruster. Drag Spatial Mapping Fidelity down to see shield, fore/aft and left/right pairs flip one by one, and enable X-Ray to see the connector lines tangle with red crossing markers.',
+      examples: ['Stove burner knob layouts', 'Flight-sim and Elite Dangerous HOTAS bindings', 'Racing-game camera and gear controls', 'Traffic-light colour conventions in HUDs'],
+      promptTip:
+        'Audit the control scheme for natural mapping: place each control spatially in line with what it affects, keep left/right and up/down consistent between input and result, and use universal colour conventions (green = go / safe, red = danger) — then test with new players and count wrong inputs per task.',
+    },
+  },
+  {
+    id: 'localization',
+    shortName: 'Localization',
+    category: 'interface',
+    color: '#14B8A6',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'stress',
+        label: 'Text Expansion Stress',
+        min: 100,
+        max: 160,
+        step: 5,
+        defaultValue: 135,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: a pixel-locked English dialog — switch to German and the title and buttons clip off mid-word, Japanese breaks mid-number, and Arabic renders backwards and left-aligned. ON: containers grow and wrap, Arabic flips to a true right-to-left layout with mirrored arrows, and numbers and dates reformat per locale, with zero overflows in every language.',
+      whyItWorks:
+        'Translated text is rarely the same width as English: German and Finnish commonly run 30–40% longer, CJK is shorter but taller and wraps differently, and Arabic and Hebrew are right-to-left. Fluid layout (flex / auto sizing with expansion headroom), logical start/end alignment, bidi-aware mirroring and locale-aware Intl number and date formatting make the UI adapt instead of break. Pseudolocalization catches hard-coded layouts before translators ever see the build.',
+      tryThis:
+        'Click DE Deutsch with the concept OFF and count the clipped fields, then try JA and AR. Turn the concept ON and cycle every locale, including PSEUDO [!!Ḻőçãĺ!!]. Drag Text Expansion Stress to 160% on DE or PSEUDO and watch the flexible layout absorb it. Enable X-Ray for container bounds, headroom margins and red clipping detectors.',
+      examples: ['Genshin Impact and Final Fantasy XIV UI', 'Steam Deck and Switch system menus', 'Pokémon multi-language releases', 'Unity and Unreal localization / pseudolocale test modes'],
+      promptTip:
+        'Make the UI localization-ready: move all strings to resource tables with placeholders, use auto-sized flexible containers with at least 40% expansion headroom, use start/end instead of left/right and mirror directional icons for RTL, format numbers and dates via Intl (or ICU), and add a pseudolocale build that accents and pads strings to expose overflow.',
+    },
+  },
+  {
+    id: 'cheat-resistance',
+    shortName: 'Cheat Resist',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'strictness',
+        label: 'Fog-of-War / Heuristic Strictness',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 100,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: the server blindly ships every enemy position — including ones behind walls — so WALLHACK reads them straight from memory, AIMBOT snaps 180° in one frame and gets a headshot, and PACKET REPLAY duplicates a shot. ON: wallhack finds nothing to draw, the aimbot is flagged by its angular velocity and the replay is rejected as a stale signed nonce.',
+      whyItWorks:
+        'You cannot trust the client, so you deny it information and validate what it claims. Server-side fog-of-war culling never sends occluded entities, so there is nothing to read. Behavioural heuristics compare measured angular velocity against what a human can physically do. Signed, monotonically increasing sequence nonces make every packet single-use, so captured packets cannot be replayed. Each layer catches what the others miss.',
+      tryThis:
+        'Click WALLHACK, AIMBOT and PACKET REPLAY with the concept OFF and watch Exploits Landed rise, then toggle it ON and repeat. Try LEGIT FLICK to confirm real players are not flagged. Lower the strictness slider to leak a peek margin around you, then below ~25% to drop nonce checks and ~13% to let the snap-aim through. Enable X-Ray for the raw wire payload and the anomaly gauge.',
+      examples: ['Valorant Fog of War', 'Counter-Strike VAC and Overwatch trust factor', 'Easy Anti-Cheat and BattlEye', 'Signed session tokens in competitive matchmaking'],
+      promptTip:
+        'Harden the multiplayer server: keep it authoritative, cull entities the player cannot see before serialising snapshots, validate inputs against physical limits (max aim angular velocity, fire rate, movement speed) with a scored anomaly threshold, and attach an HMAC-signed incrementing sequence nonce to every client packet to reject replays.',
+    },
+  },
 ];
 
 export const BUILT_UINET_MAP = new Map<string, UiNetConceptModule>(

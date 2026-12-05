@@ -1590,6 +1590,204 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'For foliage, fences and lattice use cut-out materials: MeshStandardMaterial({ map, alphaTest: 0.5, transparent: false, depthWrite: true, side: DoubleSide }) so they depth-test and cast correct shadows; reserve transparent: true, depthWrite: false for genuinely translucent surfaces and sort or use OIT for them.',
     },
   },
+  {
+    id: 'sheen',
+    shortName: 'Sheen (Velvet)',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'sheen',
+        label: 'Sheen Strength',
+        min: 0,
+        max: 1.0,
+        step: 0.05,
+        defaultValue: 1.0,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'sheenRoughness',
+        label: 'Sheen Roughness',
+        min: 0.1,
+        max: 1.0,
+        step: 0.05,
+        defaultValue: 0.35,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the pillow, knot and bust read as flat chalky clay — the lit side is fine but the silhouette edges go dead. ON, a soft peachy-gold glow blooms exactly where the cloth turns away from you, instantly reading as velvet and peach-fuzz fabric.',
+      whyItWorks:
+        'Cloth is covered in upright microfibres that scatter light back toward the viewer at grazing angles, the opposite of a normal specular lobe. Sheen models this with the Charlie (inverted-Gaussian) distribution, D = (2 + 1/α)·sin(θh)^(1/α) / 2π, which peaks where N·H is small. Sheen Roughness α widens the glow from a tight velvet rim to a broad, dusty satin halo.',
+      tryThis:
+        'Compare the right-hand sphere (velvet) with the left-hand matte clay sphere, then drag Sheen Roughness from 0.10 to 1.0. Toggle OFF to zero the sheen, and turn X-Ray on to isolate the Charlie grazing-angle backscatter on its own.',
+      examples: ['Velvet & suede upholstery', 'Character clothing in Last of Us 2', 'Peach-fuzz skin shaders', 'GlTF KHR_materials_sheen'],
+      promptTip:
+        'Use MeshPhysicalMaterial({ sheen: 1, sheenRoughness: 0.35, sheenColor }) on cloth: keep base roughness high (~0.9) so the diffuse stays matte, pick a sheenColor lighter than the base, and add a weave bump map for fibre detail. Light it with a cool grazing rim light so the Charlie lobe is actually visible.',
+    },
+  },
+  {
+    id: 'triplanar-mapping',
+    shortName: 'Triplanar Map',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'sharpness',
+        label: 'Blend Sharpness',
+        min: 1.0,
+        max: 12.0,
+        step: 0.5,
+        defaultValue: 5.0,
+        unit: '',
+        format: (v) => v.toFixed(1),
+      },
+      {
+        id: 'tiling',
+        label: 'Texture Tiling',
+        min: 0.5,
+        max: 3.0,
+        step: 0.1,
+        defaultValue: 1.4,
+        unit: '×',
+        format: (v) => `${v.toFixed(1)}×`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, every steep cliff face is smeared into vertical barcode streaks because the texture is only projected from above. ON, crisp stratified rock wraps the monolith, arch and ledges with no stretching and no UV seams.',
+      whyItWorks:
+        'A top-down XZ projection has no information about height, so on a vertical wall the texture coordinate never changes as you go up and the pixels stretch into lines. Triplanar mapping samples the texture three times in world space (YZ, XZ and XY planes) and blends the samples by w = |N|^k, normalised. Faces pick the projection that faces them, and a higher sharpness k makes the blend zone narrower.',
+      tryThis:
+        'Orbit around the cliff with Triplanar OFF and look at the smeared walls, then toggle ON. Push Blend Sharpness to 12 for hard transitions or down to 1 for a muddy blend, and switch X-Ray on to see the R/G/B axis weights per pixel.',
+      examples: ['Terrain & cliff shaders (Unity, Unreal)', 'Voxel & marching-cubes worlds', 'Procedural rock generators', 'No Man’s Sky planets'],
+      promptTip:
+        'In the fragment shader take the world position and world normal, compute w = pow(abs(n), vec3(k)); w /= w.x + w.y + w.z, then blend texture(p.zy), texture(p.xz) and texture(p.xy). Use world-space coordinates so tiling stays constant across meshes, and flip or mirror the coordinates on negative faces if the texture is directional.',
+    },
+  },
+  {
+    id: 'rain-rain-streaks-splashes',
+    shortName: 'Rain & Splashes',
+    category: 'sky-water',
+    color: '#0EA5E9',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'intensity',
+        label: 'Rain Intensity',
+        min: 10,
+        max: 100,
+        step: 5,
+        defaultValue: 80,
+        unit: '%',
+      },
+      {
+        id: 'slant',
+        label: 'Wind Slant',
+        min: -0.6,
+        max: 0.6,
+        step: 0.05,
+        defaultValue: 0.25,
+        unit: '',
+        format: (v) => `${v > 0 ? '+' : ''}${v.toFixed(2)}`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the courtyard is a dry, dead slab of matte stone. ON, slanted glowing streaks fall through the lamp light, concentric ripples bloom across the puddles and tiny droplets pop on every impact — the shelter keeps one patch dry.',
+      whyItWorks:
+        'Convincing rain is three synchronised layers: motion-stretched streaks (drops move far during one exposure), ripple rings that expand from each impact and perturb the water normal (so the reflections wobble), and short ballistic splash droplets. Wet ground drops albedo and roughness, which turns the lamp and neon into long mirror-like highlights.',
+      tryThis:
+        'Drag Wind Slant from −0.6 to +0.6 and watch every streak lean, then raise Rain Intensity to 100% for a downpour. Walk the orbit under the shelter overhang to find the dry patch, and turn X-Ray on to see the ripple wavefield and streak velocity vectors.',
+      examples: ['Blade Runner 2049-style neon streets', 'Cyberpunk 2077 wet roads', 'Metal Gear Solid V rain', 'Red Dead Redemption 2 storms'],
+      promptTip:
+        'Spawn drops in a box above the camera, render them as velocity-aligned thin quads (length = speed × shutter), and on ground impact write position + time into a ripple pool. In the ground shader loop the pool to add expanding ring height, perturb the normal with its gradient, and darken + smooth the surface by a wetness mask.',
+    },
+  },
+  {
+    id: 'halation',
+    shortName: 'Film Halation',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'strength',
+        label: 'Halation Strength',
+        min: 0,
+        max: 2.0,
+        step: 0.05,
+        defaultValue: 1.1,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+      {
+        id: 'threshold',
+        label: 'Threshold',
+        min: 0.6,
+        max: 2.5,
+        step: 0.05,
+        defaultValue: 1.1,
+        unit: '',
+        format: (v) => v.toFixed(2),
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, every light has a razor-clean digital edge. ON, the brightest bulbs and neon tubes glow with a warm scarlet-amber halo that wraps their edges — the unmistakable look of 35mm Cinestill and Kodak stock.',
+      whyItWorks:
+        'On film, very bright light passes through the emulsion, bounces off the film base or pressure plate, and exposes the emulsion again from behind. Most of that returned light lands in the red-sensitive layer, so the bleed is red-orange and much wider than a neutral bloom. The shader renders the scene in HDR, extracts everything above a threshold, blurs it wide at multiple scales, tints it by (1.0, 0.3, 0.07) and adds it back.',
+      tryThis:
+        'Drag Halation Strength up and watch the scarlet halos swell around the marquee bulbs and the cyan neon. Lower the Threshold to drag the dimmer windows into the effect, then switch X-Ray on to see the isolated red-orange scatter buffer.',
+      examples: ['Cinestill 800T photography', 'Blade Runner 2049 & Euphoria grades', 'Film-emulation LUT/post stacks', 'Red Dead Redemption 2 night scenes'],
+      promptTip:
+        'Render to a HalfFloatType render target, extract max(lum − threshold, 0), blur it with a wide multi-pass Gaussian, multiply by a red-orange tint (≈1.0, 0.3, 0.07) and add it to the scene before tone mapping. Keep it separate from white bloom — halation is red, broad and soft.',
+    },
+  },
+  {
+    id: 'silhouette-detail',
+    shortName: 'Silhouette',
+    category: 'geometry',
+    color: '#A855F7',
+    stage: '3d-diorama',
+    params: [
+      {
+        id: 'rim',
+        label: 'Rim Contrast',
+        min: 0.2,
+        max: 2.5,
+        step: 0.1,
+        defaultValue: 1.4,
+        unit: '',
+        format: (v) => v.toFixed(1),
+      },
+      {
+        id: 'complexity',
+        label: 'Profile Complexity',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 100,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the hero collapses into a blobby ambiguous box — you cannot tell the head from the shoulders. ON, a crest, an asymmetric pauldron, an antenna and carved negative-space gaps make the character readable at a glance, even in pure black.',
+      whyItWorks:
+        'The human eye identifies characters by their outer contour long before it reads colour or lighting. Strong silhouettes use varied, asymmetric shapes at different scales and deliberate negative space — gaps between limbs, notches at the waist, a neck — so the outline carries the design. The Silhouette Test fills the whole shape in solid black to judge this with no shading to lean on.',
+      tryThis:
+        'Switch X-Ray on to enter the black-on-white Silhouette Test, then drag Profile Complexity from 0 to 100% and watch the shape resolve. Compare with the plain massing reference on the left, and raise Rim Contrast in the lit view to see how backlight carves the outline.',
+      examples: ['Overwatch hero design', 'Team Fortress 2 classes', 'Titanfall mech design', 'Hollow Knight character art'],
+      promptTip:
+        'Block out characters with primitives, then add silhouette-defining secondary forms: an asymmetric shoulder, a head crest or antenna, and open negative space between limbs. Verify by rendering the model as solid black on a light background — if you cannot name the character, add or exaggerate shapes at the outline.',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

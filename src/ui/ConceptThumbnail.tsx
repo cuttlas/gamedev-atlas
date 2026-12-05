@@ -2017,6 +2017,123 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <rect x="28" y="46" width="96" height="10" fill={accent} opacity="0.45" />
         </svg>
       )}
+
+      {/* Wave 11 · World 01 */}
+      {conceptId === 'motion-matching' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 36 48 Q 92 46 132 34 T 188 22" fill="none" stroke={accent} strokeWidth="2.2" strokeDasharray="4 3" />
+          <circle cx="96" cy="42" r="4" fill="#9896a0" />
+          <circle cx="136" cy="33" r="4.5" fill={accent} />
+          <circle cx="176" cy="24" r="5" fill="#ffffff" />
+          <rect x="44" y="30" width="14" height="18" fill="#f4f2ee" />
+        </svg>
+      )}
+
+      {conceptId === 'adaptive-triggers' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="116" y="14" width="24" height="44" fill={accent} opacity="0.24" />
+          <polyline points="26,56 116,40 128,16 140,46 194,46" fill="none" stroke={accent} strokeWidth="2.4" />
+          <circle cx="128" cy="16" r="4" fill="#ffffff" />
+        </svg>
+      )}
+
+      {conceptId === 'turn-rate-sensitivity-curves' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="30" y1="56" x2="190" y2="14" stroke="#3a3a4a" strokeWidth="1.2" strokeDasharray="3 3" />
+          <path d="M 30 56 L 130 42 Q 168 36 190 14" fill="none" stroke={accent} strokeWidth="2.5" />
+          <circle cx="130" cy="42" r="4" fill="#ffffff" />
+        </svg>
+      )}
+
+      {conceptId === 'difficulty-curve-pacing' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polyline points="24,56 68,36 96,46 140,24 162,38 196,12" fill="none" stroke={accent} strokeWidth="2.4" />
+          <circle cx="140" cy="24" r="4" fill="#facc15" />
+          <circle cx="196" cy="12" r="4.5" fill="#ef4444" />
+        </svg>
+      )}
+
+      {/* Wave 11 · World 02 */}
+      {conceptId === 'consistency-standards' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2].map((i) => (
+            <g key={i}>
+              <rect x={26 + i * 60} y="16" width="50" height="40" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.2" />
+              <rect x={54 + i * 60} y="42" width="16" height="8" fill={accent} />
+            </g>
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'mental-model' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2].map((i) => (
+            <g key={i}>
+              <rect x="34" y={16 + i * 16} width="24" height="10" fill={accent} />
+              <line x1="60" y1={21 + i * 16} x2="160" y2={21 + i * 16} stroke={accent} strokeWidth="1.8" />
+              <rect x="162" y={16 + i * 16} width="24" height="10" fill="#f4f2ee" />
+            </g>
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'localization' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="16" width="76" height="16" fill="#1c1c24" stroke={accent} strokeWidth="1.4" />
+          <rect x="36" y="22" width="44" height="4" fill="#f4f2ee" />
+          <rect x="28" y="40" width="118" height="16" fill="#1c1c24" stroke="#f59e0b" strokeWidth="1.4" />
+          <rect x="36" y="46" width="96" height="4" fill="#f59e0b" />
+          <rect x="156" y="16" width="36" height="40" fill={accent} opacity="0.22" stroke={accent} strokeWidth="1.4" />
+        </svg>
+      )}
+
+      {conceptId === 'cheat-resistance' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="110,12 142,24 136,50 110,62 84,50 78,24" fill={accent} opacity="0.22" stroke={accent} strokeWidth="2" />
+          <polyline points="98,36 107,45 124,28" fill="none" stroke="#22c55e" strokeWidth="2.6" />
+        </svg>
+      )}
+
+      {/* Wave 11 · World 03 */}
+      {conceptId === 'sheen' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="110" cy="36" r="22" fill="#4c1d3d" stroke={accent} strokeWidth="3.5" />
+          <circle cx="110" cy="36" r="18" fill="none" stroke="#fbcfe8" strokeWidth="1.2" opacity="0.8" />
+        </svg>
+      )}
+
+      {conceptId === 'triplanar-mapping' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="110,12 152,28 110,44 68,28" fill="#22c55e" opacity="0.7" />
+          <polygon points="68,28 110,44 110,62 68,46" fill="#ef4444" opacity="0.7" />
+          <polygon points="152,28 110,44 110,62 152,46" fill="#3b82f6" opacity="0.75" />
+        </svg>
+      )}
+
+      {conceptId === 'rain-rain-streaks-splashes' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[42, 70, 98, 126, 154, 182].map((x, i) => (
+            <line key={i} x1={x} y1={10 + (i % 2) * 8} x2={x - 8} y2={38 + (i % 2) * 8} stroke={accent} strokeWidth="1.6" />
+          ))}
+          <ellipse cx="76" cy="56" rx="18" ry="5" fill="none" stroke={accent} strokeWidth="1.4" />
+          <ellipse cx="144" cy="54" rx="14" ry="4" fill="none" stroke="#ffffff" strokeWidth="1.2" opacity="0.7" />
+        </svg>
+      )}
+
+      {conceptId === 'halation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="110" cy="36" r="26" fill="#ef4444" opacity="0.28" />
+          <circle cx="110" cy="36" r="17" fill="#f97316" opacity="0.55" />
+          <circle cx="110" cy="36" r="8" fill="#ffffff" />
+        </svg>
+      )}
+
+      {conceptId === 'silhouette-detail' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="10" width="164" height="52" fill="#f4f2ee" />
+          <polygon points="110,14 122,26 144,24 132,38 140,56 116,48 110,58 104,48 80,56 88,38 76,24 98,26" fill="#09090c" />
+        </svg>
+      )}
     </div>
   );
 };

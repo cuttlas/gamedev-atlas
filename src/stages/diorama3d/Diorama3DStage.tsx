@@ -254,6 +254,36 @@ const SCENE_META: Record<string, { code: string; title: string; hint: string; ac
     hint: 'Orbit the overlapping panels — OFF blends unsorted and pops, ON alpha-tests crisp cutouts with zero sorting glitches (X-Ray: depth-write vs overdraw mask)',
     accent: '#A855F7',
   },
+  sheen: {
+    code: 'SCENE · SHEEN (VELVET)',
+    title: 'VELVET MICROFIBER SHOWROOM',
+    hint: 'Orbit the velvet knot, cushion & bust — OFF zeroes sheen into chalky clay, ON adds Charlie microfibre glow at grazing edges (X-Ray: isolated sheen lobe)',
+    accent: '#EC4899',
+  },
+  'triplanar-mapping': {
+    code: 'SCENE · TRIPLANAR MAPPING',
+    title: 'CRAGGY CLIFF & ROCK ARCH',
+    hint: 'Orbit the steep cliff walls — OFF projects top-down only and smears every wall, ON blends 3 world-space projections with zero seams (X-Ray: R/G/B axis weights)',
+    accent: '#EC4899',
+  },
+  'rain-rain-streaks-splashes': {
+    code: 'SCENE · RAIN & SPLASHES',
+    title: 'NEON COURTYARD DOWNPOUR',
+    hint: 'Orbit the wet courtyard — ON layers slanted streaks, puddle ripples and splash droplets, OFF is dry stone (X-Ray: ripple wavefield + streak velocity)',
+    accent: '#0EA5E9',
+  },
+  halation: {
+    code: 'SCENE · FILM HALATION',
+    title: 'MIDNIGHT MARQUEE',
+    hint: 'Drag to look around — OFF is a clean digital render, ON bleeds warm red-orange halos around bright bulbs and neon like 35mm stock (X-Ray: isolated scatter buffer)',
+    accent: '#6366F1',
+  },
+  'silhouette-detail': {
+    code: 'SCENE · SILHOUETTE DETAIL',
+    title: 'HERO MECH SILHOUETTE TEST',
+    hint: 'Drag to look around — OFF is a blobby box, ON adds crest, pauldron, antenna & negative-space gaps (X-Ray: pure black-on-white silhouette test)',
+    accent: '#A855F7',
+  },
   'grass-blades': {
     code: 'SCENE · INSTANCED GRASS',
     title: 'WIND-ORB MEADOW',
@@ -299,6 +329,11 @@ const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
   'screen-space-reflections-ssr': { radius: 10, targetY: 2 },
   'lens-flare': { radius: 12, targetY: 9 },
   'cloth-simulation': { radius: 10.5, targetY: 2.9 },
+  sheen: { radius: 9.5, targetY: 1.3 },
+  'triplanar-mapping': { radius: 12.5, targetY: 2.4 },
+  'rain-rain-streaks-splashes': { radius: 7.5, targetY: 1.8 },
+  halation: { radius: 11.5, targetY: 4.3 },
+  'silhouette-detail': { radius: 14, targetY: 3.1 },
 };
 
 const FSQ_VERT = `
@@ -10356,6 +10391,1618 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         return `Mode ${on ? 'ALPHA TEST CUTOUT' : 'ALPHA BLEND'} · Depth Write ${on ? 'ON' : 'OFF'} · Cutoff ${cutoff.toFixed(2)}${
           on ? '' : ' (unused)'
         } · Opacity ${opacity.toFixed(2)}`;
+      };
+    } else if (conceptId === 'sheen') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.background = new THREE.Color(0x07070b);
+      floorGrid.visible = false;
+      hemi.intensity = 0.2;
+      keyLight.color.set(0xffd2a0);
+      keyLight.intensity = 2.6;
+      keyLight.position.set(4.5, 5.5, 4.0);
+      // Cool grazing rim light from behind: this is what lets the Charlie lobe light up the silhouette edges
+      const rimLight = new THREE.DirectionalLight(0x78a8ff, 6.0);
+      rimLight.position.set(-4.5, 2.2, -6.0);
+      scene.add(rimLight);
+
+      // ---- Procedural micro-weave (warp/weft checker with fibre noise) used as bump + roughness map ----
+      const WEAVE = 128;
+      const THREADS = 8;
+      const weaveTex = (rx: number, ry: number) => {
+        const tx = makeDataTexture(
+          WEAVE,
+          WEAVE,
+          (i, j, out) => {
+            const u = i / WEAVE;
+            const v = j / WEAVE;
+            const cu = Math.floor(u * THREADS);
+            const cv = Math.floor(v * THREADS);
+            const warp = 0.5 + 0.5 * Math.sin(u * Math.PI * 2 * THREADS);
+            const weft = 0.5 + 0.5 * Math.sin(v * Math.PI * 2 * THREADS);
+            const h0 = (cu + cv) % 2 === 0 ? warp : weft;
+            const n = tileNoise(u * 32, v * 32, 32);
+            const h = 0.62 + 0.3 * h0 + 0.08 * n;
+            out[0] = out[1] = out[2] = h * 255;
+          },
+          THREE.RepeatWrapping
+        );
+        tx.repeat.set(rx, ry);
+        return tx;
+      };
+
+      const sheenCol = new THREE.Color(0xffc690);
+      const mkVelvet = (color: number, rx: number, ry: number) => {
+        const tex = weaveTex(rx, ry);
+        return new THREE.MeshPhysicalMaterial({
+          color,
+          roughness: 0.92,
+          metalness: 0,
+          bumpMap: tex,
+          bumpScale: 0.9,
+          roughnessMap: tex,
+          sheen: 1,
+          sheenRoughness: 0.35,
+          sheenColor: sheenCol,
+          envMapIntensity: 0.35,
+        });
+      };
+      const wineMat = mkVelvet(0x5c1030, 28, 4);
+      const pillowMat = mkVelvet(0x5c1030, 5, 5);
+      const bustMat = mkVelvet(0x0f4540, 12, 4);
+      const sphereMat = mkVelvet(0x5c1030, 8, 5);
+      const clayMat = new THREE.MeshPhysicalMaterial({
+        color: 0x5c1030,
+        roughness: 0.9,
+        metalness: 0,
+        sheen: 0,
+        envMapIntensity: 0.35,
+      });
+      const velvetMats = [wineMat, pillowMat, bustMat, sphereMat];
+
+      const plinth = new THREE.Mesh(
+        new THREE.CylinderGeometry(6.2, 6.4, 0.3, 64),
+        new THREE.MeshStandardMaterial({ color: 0x15151c, roughness: 0.85, metalness: 0.05 })
+      );
+      plinth.position.y = -0.15;
+      plinth.receiveShadow = true;
+      scene.add(plinth);
+
+      const velvetMeshes: THREE.Mesh[] = [];
+      const addMesh = (geo: THREE.BufferGeometry, mat: THREE.Material, velvet: boolean) => {
+        const m = new THREE.Mesh(geo, mat);
+        m.userData.base = mat;
+        m.castShadow = true;
+        m.receiveShadow = true;
+        scene.add(m);
+        if (velvet) velvetMeshes.push(m);
+        return m;
+      };
+
+      const knot = addMesh(new THREE.TorusKnotGeometry(0.85, 0.32, 220, 40, 2, 3), wineMat, true);
+      knot.position.set(-0.4, 1.95, -0.7);
+
+      // Plump cushion: rounded box with a gentle central bulge
+      const pillowGeo = new RoundedBoxGeometry(2.0, 0.62, 1.5, 8, 0.28);
+      {
+        const pa = pillowGeo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pa.count; i++) {
+          const x = pa.getX(i);
+          const y = pa.getY(i);
+          const z = pa.getZ(i);
+          const rx = x / 1.0;
+          const rz = z / 0.75;
+          const bulge = 0.16 * Math.max(0, 1 - rx * rx) * Math.max(0, 1 - rz * rz) * Math.sign(y);
+          pa.setY(i, y + bulge);
+        }
+        pa.needsUpdate = true;
+      }
+      const pillow = addMesh(pillowGeo, pillowMat, true);
+      pillow.position.set(-3.0, 0.4, 1.0);
+      pillow.rotation.y = 0.5;
+
+      // Woven cloth mannequin bust (lathe torso + neck + head)
+      const bust = new THREE.Group();
+      scene.add(bust);
+      const torsoPts = [
+        [0.0, 0.0],
+        [1.05, 0.0],
+        [1.1, 0.12],
+        [1.02, 0.65],
+        [0.88, 1.2],
+        [0.6, 1.5],
+        [0.34, 1.68],
+        [0.27, 2.05],
+        [0.0, 2.08],
+      ].map(([x, y]) => new THREE.Vector2(x, y));
+      const torso = new THREE.Mesh(new THREE.LatheGeometry(torsoPts, 48), bustMat);
+      torso.scale.set(1, 1, 0.62);
+      torso.castShadow = true;
+      torso.receiveShadow = true;
+      bust.add(torso);
+      torso.userData.base = bustMat;
+      velvetMeshes.push(torso);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.4, 40, 28), bustMat);
+      head.scale.set(0.88, 1.12, 0.95);
+      head.position.set(0, 2.5, 0.02);
+      head.castShadow = true;
+      head.receiveShadow = true;
+      bust.add(head);
+      head.userData.base = bustMat;
+      velvetMeshes.push(head);
+      const stand = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.9, 1.0, 0.18, 40),
+        new THREE.MeshStandardMaterial({ color: 0x1c1c26, roughness: 0.5, metalness: 0.4 })
+      );
+      stand.position.y = 0.09;
+      stand.receiveShadow = true;
+      bust.add(stand);
+      bust.position.set(3.1, 0.1, -0.2);
+      bust.rotation.y = -0.7;
+
+      // Matte clay reference (always sheen = 0) vs velvet sphere
+      const clay = addMesh(new THREE.SphereGeometry(0.7, 64, 40), clayMat, false);
+      clay.position.set(-0.95, 0.7, 2.8);
+      const velvetBall = addMesh(new THREE.SphereGeometry(0.7, 64, 40), sphereMat, true);
+      velvetBall.position.set(0.95, 0.7, 2.8);
+
+      // ---- X-Ray: isolated Charlie grazing-angle sheen lobe (Neubelt visibility) ----
+      const xrayUniforms = {
+        uKeyDir: { value: new THREE.Vector3() },
+        uRimDir: { value: new THREE.Vector3() },
+        uStrength: { value: 1 },
+        uRough: { value: 0.35 },
+        uKeyI: { value: 0.8 },
+        uRimI: { value: 2.0 },
+      };
+      const xrayMat = new THREE.ShaderMaterial({
+        uniforms: xrayUniforms,
+        toneMapped: false,
+        vertexShader: `
+          varying vec3 vN;
+          varying vec3 vP;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vP = wp.xyz;
+            vN = normalize(mat3(transpose(inverse(modelMatrix))) * normal);
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uKeyDir;
+          uniform vec3 uRimDir;
+          uniform float uStrength;
+          uniform float uRough;
+          uniform float uKeyI;
+          uniform float uRimI;
+          varying vec3 vN;
+          varying vec3 vP;
+          const float PI_ = 3.14159265;
+          // Charlie (inverted-Gaussian) microfibre distribution
+          float dCharlie(float r, float NoH) {
+            float a = r * r;
+            float inv = 1.0 / a;
+            float s2 = max(1.0 - NoH * NoH, 0.0078125);
+            return (2.0 + inv) * pow(s2, inv * 0.5) / (2.0 * PI_);
+          }
+          float lobe(vec3 N, vec3 V, vec3 L, float r) {
+            float NoL = max(dot(N, L), 0.0);
+            float NoV = max(dot(N, V), 1e-3);
+            vec3 H = normalize(L + V);
+            float NoH = clamp(dot(N, H), 0.0, 1.0);
+            float vis = 1.0 / (4.0 * (NoL + NoV - NoL * NoV));
+            return dCharlie(r, NoH) * vis * NoL;
+          }
+          void main() {
+            vec3 N = normalize(vN);
+            vec3 V = normalize(cameraPosition - vP);
+            float s = (lobe(N, V, uKeyDir, uRough) * uKeyI + lobe(N, V, uRimDir, uRough) * uRimI) * uStrength;
+            float t = 1.0 - exp(-s * 0.9);
+            vec3 lo = vec3(0.02, 0.0, 0.05);
+            vec3 mid = vec3(0.9, 0.15, 0.5);
+            vec3 hi = vec3(1.0, 0.86, 0.5);
+            vec3 c = t < 0.5 ? mix(lo, mid, t * 2.0) : mix(mid, hi, (t - 0.5) * 2.0);
+            gl_FragColor = vec4(c, 1.0);
+            #include <colorspace_fragment>
+          }
+        `,
+      });
+      const xrayMatteMat = xrayMat.clone();
+      xrayMatteMat.uniforms.uStrength.value = 0;
+
+      overlayScene = new THREE.Scene();
+      const badge = createLabelSprite(1.9, 0.32);
+      overlayScene.add(badge.mesh);
+      layoutOverlay = (aspect) => {
+        badge.mesh.position.set(aspect - 1.05, 0.82, 0);
+      };
+
+      disposeExtra = () => {
+        xrayMat.dispose();
+        xrayMatteMat.dispose();
+        // Base materials may be detached from the meshes while X-Ray is on
+        velvetMats.forEach(disposeMaterial);
+        disposeMaterial(clayMat);
+      };
+
+      const keyDir = new THREE.Vector3();
+      const rimDir = new THREE.Vector3();
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const strength = on ? (p.sheen ?? 1) : 0;
+        const rough = p.sheenRoughness ?? 0.35;
+        for (const m of velvetMats) {
+          m.sheen = strength;
+          m.sheenRoughness = rough;
+        }
+        keyDir.copy(keyLight.position).normalize();
+        rimDir.copy(rimLight.position).normalize();
+        for (const u of [xrayMat.uniforms, xrayMatteMat.uniforms]) {
+          u.uKeyDir.value.copy(keyDir);
+          u.uRimDir.value.copy(rimDir);
+          u.uRough.value = rough;
+        }
+        xrayMat.uniforms.uStrength.value = strength;
+        for (const m of velvetMeshes) m.material = xOn ? xrayMat : (m.userData.base as THREE.Material);
+        clay.material = xOn ? xrayMatteMat : clayMat;
+        knot.rotation.y = t * 0.35;
+        knot.rotation.x = Math.sin(t * 0.3) * 0.2;
+        bust.rotation.y = -0.7 + Math.sin(t * 0.25) * 0.12;
+        badge.mesh.visible = xOn;
+        if (xOn) {
+          badge.setText(
+            ['CHARLIE SHEEN LOBE', 'black = no backscatter · gold = grazing microfibre'],
+            '#f9a8d4'
+          );
+        }
+        return `Sheen ${strength.toFixed(2)}${on ? '' : ' (off)'} · Sheen Roughness ${rough.toFixed(2)}${on ? '' : ' (unused)'} · Surface ${
+          on && strength > 0 ? 'Velvet Microfiber' : 'Matte Clay'
+        }`;
+      };
+    }
+ else if (conceptId === 'triplanar-mapping') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x0a0c12);
+      floorGrid.visible = false;
+      hemi.visible = false;
+      keyLight.visible = false;
+      keyLight.castShadow = false;
+
+      // ---- Small 3D value-noise helpers (for sculpting the cliff geometry) ----
+      const h3 = (x: number, y: number, z: number) => {
+        let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(z | 0, 1440662683);
+        h = Math.imul(h ^ (h >>> 13), 1274126177);
+        return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+      };
+      const vn3 = (x: number, y: number, z: number) => {
+        const x0 = Math.floor(x);
+        const y0 = Math.floor(y);
+        const z0 = Math.floor(z);
+        const fx = x - x0;
+        const fy = y - y0;
+        const fz = z - z0;
+        const sx = fx * fx * (3 - 2 * fx);
+        const sy = fy * fy * (3 - 2 * fy);
+        const sz = fz * fz * (3 - 2 * fz);
+        const l = (a: number, b: number, t: number) => a + (b - a) * t;
+        return l(
+          l(l(h3(x0, y0, z0), h3(x0 + 1, y0, z0), sx), l(h3(x0, y0 + 1, z0), h3(x0 + 1, y0 + 1, z0), sx), sy),
+          l(l(h3(x0, y0, z0 + 1), h3(x0 + 1, y0, z0 + 1), sx), l(h3(x0, y0 + 1, z0 + 1), h3(x0 + 1, y0 + 1, z0 + 1), sx), sy),
+          sz
+        );
+      };
+      const fbm3 = (x: number, y: number, z: number) => {
+        let a = 0.5;
+        let f = 1;
+        let s = 0;
+        let n = 0;
+        for (let o = 0; o < 4; o++) {
+          s += a * vn3(x * f, y * f, z * f);
+          n += a;
+          a *= 0.5;
+          f *= 2.03;
+        }
+        return s / n;
+      };
+
+      /** Shared-vertex parametric surface (optionally wrapped in u) so computeVertexNormals has no seams. */
+      const buildGrid = (
+        nu: number,
+        nv: number,
+        wrapU: boolean,
+        fn: (u: number, v: number, out: THREE.Vector3) => void
+      ) => {
+        const cols = wrapU ? nu : nu + 1;
+        const rows = nv + 1;
+        const pos = new Float32Array(cols * rows * 3);
+        const tmp = new THREE.Vector3();
+        for (let j = 0; j < rows; j++) {
+          for (let i = 0; i < cols; i++) {
+            fn(i / nu, j / nv, tmp);
+            const o = (j * cols + i) * 3;
+            pos[o] = tmp.x;
+            pos[o + 1] = tmp.y;
+            pos[o + 2] = tmp.z;
+          }
+        }
+        const idx: number[] = [];
+        for (let j = 0; j < nv; j++) {
+          for (let i = 0; i < nu; i++) {
+            const a = j * cols + i;
+            const b = j * cols + ((i + 1) % cols);
+            const c = (j + 1) * cols + i;
+            const d = (j + 1) * cols + ((i + 1) % cols);
+            idx.push(a, c, b, b, c, d);
+          }
+        }
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        g.setIndex(idx);
+        g.computeVertexNormals();
+        g.computeBoundingSphere();
+        return g;
+      };
+      const ss = (a: number, b: number, x: number) => sstepJS(a, b, x);
+
+      // ---- Craggy monolith: steep walls, sawtooth ledges and a big overhanging lip ----
+      const MONO_H = 6.4;
+      const monolithGeo = buildGrid(160, 200, true, (u, v, out) => {
+        const th = u * Math.PI * 2;
+        const c = Math.cos(th);
+        const s = Math.sin(th);
+        const y = v * MONO_H - 0.7;
+        const n = fbm3(c * 1.4 + 4, y * 0.5, s * 1.4);
+        const k = y * 1.1;
+        const f = k - Math.floor(k);
+        let r = 1.75 + 0.9 * (n - 0.5);
+        r += 0.22 * ss(0.0, 0.85, f) * (1 - ss(0.0, 5.5, y) * 0.3); // ledge lips
+        r += 0.7 * ss(3.2, 4.4, y) * (1 - ss(4.9, 5.8, y)) * (0.5 + 0.5 * Math.cos(th - 0.9)); // overhang bulge
+        const dome = v > 0.86 ? Math.sqrt(Math.max(0, 1 - Math.pow((v - 0.86) / 0.14, 2))) : 1;
+        r *= dome;
+        out.set(-1.7 + r * c, y, -0.8 + r * s);
+      });
+
+      // ---- Rock arch (swept tube along a half circle with lumpy cross-section) ----
+      const ARCH_R = 2.3;
+      const archRot = 0.55;
+      const archGeo = buildGrid(72, 120, true, (u, v, out) => {
+        const phi = u * Math.PI * 2;
+        const a = v * Math.PI;
+        const lump = 1 + 0.55 * (fbm3(Math.cos(phi) * 1.2 + v * 6, Math.sin(phi) * 1.2, v * 4 + 9) - 0.5);
+        const rr = (ARCH_R + 0.85 * Math.cos(phi) * lump) ;
+        const lx = rr * Math.cos(a);
+        const ly = rr * Math.sin(a) - 0.3;
+        const lz = 1.05 * Math.sin(phi) * lump;
+        const ca = Math.cos(archRot);
+        const sa = Math.sin(archRot);
+        out.set(3.6 + lx * ca + lz * sa, ly, 1.2 - lx * sa + lz * ca);
+      });
+
+      // ---- Gentle rolling ground + boulders ----
+      const groundGeo = buildGrid(110, 110, false, (u, v, out) => {
+        const x = (u - 0.5) * 24;
+        const z = (v - 0.5) * 24;
+        out.set(x, (fbm3(x * 0.35, 0, z * 0.35) - 0.5) * 0.5, z);
+      });
+      const boulderGeo = (cx: number, cz: number, rad: number, seed: number) =>
+        buildGrid(48, 36, true, (u, v, out) => {
+          const th = u * Math.PI * 2;
+          const ph = v * Math.PI;
+          const dx = Math.sin(ph) * Math.cos(th);
+          const dy = Math.cos(ph);
+          const dz = Math.sin(ph) * Math.sin(th);
+          const r = rad * (1 + 0.5 * (fbm3(dx * 1.8 + seed, dy * 1.8, dz * 1.8) - 0.5)) * (1 + 0.1 * Math.sin(dy * 9 + seed));
+          out.set(cx + dx * r, Math.max(-0.2, dy * r * 0.8 + rad * 0.15), cz + dz * r);
+        });
+
+      // ---- Procedural stratified rock texture: R = strata tone, G = moss noise, B = crack ridge ----
+      const TEXN = 256;
+      const rockTex = makeDataTexture(
+        TEXN,
+        TEXN,
+        (i, j, out) => {
+          const u = i / TEXN;
+          const v = j / TEXN;
+          const warp = tileNoise(u * 4, v * 4, 4) * 1.6;
+          const layer = Math.floor(v * 14 + warp);
+          const lv = hash21(((layer % 14) + 14) % 14, 7);
+          const band = 0.5 + 0.5 * Math.sin((v + warp * 0.07) * Math.PI * 2 * 7);
+          const grain = tileNoise(u * 16, v * 16, 16) * 0.6 + tileNoise(u * 40, v * 40, 40) * 0.4;
+          const tone = 0.5 * lv + 0.22 * band + 0.28 * grain;
+          const ridgeN = tileNoise(u * 8, v * 3, 8) * 0.65 + tileNoise(u * 20, v * 8, 20) * 0.35;
+          const crack = Math.pow(1 - Math.abs(2 * ridgeN - 1), 14);
+          const moss = tileNoise(u * 10, v * 10, 10) * 0.6 + tileNoise(u * 24, v * 24, 24) * 0.4;
+          out[0] = tone * 255;
+          out[1] = moss * 255;
+          out[2] = crack * 255;
+        },
+        THREE.RepeatWrapping
+      );
+
+      const triUniforms = {
+        tRock: { value: rockTex },
+        uSharp: { value: 5 },
+        uTile: { value: 1.4 },
+        uOn: { value: 1 },
+        uXray: { value: 0 },
+        uKeyDir: { value: new THREE.Vector3(0.55, 0.75, 0.45).normalize() },
+      };
+      const triMat = new THREE.ShaderMaterial({
+        uniforms: triUniforms,
+        side: THREE.DoubleSide,
+        vertexShader: `
+          varying vec3 vWP;
+          varying vec3 vWN;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWP = wp.xyz;
+            vWN = normalize(mat3(modelMatrix) * normal);
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D tRock;
+          uniform float uSharp;
+          uniform float uTile;
+          uniform float uOn;
+          uniform float uXray;
+          uniform vec3 uKeyDir;
+          varying vec3 vWP;
+          varying vec3 vWN;
+          void main() {
+            vec3 N = normalize(vWN);
+            if (!gl_FrontFacing) N = -N;
+            // Axis blend weights: w = |N|^k, normalised. OFF = naive single top-down XZ projection.
+            vec3 w = vec3(0.0, 1.0, 0.0);
+            if (uOn > 0.5) {
+              w = pow(abs(N), vec3(uSharp));
+              w /= (w.x + w.y + w.z);
+            }
+            float s = 0.34 * uTile;
+            vec3 tx = texture2D(tRock, vWP.zy * s).rgb; // X axis -> YZ plane
+            vec3 ty = texture2D(tRock, vWP.xz * s).rgb; // Y axis -> XZ plane
+            vec3 tz = texture2D(tRock, vWP.xy * s).rgb; // Z axis -> XY plane
+            vec3 t = tx * w.x + ty * w.y + tz * w.z;
+
+            vec3 rockA = vec3(0.17, 0.15, 0.15);
+            vec3 rockB = vec3(0.66, 0.59, 0.5);
+            vec3 rock = mix(rockA, rockB, smoothstep(0.12, 0.85, t.r));
+            rock *= mix(vec3(1.0, 0.9, 0.8), vec3(0.85, 0.93, 1.0), t.g);
+            rock *= 1.0 - 0.6 * smoothstep(0.4, 0.9, t.b);
+            float moss = smoothstep(0.5, 0.85, N.y * 0.8 + (t.g - 0.5) * 0.9);
+            vec3 mossC = mix(vec3(0.05, 0.12, 0.04), vec3(0.17, 0.28, 0.09), t.g);
+            vec3 alb = mix(rock, mossC, moss);
+
+            float ndl = max(dot(N, uKeyDir), 0.0);
+            vec3 sky = mix(vec3(0.07, 0.06, 0.06), vec3(0.26, 0.32, 0.44), N.y * 0.5 + 0.5);
+            vec3 V = normalize(cameraPosition - vWP);
+            float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.1;
+            float ao = mix(0.5, 1.0, smoothstep(0.0, 1.4, vWP.y));
+            vec3 col = alb * (vec3(1.0, 0.92, 0.8) * ndl * 1.1 + sky) * ao + rim * vec3(0.5, 0.6, 0.8);
+
+            vec3 outc = col;
+            if (uXray > 0.5) outc = w * (0.35 + 0.65 * ndl) * 1.15;
+            gl_FragColor = vec4(outc, 1.0);
+            if (uXray < 0.5) {
+              #include <tonemapping_fragment>
+            }
+            #include <colorspace_fragment>
+          }
+        `,
+      });
+
+      const addRock = (g: THREE.BufferGeometry) => {
+        const m = new THREE.Mesh(g, triMat);
+        scene.add(m);
+        return m;
+      };
+      addRock(groundGeo);
+      addRock(monolithGeo);
+      addRock(archGeo);
+      addRock(boulderGeo(-4.6, 2.4, 0.9, 3));
+      addRock(boulderGeo(0.4, 3.9, 0.7, 11));
+      addRock(boulderGeo(5.8, -2.6, 1.1, 21));
+
+      overlayScene = new THREE.Scene();
+      const badge = createLabelSprite(1.9, 0.32);
+      overlayScene.add(badge.mesh);
+      layoutOverlay = (aspect) => {
+        badge.mesh.position.set(aspect - 1.05, 0.82, 0);
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const k = p.sharpness ?? 5;
+        const tile = p.tiling ?? 1.4;
+        triUniforms.uSharp.value = k;
+        triUniforms.uTile.value = tile;
+        triUniforms.uOn.value = on ? 1 : 0;
+        triUniforms.uXray.value = xOn ? 1 : 0;
+        const la = 0.55 + Math.sin(t * 0.12) * 0.5;
+        triUniforms.uKeyDir.value.set(Math.cos(la) * 0.75, 0.7, Math.sin(la) * 0.75).normalize();
+        badge.mesh.visible = xOn;
+        if (xOn) {
+          badge.setText(
+            on
+              ? ['AXIS BLEND WEIGHTS', 'R = X (YZ) · G = Y (XZ) · B = Z (XY)']
+              : ['SINGLE-AXIS PROJECTION', 'pure green = every pixel samples top-down XZ'],
+            on ? '#f9a8d4' : '#4ade80'
+          );
+        }
+        return `Blend Sharpness ${k.toFixed(1)}${on ? '' : ' (unused)'} · Projections ${
+          on ? '3-Axis Triplanar' : '1-Axis Stretched'
+        } · UV Seams 0`;
+      };
+    }
+ else if (conceptId === 'rain-rain-streaks-splashes') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x04060b);
+      floorGrid.visible = false;
+      hemi.color.set(0x5a78b8);
+      hemi.groundColor.set(0x080a10);
+      hemi.intensity = 0.35;
+      keyLight.visible = false;
+      keyLight.castShadow = false;
+
+      const LAMP = new THREE.Vector3(3.4, 4.6, -1.2);
+      const NEON_A = new THREE.Vector3(0, 3.2, -10.0);
+      const NEON_B = new THREE.Vector3(7.5, 2.8, -10.0);
+      const SHELTER = { minX: -7.5, minZ: -3.0, maxX: -2.5, maxZ: 3.0, roofY: 3.4 };
+      const RIPN = 80;
+      const MAXD = 900;
+      const MAXS = 360;
+      const RIP_LIFE = 1.4;
+      const SPEED = 15;
+      const BOUND = 10;
+
+      // ---- Courtyard props ----
+      const concrete = new THREE.MeshStandardMaterial({ color: 0x15171d, roughness: 0.9, metalness: 0.05 });
+      const wallGeo = new THREE.BoxGeometry(21.2, 7, 0.4);
+      const wallDefs: Array<[number, number, number, number]> = [
+        [0, -10.4, 0, 0],
+        [0, 10.4, 0, Math.PI],
+        [-10.4, 0, 0, Math.PI / 2],
+        [10.4, 0, 0, -Math.PI / 2],
+      ];
+      for (const [x, z, , ry] of wallDefs) {
+        const w = new THREE.Mesh(wallGeo, concrete);
+        w.position.set(x, 3.5, z);
+        w.rotation.y = ry;
+        scene.add(w);
+      }
+
+      // Streetlamp
+      const poleMat = new THREE.MeshStandardMaterial({ color: 0x20232b, roughness: 0.5, metalness: 0.6 });
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.11, 4.6, 12), poleMat);
+      pole.position.set(LAMP.x, 2.3, LAMP.z);
+      scene.add(pole);
+      const lampHead = new THREE.Mesh(
+        new THREE.SphereGeometry(0.28, 20, 14),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(5, 3.6, 1.9), toneMapped: false })
+      );
+      lampHead.position.copy(LAMP);
+      scene.add(lampHead);
+      const lampGlow = new THREE.Mesh(
+        new THREE.SphereGeometry(0.85, 20, 14),
+        new THREE.MeshBasicMaterial({
+          color: 0xff9a40,
+          transparent: true,
+          opacity: 0.14,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          toneMapped: false,
+        })
+      );
+      lampGlow.position.copy(LAMP);
+      scene.add(lampGlow);
+      const lampLight = new THREE.PointLight(0xffb870, 90, 30, 2);
+      lampLight.position.copy(LAMP);
+      scene.add(lampLight);
+
+      // Shelter overhang with posts + warm under-roof strip
+      const roofW = SHELTER.maxX - SHELTER.minX;
+      const roofD = SHELTER.maxZ - SHELTER.minZ;
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(roofW, 0.2, roofD), concrete);
+      roof.position.set((SHELTER.minX + SHELTER.maxX) / 2, SHELTER.roofY - 0.1, (SHELTER.minZ + SHELTER.maxZ) / 2);
+      scene.add(roof);
+      const postGeo = new THREE.CylinderGeometry(0.1, 0.1, SHELTER.roofY - 0.2, 10);
+      for (const px of [SHELTER.maxX - 0.15, SHELTER.minX + 0.15]) {
+        for (const pz of [SHELTER.minZ + 0.2, SHELTER.maxZ - 0.2]) {
+          const post = new THREE.Mesh(postGeo, poleMat);
+          post.position.set(px, (SHELTER.roofY - 0.2) / 2, pz);
+          scene.add(post);
+        }
+      }
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(roofW - 0.6, 0.05, 0.12),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(3, 2.2, 1.2), toneMapped: false })
+      );
+      strip.position.set(roof.position.x, SHELTER.roofY - 0.22, 0);
+      scene.add(strip);
+      const shelterLight = new THREE.PointLight(0xffc27a, 7, 9, 2);
+      shelterLight.position.set(roof.position.x, SHELTER.roofY - 0.5, 0);
+      scene.add(shelterLight);
+
+      // Neon signs on the back wall
+      const neonCyan = new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(0.3, 2.4, 3.0), toneMapped: false });
+      const neonPink = new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(3.0, 0.4, 1.6), toneMapped: false });
+      const barGeo = new THREE.BoxGeometry(1, 1, 1);
+      const frame = (cx: number, cy: number, w: number, h: number, mat: THREE.Material) => {
+        const t = 0.09;
+        const parts: Array<[number, number, number, number]> = [
+          [cx, cy + h / 2, w, t],
+          [cx, cy - h / 2, w, t],
+          [cx - w / 2, cy, t, h],
+          [cx + w / 2, cy, t, h],
+        ];
+        for (const [x, y, sx, sy] of parts) {
+          const b = new THREE.Mesh(barGeo, mat);
+          b.position.set(x, y, -10.1);
+          b.scale.set(sx, sy, 0.09);
+          scene.add(b);
+        }
+      };
+      frame(NEON_A.x, NEON_A.y, 4.2, 1.6, neonCyan);
+      const slash = new THREE.Mesh(barGeo, neonCyan);
+      slash.position.set(NEON_A.x, NEON_A.y, -10.1);
+      slash.scale.set(2.8, 0.07, 0.09);
+      scene.add(slash);
+      const neonBar = new THREE.Mesh(barGeo, neonPink);
+      neonBar.position.set(NEON_B.x, NEON_B.y, -10.1);
+      neonBar.scale.set(0.14, 3.6, 0.1);
+      scene.add(neonBar);
+      const neonLightA = new THREE.PointLight(0x30d0ff, 22, 16, 2);
+      neonLightA.position.set(NEON_A.x, NEON_A.y, -8.8);
+      scene.add(neonLightA);
+      const neonLightB = new THREE.PointLight(0xff3c9a, 14, 14, 2);
+      neonLightB.position.set(NEON_B.x, NEON_B.y, -8.8);
+      scene.add(neonLightB);
+
+      // ---- Wet stone ground: procedural slabs, puddle mask, ripple wavefield, analytic lamp/neon reflections ----
+      const ripUniform = Array.from({ length: RIPN }, () => new THREE.Vector4(0, 0, 0, 0));
+      const groundUniforms = {
+        uWet: { value: 1 },
+        uXray: { value: 0 },
+        uRip: { value: ripUniform },
+        uLamp: { value: LAMP.clone() },
+        uNeonA: { value: NEON_A.clone() },
+        uNeonB: { value: NEON_B.clone() },
+        uShelter: { value: new THREE.Vector4(SHELTER.minX, SHELTER.minZ, SHELTER.maxX, SHELTER.maxZ) },
+      };
+      const groundMat = new THREE.ShaderMaterial({
+        uniforms: groundUniforms,
+        vertexShader: `
+          varying vec3 vWP;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWP = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          #define RIPN ${RIPN}
+          uniform float uWet;
+          uniform float uXray;
+          uniform vec4 uRip[RIPN];
+          uniform vec3 uLamp;
+          uniform vec3 uNeonA;
+          uniform vec3 uNeonB;
+          uniform vec4 uShelter;
+          varying vec3 vWP;
+          float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+          float vnoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+          }
+          float fbm(vec2 p) {
+            float a = 0.5;
+            float s = 0.0;
+            for (int i = 0; i < 4; i++) {
+              s += a * vnoise(p);
+              p *= 2.03;
+              a *= 0.5;
+            }
+            return s / 0.9375;
+          }
+          vec3 pointLight(vec3 P, vec3 N, vec3 Lp, vec3 col, float k) {
+            vec3 d = Lp - P;
+            float d2 = dot(d, d);
+            return col * max(dot(N, normalize(d)), 0.0) * k / (d2 + 1.0);
+          }
+          void main() {
+            vec2 p = vWP.xz;
+            // Stone slabs with grout
+            vec2 sp = p / 2.0;
+            vec2 cell = floor(sp);
+            vec2 f = fract(sp);
+            vec2 gd = min(f, 1.0 - f);
+            float slab = smoothstep(0.0, 0.025, min(gd.x, gd.y));
+            float tone = hash(cell);
+            vec3 stone = mix(vec3(0.075, 0.075, 0.085), vec3(0.16, 0.155, 0.16), tone) * (0.75 + 0.5 * fbm(p * 3.0));
+            stone *= mix(0.35, 1.0, slab);
+
+            vec2 sh = step(uShelter.xy, p) * step(p, uShelter.zw);
+            float inShelter = sh.x * sh.y;
+            float wetMask = uWet * (1.0 - inShelter);
+            float pn = fbm(p * 0.42 + 3.0);
+            float puddle = smoothstep(0.46, 0.56, pn) * wetMask;
+
+            // Ripple wavefield: expanding rings perturb the water normal
+            vec2 grad = vec2(0.0);
+            float ringAcc = 0.0;
+            for (int i = 0; i < RIPN; i++) {
+              vec4 r = uRip[i];
+              if (r.w <= 0.0) continue;
+              float a = r.z / r.w;
+              if (a >= 1.0) continue;
+              vec2 dv = p - r.xy;
+              float d = length(dv);
+              if (d > 2.4) continue;
+              float rad = r.z * 1.15 + 0.03;
+              float fade = (1.0 - a) * (1.0 - a);
+              for (int k = 0; k < 2; k++) {
+                float rr = k == 0 ? rad : rad * 0.62;
+                float amp = k == 0 ? 1.0 : 0.55;
+                float w = d - rr;
+                float env = exp(-w * w * 70.0) * fade * amp;
+                float kk = 30.0;
+                grad += (dv / max(d, 1e-4)) * cos(kk * w) * kk * env * 0.0032;
+                ringAcc += env * (0.5 + 0.5 * cos(kk * w));
+              }
+            }
+            float rippleScale = wetMask * (0.4 + 0.6 * puddle);
+            grad *= rippleScale;
+            vec3 N = normalize(vec3(-grad.x, 1.0, -grad.y));
+            vec3 V = normalize(cameraPosition - vWP);
+            vec3 R = reflect(-V, N);
+
+            // Diffuse (wet stone is darker); roof shades the lamp
+            vec3 alb = stone * (1.0 - 0.55 * wetMask);
+            vec3 lampShade = vec3(1.0 - 0.75 * inShelter);
+            vec3 diff = pointLight(vWP, N, uLamp, vec3(1.0, 0.72, 0.42), 95.0) * lampShade;
+            diff += pointLight(vWP, N, uNeonA, vec3(0.2, 0.8, 1.0), 22.0);
+            diff += pointLight(vWP, N, uNeonB, vec3(1.0, 0.25, 0.6), 14.0);
+            diff += vec3(0.55, 0.38, 0.2) * inShelter * 0.06;
+            diff += vec3(0.012, 0.016, 0.026);
+            vec3 col = alb * diff;
+
+            // Analytic reflections of the lamp + neons off the wet film / puddles
+            float NoV = max(dot(N, V), 0.0);
+            float fres = mix(0.05, 0.5, pow(1.0 - NoV, 5.0)) + 0.1 * puddle;
+            float sharp = mix(90.0, 700.0, puddle);
+            vec3 Ll = normalize(uLamp - vWP);
+            vec3 La = normalize(uNeonA - vWP);
+            vec3 Lb = normalize(uNeonB - vWP);
+            vec3 refl = vec3(0.0);
+            refl += vec3(1.0, 0.75, 0.45) * (pow(max(dot(R, Ll), 0.0), sharp) * 14.0 + pow(max(dot(R, Ll), 0.0), 14.0) * 0.6);
+            refl += vec3(0.25, 0.85, 1.0) * (pow(max(dot(R, La), 0.0), sharp * 0.3) * 3.5 + pow(max(dot(R, La), 0.0), 6.0) * 0.4);
+            refl += vec3(1.0, 0.3, 0.65) * (pow(max(dot(R, Lb), 0.0), sharp * 0.3) * 2.5 + pow(max(dot(R, Lb), 0.0), 6.0) * 0.3);
+            refl += vec3(0.02, 0.03, 0.05) + vec3(0.03, 0.05, 0.09) * smoothstep(-0.2, 0.8, R.y);
+            col += refl * fres * (puddle * 1.1 + wetMask * 0.45);
+            col += vec3(0.55, 0.72, 0.95) * ringAcc * wetMask * 0.12;
+
+            col *= 1.0 - smoothstep(8.5, 11.0, length(p));
+
+            if (uXray > 0.5) {
+              float grid = (1.0 - slab) * 0.05;
+              vec3 xr = vec3(0.01, 0.02, 0.045) + vec3(grid);
+              xr += vec3(0.0, 0.95, 1.0) * clamp(ringAcc, 0.0, 1.5) * 0.9;
+              xr += vec3(0.8, 0.45, 0.1) * inShelter * 0.12;
+              col = xr;
+            }
+            gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `,
+      });
+      const ground = new THREE.Mesh(new THREE.PlaneGeometry(21, 21), groundMat);
+      ground.rotation.x = -Math.PI / 2;
+      scene.add(ground);
+
+      // ---- Rain streaks: velocity-aligned instanced slivers (one draw call) ----
+      const dropMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.6,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const drops = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), dropMat, MAXD);
+      drops.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      drops.frustumCulled = false;
+      const dropCol = new THREE.Color();
+      for (let i = 0; i < MAXD; i++) drops.setColorAt(i, dropCol.set(0xffffff));
+      scene.add(drops);
+      const dPos = new Float32Array(MAXD * 3);
+      const dSpd = new Float32Array(MAXD);
+      for (let i = 0; i < MAXD; i++) {
+        dPos[i * 3] = (Math.random() * 2 - 1) * BOUND;
+        dPos[i * 3 + 1] = Math.random() * 11;
+        dPos[i * 3 + 2] = (Math.random() * 2 - 1) * BOUND;
+        dSpd[i] = 0.85 + Math.random() * 0.3;
+      }
+
+      // ---- Splash droplets: short ballistic particles ----
+      const sPos = new Float32Array(MAXS * 3);
+      const sVel = new Float32Array(MAXS * 3);
+      const sLife = new Float32Array(MAXS);
+      const sCol = new Float32Array(MAXS * 3);
+      const sMax = new Float32Array(MAXS);
+      for (let i = 0; i < MAXS; i++) sPos[i * 3 + 1] = -5;
+      const splashGeo = new THREE.BufferGeometry();
+      splashGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+      splashGeo.setAttribute('color', new THREE.BufferAttribute(sCol, 3));
+      const splashMat = new THREE.PointsMaterial({
+        size: 0.075,
+        sizeAttenuation: true,
+        vertexColors: true,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const splashes = new THREE.Points(splashGeo, splashMat);
+      splashes.frustumCulled = false;
+      scene.add(splashes);
+      let sCursor = 0;
+      let ripCursor = 0;
+
+      overlayScene = new THREE.Scene();
+      const badge = createLabelSprite(1.9, 0.32);
+      overlayScene.add(badge.mesh);
+      layoutOverlay = (aspect) => {
+        badge.mesh.position.set(aspect - 1.05, 0.82, 0);
+      };
+
+      const up = new THREE.Vector3(0, 1, 0);
+      const vel = new THREE.Vector3();
+      const dirN = new THREE.Vector3();
+      const quat = new THREE.Quaternion();
+      const pos = new THREE.Vector3();
+      const scl = new THREE.Vector3();
+      const mtx = new THREE.Matrix4();
+      const cA = new THREE.Color();
+      const warm = new THREE.Color(1.0, 0.72, 0.42);
+      const cool = new THREE.Color(0.55, 0.72, 1.0);
+      const orange = new THREE.Color(1.0, 0.5, 0.12);
+      let wetCur = 1;
+
+      const spawnSplash = (x: number, z: number, withRipple: boolean) => {
+        if (withRipple) {
+          ripUniform[ripCursor].set(x, z, 0, RIP_LIFE * (0.8 + Math.random() * 0.4));
+          ripCursor = (ripCursor + 1) % RIPN;
+        }
+        for (let k = 0; k < 3; k++) {
+          const i = sCursor;
+          sCursor = (sCursor + 1) % MAXS;
+          const ang = Math.random() * Math.PI * 2;
+          const out = 0.4 + Math.random() * 0.8;
+          sPos[i * 3] = x;
+          sPos[i * 3 + 1] = 0.02;
+          sPos[i * 3 + 2] = z;
+          sVel[i * 3] = Math.cos(ang) * out;
+          sVel[i * 3 + 1] = 1.6 + Math.random() * 1.6;
+          sVel[i * 3 + 2] = Math.sin(ang) * out;
+          sMax[i] = 0.35 + Math.random() * 0.25;
+          sLife[i] = sMax[i];
+        }
+      };
+
+      disposeExtra = () => {
+        // Mesh geometry/materials are freed by disposeObject; instance buffers need an explicit dispose
+        drops.dispose();
+      };
+
+      updateScene = (t, dt) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const intensity = (p.intensity ?? 80) / 100;
+        const slant = p.slant ?? 0.25;
+        wetCur += ((on ? 1 : 0) - wetCur) * (1 - Math.exp(-5 * dt));
+        groundUniforms.uWet.value = wetCur;
+        groundUniforms.uXray.value = xOn ? 1 : 0;
+        lampGlow.scale.setScalar(1 + Math.sin(t * 3.1) * 0.03);
+
+        const nActive = on ? Math.round(MAXD * intensity) : 0;
+        drops.visible = on;
+        splashes.visible = on;
+
+        vel.set(slant * 9, -SPEED, slant * 3);
+        const speed = vel.length();
+        dirN.copy(vel).divideScalar(speed);
+        quat.setFromUnitVectors(up, dirN);
+        const len = speed * 0.045 * (xOn ? 1.7 : 1);
+        const thick = xOn ? 0.024 : 0.012;
+        dropMat.opacity = xOn ? 0.9 : 0.6;
+
+        let ripActive = 0;
+        for (const r of ripUniform) {
+          if (r.w <= 0) continue;
+          r.z += dt;
+          if (r.z >= r.w) r.set(0, 0, 0, 0);
+          else ripActive += 1;
+        }
+
+        if (on) {
+          drops.count = nActive;
+          for (let i = 0; i < nActive; i++) {
+            const b = i * 3;
+            const k = dSpd[i];
+            dPos[b] += vel.x * dt * k;
+            dPos[b + 1] += vel.y * dt * k;
+            dPos[b + 2] += vel.z * dt * k;
+            let x = dPos[b];
+            let y = dPos[b + 1];
+            let z = dPos[b + 2];
+            let respawn = false;
+            if (y <= 0) {
+              respawn = true;
+              if (Math.abs(x) < BOUND && Math.abs(z) < BOUND) {
+                if (i % 20 === 0) spawnSplash(x, z, true);
+                else if (i % 6 === 0) spawnSplash(x, z, false);
+              }
+            } else if (
+              y < SHELTER.roofY &&
+              x > SHELTER.minX &&
+              x < SHELTER.maxX &&
+              z > SHELTER.minZ &&
+              z < SHELTER.maxZ
+            ) {
+              respawn = true; // blocked by the overhang
+            } else if (Math.abs(x) > BOUND + 1 || Math.abs(z) > BOUND + 1) {
+              respawn = true;
+            }
+            if (respawn) {
+              x = (Math.random() * 2 - 1) * (BOUND + 1) - slant * 6;
+              y = 10.5 + Math.random() * 1.5;
+              z = (Math.random() * 2 - 1) * (BOUND + 1);
+              dPos[b] = x;
+              dPos[b + 1] = y;
+              dPos[b + 2] = z;
+            }
+            pos.set(x, y, z);
+            scl.set(thick, len, thick);
+            mtx.compose(pos, quat, scl);
+            drops.setMatrixAt(i, mtx);
+            // Streaks catch the lamp light: brightest near the lamp, cool blue-white elsewhere
+            const dx = x - LAMP.x;
+            const dy = y - LAMP.y;
+            const dz = z - LAMP.z;
+            const glow = 1 / (1 + 0.09 * (dx * dx + dy * dy + dz * dz));
+            if (xOn) cA.copy(orange).multiplyScalar(0.7 + glow);
+            else cA.copy(cool).lerp(warm, Math.min(1, glow * 1.6)).multiplyScalar(0.3 + 1.7 * glow);
+            drops.setColorAt(i, cA);
+          }
+          drops.instanceMatrix.needsUpdate = true;
+          if (drops.instanceColor) drops.instanceColor.needsUpdate = true;
+        }
+
+        // Splash droplets (ballistic, gravity 9.8, fade with life)
+        for (let i = 0; i < MAXS; i++) {
+          if (sLife[i] <= 0) {
+            sCol[i * 3] = sCol[i * 3 + 1] = sCol[i * 3 + 2] = 0;
+            continue;
+          }
+          sLife[i] -= dt;
+          sVel[i * 3 + 1] -= 9.8 * dt;
+          sPos[i * 3] += sVel[i * 3] * dt;
+          sPos[i * 3 + 1] += sVel[i * 3 + 1] * dt;
+          sPos[i * 3 + 2] += sVel[i * 3 + 2] * dt;
+          if (sPos[i * 3 + 1] < 0 || sLife[i] <= 0) {
+            sLife[i] = 0;
+            sPos[i * 3 + 1] = -5;
+            sCol[i * 3] = sCol[i * 3 + 1] = sCol[i * 3 + 2] = 0;
+            continue;
+          }
+          const a = sLife[i] / sMax[i];
+          if (xOn) {
+            sCol[i * 3] = 1.0 * a;
+            sCol[i * 3 + 1] = 0.6 * a;
+            sCol[i * 3 + 2] = 0.15 * a;
+          } else {
+            sCol[i * 3] = 0.7 * a;
+            sCol[i * 3 + 1] = 0.85 * a;
+            sCol[i * 3 + 2] = 1.0 * a;
+          }
+        }
+        (splashGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+        (splashGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+
+        badge.mesh.visible = xOn;
+        if (xOn) {
+          badge.setText(
+            ['RIPPLE WAVEFIELD', 'cyan rings = ripple height · orange = streak velocity'],
+            '#38bdf8'
+          );
+        }
+        return `Active Streaks ${nActive} · Active Ripples ${on ? ripActive : 0} · Surface ${on ? 'Wet Puddles' : 'Dry'}`;
+      };
+    }
+ else if (conceptId === 'halation') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x020204);
+      floorGrid.visible = false;
+      hemi.color.set(0x4a5478);
+      hemi.groundColor.set(0x08080c);
+      hemi.intensity = 0.7;
+      keyLight.visible = false;
+      keyLight.castShadow = false;
+
+      const hdr = (r: number, g: number, b: number) => new THREE.Color().setRGB(r, g, b);
+
+      // ---- Dark architectural backdrop ----
+      const stoneMat = new THREE.MeshStandardMaterial({ color: 0x2b2d3a, roughness: 0.85, metalness: 0.05 });
+      const facade = new THREE.Mesh(new THREE.BoxGeometry(34, 15, 0.6), stoneMat);
+      facade.position.set(0, 7.5, -3.3);
+      scene.add(facade);
+      const street = new THREE.Mesh(
+        new THREE.PlaneGeometry(44, 30),
+        new THREE.MeshStandardMaterial({ color: 0x0b0b10, roughness: 0.55, metalness: 0.0 })
+      );
+      street.rotation.x = -Math.PI / 2;
+      street.position.set(0, 0, 4);
+      scene.add(street);
+      const colGeo = new THREE.BoxGeometry(0.9, 10, 0.9);
+      for (let i = -3; i <= 3; i++) {
+        if (Math.abs(i) < 2) continue; // keep the marquee & neon zone clear
+        const c = new THREE.Mesh(colGeo, stoneMat);
+        c.position.set(i * 4.4, 5, -2.3);
+        scene.add(c);
+      }
+      const keyFill = new THREE.PointLight(0xffd7a0, 70, 30, 2);
+      keyFill.position.set(0, 5, 4);
+      scene.add(keyFill);
+
+      // ---- Cinema marquee: dark box ringed with HDR gold bulbs + warm sign panel ----
+      const MW = 9;
+      const MH = 2.8;
+      const MY = 6.6;
+      const marquee = new THREE.Mesh(
+        new THREE.BoxGeometry(MW, MH, 0.6),
+        new THREE.MeshStandardMaterial({ color: 0x1a120c, roughness: 0.6, metalness: 0.3 })
+      );
+      marquee.position.set(0, MY, -2.4);
+      scene.add(marquee);
+      const panel = new THREE.Mesh(
+        new THREE.PlaneGeometry(MW - 1.4, MH - 1.2),
+        new THREE.MeshBasicMaterial({ color: hdr(1.9, 1.55, 1.05), toneMapped: false })
+      );
+      panel.position.set(0, MY, -2.08);
+      scene.add(panel);
+      const barMat = new THREE.MeshBasicMaterial({ color: 0x0a0807 });
+      for (let i = 0; i < 7; i++) {
+        const b = new THREE.Mesh(new THREE.PlaneGeometry(0.16, MH - 1.5), barMat);
+        b.position.set(-2.6 + i * 0.87, MY, -2.07);
+        scene.add(b);
+      }
+      const bulbPts: Array<[number, number]> = [];
+      for (let x = -MW / 2 + 0.3; x <= MW / 2 - 0.29; x += 0.55) {
+        bulbPts.push([x, MY + MH / 2 - 0.2], [x, MY - MH / 2 + 0.2]);
+      }
+      for (let y = MY - MH / 2 + 0.75; y < MY + MH / 2 - 0.5; y += 0.55) {
+        bulbPts.push([-MW / 2 + 0.2, y], [MW / 2 - 0.2, y]);
+      }
+      const bulbs = new THREE.InstancedMesh(
+        new THREE.SphereGeometry(0.13, 14, 10),
+        new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
+        bulbPts.length
+      );
+      const bm = new THREE.Matrix4();
+      bulbPts.forEach(([x, y], i) => {
+        bm.makeTranslation(x, y, -2.05);
+        bulbs.setMatrixAt(i, bm);
+        bulbs.setColorAt(i, hdr(7, 5.4, 3.0));
+      });
+      bulbs.instanceMatrix.needsUpdate = true;
+      scene.add(bulbs);
+
+      // ---- Neon signs ----
+      const cyanMat = new THREE.MeshBasicMaterial({ color: hdr(0.4, 3.4, 4.0), toneMapped: false });
+      const pinkMat = new THREE.MeshBasicMaterial({ color: hdr(4.2, 0.5, 2.2), toneMapped: false });
+      const amberMat = new THREE.MeshBasicMaterial({ color: hdr(4.4, 1.9, 0.3), toneMapped: false });
+      const iceMat = new THREE.MeshBasicMaterial({ color: hdr(2.4, 3.2, 4.2), toneMapped: false });
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.065, 12, 72), cyanMat);
+      ring.position.set(-9, 4.4, -2.7);
+      scene.add(ring);
+      const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.05, 12, 56), pinkMat);
+      ring2.position.set(-9, 4.4, -2.7);
+      scene.add(ring2);
+      const beamGeo = new THREE.CylinderGeometry(1, 1, 1, 8);
+      const arrow = new THREE.Group();
+      addBeam(arrow, new THREE.Vector3(-1.3, 0, 0), new THREE.Vector3(1.3, 0, 0), 0.055, pinkMat, beamGeo);
+      addBeam(arrow, new THREE.Vector3(0.55, 0.75, 0), new THREE.Vector3(1.4, 0, 0), 0.055, pinkMat, beamGeo);
+      addBeam(arrow, new THREE.Vector3(0.55, -0.75, 0), new THREE.Vector3(1.4, 0, 0), 0.055, pinkMat, beamGeo);
+      arrow.position.set(9, 4.2, -2.7);
+      scene.add(arrow);
+      const tubeGeo = new THREE.CylinderGeometry(0.06, 0.06, 1, 8);
+      const tube = (x: number, y: number, h: number, mat: THREE.Material) => {
+        const m = new THREE.Mesh(tubeGeo, mat);
+        m.position.set(x, y, -2.7);
+        m.scale.set(1, h, 1);
+        scene.add(m);
+      };
+      tube(-4.9, 3.6, 3.6, amberMat);
+      tube(4.9, 3.6, 3.6, iceMat);
+      tube(-5.1, 3.6, 3.6, amberMat);
+
+      // ---- Windows (dim HDR lamps straddling the threshold) ----
+      const winGeo = new THREE.PlaneGeometry(0.55, 0.85);
+      const winPts: Array<[number, number]> = [];
+      for (let col = -7; col <= 7; col++) {
+        for (let row = 0; row < 3; row++) {
+          const x = col * 1.9;
+          const y = 1.4 + row * 1.5;
+          if (Math.abs(x) < 4.8 && y > 5) continue;
+          winPts.push([x, y]);
+        }
+      }
+      const windows = new THREE.InstancedMesh(winGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), winPts.length);
+      winPts.forEach(([x, y], i) => {
+        bm.makeTranslation(x, y, -2.98);
+        windows.setMatrixAt(i, bm);
+        const lvl = hash21(i * 7 + 3, 11);
+        windows.setColorAt(i, lvl > 0.42 ? hdr(0.4 + lvl * 1.6, 0.3 + lvl * 1.1, 0.16 + lvl * 0.55) : hdr(0.02, 0.02, 0.03));
+      });
+      windows.instanceMatrix.needsUpdate = true;
+      scene.add(windows);
+
+      // Street lamps in the foreground
+      const lampHeadMat = new THREE.MeshBasicMaterial({ color: hdr(9, 7, 4), toneMapped: false });
+      const lampPoleMat = new THREE.MeshStandardMaterial({ color: 0x1a1b22, roughness: 0.5, metalness: 0.6 });
+      for (const lx of [-6.2, 6.2]) {
+        const pl = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 5.2, 10), lampPoleMat);
+        pl.position.set(lx, 2.6, 2.2);
+        scene.add(pl);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 12), lampHeadMat);
+        head.position.set(lx, 5.3, 2.2);
+        scene.add(head);
+      }
+
+      // ---- HDR post chain: scene RT → threshold → blur pyramid → red-orange tint → composite ----
+      const fsq = createFullscreenPass(renderer);
+      const sceneRT = makePostRT(2, 2, { samples: 4, depth: true });
+      const LEVELS = 4;
+      const lvA: THREE.WebGLRenderTarget[] = [];
+      const lvB: THREE.WebGLRenderTarget[] = [];
+      for (let l = 0; l < LEVELS; l++) {
+        lvA.push(makePostRT(2, 2));
+        lvB.push(makePostRT(2, 2));
+      }
+      const lvSize: Array<[number, number]> = Array.from({ length: LEVELS }, () => [2, 2]);
+
+      const extractMat = makePostMaterial(
+        { tScene: { value: sceneRT.texture }, uThreshold: { value: 1.1 }, uTexel: { value: new THREE.Vector2(1, 1) } },
+        `
+          uniform sampler2D tScene;
+          uniform float uThreshold;
+          uniform vec2 uTexel;
+          varying vec2 vUv;
+          vec3 hi(vec3 c) {
+            c = min(c, vec3(14.0));
+            float m = max(c.r, max(c.g, c.b));
+            return c * max(m - uThreshold, 0.0) / max(m, 1e-4);
+          }
+          void main() {
+            vec2 o = uTexel * 0.5;
+            vec3 s = hi(texture2D(tScene, vUv + vec2(-o.x, -o.y)).rgb)
+                   + hi(texture2D(tScene, vUv + vec2( o.x, -o.y)).rgb)
+                   + hi(texture2D(tScene, vUv + vec2(-o.x,  o.y)).rgb)
+                   + hi(texture2D(tScene, vUv + vec2( o.x,  o.y)).rgb);
+            gl_FragColor = vec4(s * 0.25, 1.0);
+          }
+        `
+      );
+      const downMat = makePostMaterial(
+        { tIn: { value: null as THREE.Texture | null }, uTexel: { value: new THREE.Vector2(1, 1) } },
+        `
+          uniform sampler2D tIn;
+          uniform vec2 uTexel;
+          varying vec2 vUv;
+          void main() {
+            vec2 o = uTexel * 0.5;
+            vec3 s = texture2D(tIn, vUv + vec2(-o.x, -o.y)).rgb
+                   + texture2D(tIn, vUv + vec2( o.x, -o.y)).rgb
+                   + texture2D(tIn, vUv + vec2(-o.x,  o.y)).rgb
+                   + texture2D(tIn, vUv + vec2( o.x,  o.y)).rgb;
+            gl_FragColor = vec4(s * 0.25, 1.0);
+          }
+        `
+      );
+      const blurMat = makePostMaterial(
+        { tIn: { value: null as THREE.Texture | null }, uDir: { value: new THREE.Vector2(1, 0) } },
+        `
+          uniform sampler2D tIn;
+          uniform vec2 uDir;
+          varying vec2 vUv;
+          void main() {
+            vec3 c = texture2D(tIn, vUv).rgb * 0.2270270270;
+            c += (texture2D(tIn, vUv + uDir * 1.3846153846).rgb + texture2D(tIn, vUv - uDir * 1.3846153846).rgb) * 0.3162162162;
+            c += (texture2D(tIn, vUv + uDir * 3.2307692308).rgb + texture2D(tIn, vUv - uDir * 3.2307692308).rgb) * 0.0702702703;
+            gl_FragColor = vec4(c, 1.0);
+          }
+        `
+      );
+      const compMat = makePostMaterial(
+        {
+          tScene: { value: sceneRT.texture },
+          tL0: { value: lvA[0].texture },
+          tL1: { value: lvA[1].texture },
+          tL2: { value: lvA[2].texture },
+          tL3: { value: lvA[3].texture },
+          uStrength: { value: 1.1 },
+          uOn: { value: 1 },
+          uXray: { value: 0 },
+        },
+        `
+          uniform sampler2D tScene;
+          uniform sampler2D tL0;
+          uniform sampler2D tL1;
+          uniform sampler2D tL2;
+          uniform sampler2D tL3;
+          uniform float uStrength;
+          uniform float uOn;
+          uniform float uXray;
+          varying vec2 vUv;
+          void main() {
+            vec3 sc = texture2D(tScene, vUv).rgb;
+            vec3 s = texture2D(tL0, vUv).rgb * 0.20 + texture2D(tL1, vUv).rgb * 0.35
+                   + texture2D(tL2, vUv).rgb * 0.60 + texture2D(tL3, vUv).rgb * 0.90;
+            // Light bounced off the film base re-exposes mostly the red layer: red-orange, wide, soft
+            float lum = dot(s, vec3(0.3, 0.55, 0.15));
+            vec3 halo = vec3(1.0, 0.22, 0.05) * lum * 2.0 * uStrength * uOn;
+            vec3 col = uXray > 0.5 ? halo * 2.0 : sc + halo;
+            gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `,
+        true
+      );
+
+      resizePost = (pw, ph) => {
+        sceneRT.setSize(Math.max(1, Math.floor(pw)), Math.max(1, Math.floor(ph)));
+        for (let l = 0; l < LEVELS; l++) {
+          const w = Math.max(2, Math.ceil(pw / Math.pow(2, l + 1)));
+          const h = Math.max(2, Math.ceil(ph / Math.pow(2, l + 1)));
+          lvSize[l] = [w, h];
+          lvA[l].setSize(w, h);
+          lvB[l].setSize(w, h);
+        }
+      };
+      disposePost = () => {
+        sceneRT.dispose();
+        lvA.forEach((r) => r.dispose());
+        lvB.forEach((r) => r.dispose());
+        extractMat.dispose();
+        downMat.dispose();
+        blurMat.dispose();
+        compMat.dispose();
+        fsq.dispose();
+      };
+
+      overlayScene = new THREE.Scene();
+      const badge = createLabelSprite(1.9, 0.32);
+      overlayScene.add(badge.mesh);
+      layoutOverlay = (aspect) => {
+        badge.mesh.position.set(aspect - 1.05, 0.82, 0);
+      };
+
+      autoOrbit = false;
+      const camTarget = new THREE.Vector3(0, 4.3, -2);
+      placeCamera = () => {
+        const yaw = THREE.MathUtils.clamp(orbit.theta - 0.65, -0.9, 0.9);
+        const camY = THREE.MathUtils.clamp(2.6 + (1.08 - orbit.phi) * 4, 1.2, 6);
+        camera.position.set(camTarget.x + Math.sin(yaw) * 14.5, camY, camTarget.z + Math.cos(yaw) * 14.5);
+        camera.lookAt(camTarget);
+      };
+
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const strength = p.strength ?? 1.1;
+        const thr = p.threshold ?? 1.1;
+        const live = on && strength > 0;
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        if (live) {
+          extractMat.uniforms.uThreshold.value = thr;
+          extractMat.uniforms.uTexel.value.set(1 / lvSize[0][0], 1 / lvSize[0][1]);
+          fsq.run(extractMat, lvA[0]);
+          for (let l = 0; l < LEVELS; l++) {
+            if (l > 0) {
+              downMat.uniforms.tIn.value = lvA[l - 1].texture;
+              downMat.uniforms.uTexel.value.set(1 / lvSize[l - 1][0], 1 / lvSize[l - 1][1]);
+              fsq.run(downMat, lvA[l]);
+            }
+            blurMat.uniforms.tIn.value = lvA[l].texture;
+            blurMat.uniforms.uDir.value.set(1 / lvSize[l][0], 0);
+            fsq.run(blurMat, lvB[l]);
+            blurMat.uniforms.tIn.value = lvB[l].texture;
+            blurMat.uniforms.uDir.value.set(0, 1 / lvSize[l][1]);
+            fsq.run(blurMat, lvA[l]);
+          }
+        }
+        compMat.uniforms.uStrength.value = strength;
+        compMat.uniforms.uOn.value = live ? 1 : 0;
+        compMat.uniforms.uXray.value = xOn ? 1 : 0;
+        fsq.run(compMat, null);
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const strength = p.strength ?? 1.1;
+        const thr = p.threshold ?? 1.1;
+        // Marquee chase: bulbs twinkle slightly (still far above any threshold)
+        for (let i = 0; i < bulbPts.length; i++) {
+          const k = 0.88 + 0.12 * Math.sin(t * 2.4 - i * 0.55);
+          bulbs.setColorAt(i, hdr(7 * k, 5.4 * k, 3.0 * k));
+        }
+        if (bulbs.instanceColor) bulbs.instanceColor.needsUpdate = true;
+        ring.rotation.z = t * 0.2;
+        badge.mesh.visible = xOn;
+        if (xOn) {
+          badge.setText(
+            ['HALATION SCATTER BUFFER', 'red-orange bleed only · scene hidden'],
+            '#fb923c'
+          );
+        }
+        return `Halation Gain ${strength.toFixed(2)}${on ? '' : ' (off)'} · Threshold ${thr.toFixed(2)}${on ? '' : ' (unused)'} · Stock ${
+          on && strength > 0 ? '35mm Halation' : 'Digital Clean'
+        }`;
+      };
+
+      disposeExtra = () => {
+        bulbs.dispose();
+        windows.dispose();
+      };
+    }
+ else if (conceptId === 'silhouette-detail') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      const BG_LIT = new THREE.Color(0x0a0b11);
+      const BG_SIL = new THREE.Color(0xf4f2ee);
+      scene.background = BG_LIT;
+      floorGrid.visible = false;
+      hemi.color.set(0x606a88);
+      hemi.groundColor.set(0x0a0a10);
+      hemi.intensity = 0.14;
+      keyLight.castShadow = false;
+      keyLight.color.set(0xdfe6ff);
+      keyLight.position.set(2.5, 5, 8);
+
+      // Dramatic back/rim lights (strength follows the Rim Contrast slider)
+      const rimA = new THREE.DirectionalLight(0xbfd8ff, 3);
+      rimA.position.set(-6, 4, -6);
+      scene.add(rimA);
+      const rimB = new THREE.DirectionalLight(0xffb27a, 3);
+      rimB.position.set(6, 3, -6);
+      scene.add(rimB);
+
+      // Radial backdrop glow that the rim light "separates" the hero from
+      const glowCanvas = document.createElement('canvas');
+      glowCanvas.width = 256;
+      glowCanvas.height = 256;
+      {
+        const g = glowCanvas.getContext('2d');
+        if (g) {
+          const gr = g.createRadialGradient(128, 128, 6, 128, 128, 128);
+          gr.addColorStop(0, '#59607e');
+          gr.addColorStop(0.45, '#242838');
+          gr.addColorStop(1, '#0a0b11');
+          g.fillStyle = gr;
+          g.fillRect(0, 0, 256, 256);
+        }
+      }
+      const glowTex = new THREE.CanvasTexture(glowCanvas);
+      glowTex.colorSpace = THREE.SRGBColorSpace;
+      const backdropMat = new THREE.MeshBasicMaterial({ map: glowTex, toneMapped: false });
+      const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(30, 18), backdropMat);
+      backdrop.position.set(-1.5, 4.5, -7);
+      scene.add(backdrop);
+
+      const plateMat = new THREE.MeshStandardMaterial({ color: 0x15161d, roughness: 0.6, metalness: 0.4 });
+      const plateGeo = new THREE.CylinderGeometry(2.3, 2.5, 0.2, 48);
+      const plates: THREE.Mesh[] = [];
+
+      const steel = new THREE.MeshStandardMaterial({ color: 0x3b4252, roughness: 0.42, metalness: 0.6 });
+      const accent = new THREE.MeshStandardMaterial({ color: 0xe0642b, roughness: 0.4, metalness: 0.3 });
+      const boxGeos = new Map<string, THREE.BoxGeometry>();
+      const box = (w: number, h: number, d: number) => {
+        const key = `${w}|${h}|${d}`;
+        let g = boxGeos.get(key);
+        if (!g) {
+          g = new THREE.BoxGeometry(w, h, d);
+          boxGeos.set(key, g);
+        }
+        return g;
+      };
+      /** Chamfered armour plate: rectangle with cut corners, extruded. */
+      const chamferPlate = (w: number, h: number, c: number, depth: number) => {
+        const sh = new THREE.Shape();
+        const x = w / 2;
+        const y = h / 2;
+        sh.moveTo(-x + c, -y);
+        sh.lineTo(x - c, -y);
+        sh.lineTo(x, -y + c);
+        sh.lineTo(x, y - c * 0.4);
+        sh.lineTo(x - c * 1.4, y);
+        sh.lineTo(-x + c * 0.6, y);
+        sh.lineTo(-x, y - c);
+        sh.lineTo(-x, -y + c);
+        sh.closePath();
+        const g = new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: true, bevelSize: 0.04, bevelThickness: 0.04, bevelSegments: 1 });
+        g.translate(0, 0, -depth / 2);
+        return g;
+      };
+      const fin = (() => {
+        const sh = new THREE.Shape();
+        sh.moveTo(-0.34, 0);
+        sh.lineTo(0.34, 0);
+        sh.lineTo(0.14, 1.2);
+        sh.lineTo(-0.28, 1.65);
+        sh.lineTo(-0.2, 0.7);
+        sh.closePath();
+        const g = new THREE.ExtrudeGeometry(sh, { depth: 0.16, bevelEnabled: false });
+        g.translate(0, 0, -0.08);
+        return g;
+      })();
+      const ownedGeos: THREE.BufferGeometry[] = [fin];
+
+      type Piece = { mesh: THREE.Mesh; kind: 'base' | 'fill' | 'extra'; rank: number };
+      const buildFigure = (hero: boolean) => {
+        const root = new THREE.Group();
+        const pieces: Piece[] = [];
+        const add = (
+          geo: THREE.BufferGeometry,
+          mat: THREE.Material,
+          kind: Piece['kind'],
+          rank: number,
+          px: number,
+          py: number,
+          pz: number,
+          rx = 0,
+          ry = 0,
+          rz = 0
+        ) => {
+          if (!hero && kind === 'extra') return;
+          const m = new THREE.Mesh(geo, mat);
+          m.position.set(px, py, pz);
+          m.rotation.set(rx, ry, rz);
+          m.castShadow = false;
+          root.add(m);
+          pieces.push({ mesh: m, kind, rank });
+        };
+        // Primitive massing (always present)
+        for (const sx of [-1, 1]) {
+          add(box(0.75, 1.7, 0.9), steel, 'base', 0, sx * 0.75, 0.85, 0);
+          add(box(0.62, 2.3, 0.7), steel, 'base', 0, sx * 1.78, 2.9, 0);
+        }
+        add(box(1.9, 0.65, 1.15), steel, 'base', 0, 0, 1.95, 0);
+        add(box(2.1, 1.6, 1.3), steel, 'base', 0, 0, 3.3, 0);
+        add(box(0.95, 0.85, 0.95), steel, 'base', 0, 0, 4.75, 0);
+        // Filler blocks that merge the figure into one blob; negative space appears as they recede
+        add(box(1.1, 0.5, 1.0), steel, 'fill', 0.05, 0, 4.2, 0);
+        add(box(1.8, 0.6, 1.05), steel, 'fill', 0.2, 0, 2.37, 0);
+        add(box(0.8, 1.55, 0.85), steel, 'fill', 0.3, 0, 0.9, 0);
+        for (const sx of [-1, 1]) add(box(0.5, 1.9, 0.95), steel, 'fill', 0.15 + (sx > 0 ? 0.1 : 0), sx * 1.25, 3.0, 0);
+        // Silhouette-defining secondary forms
+        add(fin, accent, 'extra', 0.1, 0, 5.15, -0.1);
+        add(new THREE.CylinderGeometry(0.22, 0.26, 0.5, 14), steel, 'extra', 0.05, 0, 4.2, 0);
+        const ant = new THREE.CylinderGeometry(0.03, 0.045, 1.9, 8);
+        ownedGeos.push(ant);
+        add(ant, steel, 'extra', 0.22, 0.4, 5.75, 0.1, 0, 0, -0.16);
+        const tip = new THREE.SphereGeometry(0.1, 12, 8);
+        ownedGeos.push(tip);
+        add(tip, accent, 'extra', 0.22, 0.4 + 0.15, 6.7, 0.1);
+        const paulL = chamferPlate(1.9, 1.1, 0.4, 1.25);
+        const paulR = chamferPlate(1.15, 0.6, 0.25, 0.95);
+        ownedGeos.push(paulL, paulR);
+        add(paulL, accent, 'extra', 0.4, -1.85, 4.25, 0, 0, 0, 0.28);
+        add(paulR, steel, 'extra', 0.5, 1.8, 4.0, 0, 0, 0, -0.12);
+        const spike = new THREE.ConeGeometry(0.14, 0.75, 6);
+        ownedGeos.push(spike);
+        for (let i = 0; i < 3; i++) add(spike, accent, 'extra', 0.55, -2.3 + i * 0.45, 5.0 - i * 0.1, 0, 0, 0, 0.18 + i * 0.05);
+        for (const sx of [-1, 1]) {
+          add(new THREE.SphereGeometry(0.3, 14, 10), steel, 'extra', 0.15, sx * 1.4, 3.85, 0);
+          add(box(0.7, 0.9, 0.12), steel, 'extra', 0.6, sx * 0.95, 1.6, 0.6, 0.5, 0, sx * -0.4);
+          add(box(0.08, 0.9, 0.8), accent, 'extra', 0.7, sx * 1.2, 1.0, 0, 0, 0, sx * -0.12);
+          add(box(1.0, 0.25, 1.15), steel, 'extra', 0.75, sx * 0.8, 0.13, 0.12);
+        }
+        add(box(0.5, 1.2, 0.12), steel, 'extra', 0.65, 0, 1.5, -0.7, -0.5, 0, 0);
+        add(box(1.3, 1.0, 0.45), steel, 'extra', 0.35, 0, 3.5, -0.9);
+        add(box(0.14, 1.2, 0.55), accent, 'extra', 0.8, -2.28, 1.8, 0, 0, 0, 0.16);
+        const cannon = new THREE.CylinderGeometry(0.28, 0.28, 1.3, 14);
+        ownedGeos.push(cannon);
+        add(cannon, steel, 'extra', 0.78, 1.78, 2.0, 0.6, Math.PI / 2, 0, 0);
+        add(box(0.9, 0.2, 0.1), accent, 'extra', 0.45, 0, 3.9, 0.7, 0, 0, 0);
+        return { root, pieces };
+      };
+
+      const hero = buildFigure(true);
+      hero.root.position.set(1.4, 0.2, 0);
+      scene.add(hero.root);
+      const refFig = buildFigure(false);
+      refFig.root.position.set(-4.2, 0.2, 0);
+      refFig.root.scale.setScalar(0.8);
+      scene.add(refFig.root);
+      for (const x of [1.4, -4.2]) {
+        const pl = new THREE.Mesh(plateGeo, plateMat);
+        pl.position.set(x, 0.1, 0);
+        if (x < 0) pl.scale.setScalar(0.8);
+        scene.add(pl);
+        plates.push(pl);
+      }
+
+      const blackMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+      overlayScene = new THREE.Scene();
+      const badge = createLabelSprite(1.9, 0.32);
+      overlayScene.add(badge.mesh);
+      layoutOverlay = (aspect) => {
+        badge.mesh.position.set(-aspect + 1.05, 0.82, 0);
+      };
+
+      autoOrbit = false;
+      const camTarget = new THREE.Vector3(-1.4, 3.5, 0);
+      placeCamera = () => {
+        const yaw = THREE.MathUtils.clamp(orbit.theta - 0.65, -1.1, 1.1);
+        const camY = THREE.MathUtils.clamp(3.2 + (1.08 - orbit.phi) * 5, 1.2, 8);
+        camera.position.set(camTarget.x + Math.sin(yaw) * 18, camY, camTarget.z + Math.cos(yaw) * 18);
+        camera.lookAt(camTarget);
+      };
+
+      disposeExtra = () => {
+        scene.overrideMaterial = null;
+        blackMat.dispose();
+        steel.dispose();
+        accent.dispose();
+        boxGeos.forEach((g) => g.dispose());
+        ownedGeos.forEach((g) => g.dispose());
+      };
+
+      const ease = (x: number) => x * x * (3 - 2 * x);
+      updateScene = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const rim = p.rim ?? 1.4;
+        const c = on ? (p.complexity ?? 100) / 100 : 0;
+        rimA.intensity = 2.2 * rim;
+        rimB.intensity = 2.0 * rim;
+        keyLight.intensity = 0.55;
+        backdropMat.color.setScalar(0.4 + 0.4 * rim);
+
+        let revealed = 0;
+        let nVar = 0;
+        let gaps = 0;
+        let gapTotal = 0;
+        for (const pc of hero.pieces) {
+          if (pc.kind === 'base') continue;
+          const t = ease(THREE.MathUtils.clamp((c - pc.rank) / 0.2, 0, 1));
+          const s = pc.kind === 'extra' ? t : 1 - t;
+          pc.mesh.visible = s > 0.02;
+          pc.mesh.scale.setScalar(Math.max(0.001, s));
+          nVar += 1;
+          revealed += pc.kind === 'extra' ? t : 1 - s;
+          if (pc.kind === 'fill') {
+            gapTotal += 1;
+            if (s < 0.05) gaps += 1;
+          }
+        }
+        for (const pc of refFig.pieces) pc.mesh.visible = true;
+
+        scene.overrideMaterial = xOn ? blackMat : null;
+        scene.background = xOn ? BG_SIL : BG_LIT;
+        backdrop.visible = !xOn;
+        for (const pl of plates) pl.visible = !xOn;
+
+        badge.mesh.visible = xOn;
+        if (xOn) badge.setText(['SILHOUETTE TEST', 'solid black on #F4F2EE · can you read it?'], '#c084fc');
+        const readability = nVar > 0 ? Math.round((revealed / nVar) * 100) : 0;
+        return `Profile Readability ${readability}% · Negative Space Gaps ${gaps}/${gapTotal} · Test Mode ${xOn ? 'SILHOUETTE' : 'LIT'}`;
       };
     }
 
