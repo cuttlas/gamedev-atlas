@@ -278,7 +278,6 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         keyLight.position.set(Math.cos(rad) * dist, Math.max(1.8, Math.sin(rad) * dist), 3.5);
         sunSphere.position.copy(keyLight.position).multiplyScalar(0.68);
         keyLight.castShadow = on;
-        renderer.shadowMap.enabled = on;
         sunHelper.visible = xOn;
         sunHelper.update();
         floater.position.y = 1.8 + Math.sin(t * 1.8) * 0.35;
@@ -385,6 +384,24 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         }
       }
 
+      // Low-lying height-fog mist strata hovering near the canyon floor
+      const darkBg = new THREE.Color(0x09090d);
+      const mistPlanes: THREE.Mesh[] = [];
+      const mistMat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.08,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      for (const y of [0.35, 0.9, 1.55]) {
+        const plane = new THREE.Mesh(new THREE.CircleGeometry(22, 32), mistMat);
+        plane.rotation.x = -Math.PI / 2;
+        plane.position.y = y;
+        scene.add(plane);
+        mistPlanes.push(plane);
+      }
+
       // X-Ray depth rings on floor
       const depthRings = new THREE.Group();
       for (const r of [4, 8, 12, 16]) {
@@ -404,7 +421,9 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         const density = p.density ?? 0.06;
         fog.density = density;
         scene.fog = on ? fog : null;
-        scene.background = on ? fogColor : new THREE.Color(0x09090d);
+        scene.background = on ? fogColor : darkBg;
+        mistMat.opacity = on ? Math.min(0.16, density * 1.4) : 0;
+        for (const mp of mistPlanes) mp.visible = on;
         depthRings.visible = xOn;
         return on ? `FOG ${Math.round(density * 1000)}%` : 'NO FOG (FLAT)';
       };
@@ -580,6 +599,13 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material?.dispose();
+        }
+      });
       envTex.dispose();
       renderer.dispose();
     };

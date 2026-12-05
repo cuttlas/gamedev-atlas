@@ -197,17 +197,18 @@ const SpatialHrtfLab: React.FC<Omit<AudioStudioStageProps, 'conceptId'>> = ({
       const dist = Math.hypot(dx, dz);
 
       if (audioRef.current) {
-        const { panner, master } = audioRef.current;
-        master.gain.value = isMuted ? 0 : 0.65;
+        const { ctx: aCtx, panner, master } = audioRef.current;
+        const t = aCtx.currentTime;
+        master.gain.setTargetAtTime(isMuted ? 0 : 0.65, t, 0.02);
         panner.rolloffFactor = hrtfOn ? rolloff : 0;
         if (hrtfOn) {
-          panner.positionX.value = dx;
-          panner.positionY.value = 0;
-          panner.positionZ.value = dz;
+          panner.positionX.setTargetAtTime(dx, t, 0.02);
+          panner.positionY.setTargetAtTime(0, t, 0.02);
+          panner.positionZ.setTargetAtTime(dz, t, 0.02);
         } else {
-          panner.positionX.value = 0;
-          panner.positionY.value = 0;
-          panner.positionZ.value = -1.4;
+          panner.positionX.setTargetAtTime(0, t, 0.02);
+          panner.positionY.setTargetAtTime(0, t, 0.02);
+          panner.positionZ.setTargetAtTime(-1.4, t, 0.02);
         }
       }
 
@@ -613,7 +614,7 @@ const ReverbZonesLab: React.FC<Omit<AudioStudioStageProps, 'conceptId'>> = ({
 }) => {
   const [activeRoom, setActiveRoom] = useState<string>('cavern');
   const ctxRef = useRef<AudioContext | null>(null);
-  const irCache = useRef<Record<string, AudioBuffer>>({});
+  const convolverCache = useRef<Record<string, { convolver: ConvolverNode; wetGain: GainNode }>>({});
   const wetMix = params.wetMix ?? 0.55;
 
   useEffect(() => {
@@ -625,7 +626,7 @@ const ReverbZonesLab: React.FC<Omit<AudioStudioStageProps, 'conceptId'>> = ({
     return () => {
       ctxRef.current?.close().catch(() => {});
       ctxRef.current = null;
-      irCache.current = {};
+      convolverCache.current = {};
     };
   }, [resetSignal]);
 
@@ -637,12 +638,16 @@ const ReverbZonesLab: React.FC<Omit<AudioStudioStageProps, 'conceptId'>> = ({
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
 
     const room = ROOMS.find((r) => r.id === roomId)!;
-    if (!irCache.current[room.id]) {
-      irCache.current[room.id] = createImpulseResponse(ctx, room.duration, room.decay);
+    if (!convolverCache.current[room.id]) {
+      const convolver = ctx.createConvolver();
+      convolver.buffer = createImpulseResponse(ctx, room.duration, room.decay);
+      const wetGain = ctx.createGain();
+      convolver.connect(wetGain);
+      wetGain.connect(ctx.destination);
+      convolverCache.current[room.id] = { convolver, wetGain };
     }
 
     const now = ctx.currentTime;
-    // Crisp percussive woodblock + harmonic pluck transient
     const osc = ctx.createOscillator();
     const srcGain = ctx.createGain();
     osc.type = 'triangle';
@@ -658,15 +663,11 @@ const ReverbZonesLab: React.FC<Omit<AudioStudioStageProps, 'conceptId'>> = ({
     srcGain.connect(dryGain);
     dryGain.connect(ctx.destination);
 
-    // Wet convolution path
+    // Persistent wet convolution bus (reused across pings — zero node leak!)
     if (enabled) {
-      const convolver = ctx.createConvolver();
-      convolver.buffer = irCache.current[room.id];
-      const wetGain = ctx.createGain();
-      wetGain.gain.value = wetMix;
+      const { convolver, wetGain } = convolverCache.current[room.id];
+      wetGain.gain.setTargetAtTime(wetMix, now, 0.01);
       srcGain.connect(convolver);
-      convolver.connect(wetGain);
-      wetGain.connect(ctx.destination);
     }
 
     osc.start(now);

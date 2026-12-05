@@ -64,18 +64,36 @@ const CullingLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
     canvas.addEventListener('pointermove', onMove);
     canvas.addEventListener('pointerleave', onLeave);
 
-    // Simple segment vs AABB check for occluder wall
+    // Exact analytical Slab ray-vs-AABB intersection (never misses thin walls at long range!)
     const hitsWall = (
       x1: number, y1: number, x2: number, y2: number,
       rx: number, ry: number, rw: number, rh: number
     ) => {
-      for (let i = 1; i <= 16; i++) {
-        const t = i / 16;
-        const x = x1 + (x2 - x1) * t;
-        const y = y1 + (y2 - y1) * t;
-        if (x >= rx && x <= rx + rw && y >= ry && y <= ry + rh) return true;
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      let tmin = 0;
+      let tmax = 1;
+      if (Math.abs(dx) < 1e-6) {
+        if (x1 < rx || x1 > rx + rw) return false;
+      } else {
+        let tx1 = (rx - x1) / dx;
+        let tx2 = (rx + rw - x1) / dx;
+        if (tx1 > tx2) [tx1, tx2] = [tx2, tx1];
+        tmin = Math.max(tmin, tx1);
+        tmax = Math.min(tmax, tx2);
+        if (tmin > tmax) return false;
       }
-      return false;
+      if (Math.abs(dy) < 1e-6) {
+        if (y1 < ry || y1 > ry + rh) return false;
+      } else {
+        let ty1 = (ry - y1) / dy;
+        let ty2 = (ry + rh - y1) / dy;
+        if (ty1 > ty2) [ty1, ty2] = [ty2, ty1];
+        tmin = Math.max(tmin, ty1);
+        tmax = Math.min(tmax, ty2);
+        if (tmin > tmax) return false;
+      }
+      return tmax >= 0 && tmin <= 1;
     };
 
     let last = performance.now();
@@ -605,6 +623,7 @@ const OverdrawLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
       const quadSize = optOn ? 88 : 165;
 
       // Additive thermal accumulation when X-Ray is ON, soft smoke quads otherwise
+      let centerOverlap = 0;
       ctx.save();
       ctx.globalCompositeOperation = xOn ? 'lighter' : 'source-over';
       for (let i = 0; i < activeLayers; i++) {
@@ -612,6 +631,9 @@ const OverdrawLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
         const spread = optOn ? 38 : 26;
         const qx = cx + Math.cos(a) * (spread + (i % 5) * 14);
         const qy = cy + Math.sin(a * 0.8) * (spread * 0.7 + (i % 4) * 10);
+        if (Math.abs(qx - cx) <= quadSize / 2 && Math.abs(qy - cy) <= quadSize / 2) {
+          centerOverlap += 1;
+        }
 
         if (xOn) {
           ctx.fillStyle = 'rgba(42, 18, 10, 0.42)';
@@ -639,7 +661,7 @@ const OverdrawLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
 
       frame += 1;
       if (frame % 8 === 0) {
-        report(`MAX ${activeLayers}× OVERDRAW`);
+        report(`PEAK ${centerOverlap}× / ${activeLayers} QUADS`);
       }
 
       rafId = requestAnimationFrame(loop);
@@ -760,10 +782,14 @@ const TelemetryHeatmapLab: React.FC<Omit<ProfilerStageProps, 'conceptId'>> = ({
         }
         ctx.restore();
 
-        if (xOn) {
+        if (xOn && allPoints.length > 0) {
+          const chokeCount = allPoints.filter(
+            (pt) => pt.nx >= 0.32 && pt.nx <= 0.64 && pt.ny >= 0.46 && pt.ny <= 0.66
+          ).length;
+          const chokePct = Math.round((chokeCount / allPoints.length) * 100);
           ctx.fillStyle = '#f43f5e';
           ctx.font = '700 10px "Silkscreen", monospace';
-          ctx.fillText('! 78% DEATH SPIKE', w * 0.41, h * 0.69);
+          ctx.fillText(`! ${chokePct}% DEATH SPIKE`, w * 0.41, h * 0.69);
         }
       }
 

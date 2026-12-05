@@ -35,28 +35,28 @@ Status legend:
 
 | # | Concept ID | Title | Status | Notes |
 | :- | :--- | :--- | :--- | :--- |
-| 13 | `pbr-physically-based-rendering` | PBR Lighting | `Pending` | |
-| 14 | `shadow-maps` | Shadow Maps | `Pending` | |
-| 15 | `fresnel` | Fresnel Rim | `Pending` | |
-| 16 | `height-fog` | Atmospheric Fog | `Pending` | |
-| 17 | `wind-animation-trunk-branch-leaf` | Wind Animation | `Pending` | |
+| 13 | `pbr-physically-based-rendering` | PBR Lighting | `Verified` | Verified PMREM studio env, energy-conserving Roughness/Metalness, and GPU disposal on unmount |
+| 14 | `shadow-maps` | Shadow Maps | `Verified` | Fixed runtime shadow toggle (`keyLight.castShadow` without stalling `renderer.shadowMap`) + frustum X-Ray |
+| 15 | `fresnel` | Fresnel Rim | `Verified` | Verified GLSL world-normal `pow(1 - max(dot(N, V), 0), uPower)` & raw monochrome X-Ray mask |
+| 16 | `height-fog` | Atmospheric Fog | `Verified` | Added low-lying height-mist strata + eliminated per-frame `THREE.Color` allocations |
+| 17 | `wind-animation-trunk-branch-leaf` | Wind Animation | `Verified` | Verified hierarchical phase-shifted travelling wind waves on trunks, tops, and 72 grass blades |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 
 | # | Concept ID | Title | Status | Notes |
 | :- | :--- | :--- | :--- | :--- |
-| 18 | `spatial-audio-hrtf` | Spatial Audio (HRTF) | `Pending` | |
-| 19 | `occlusion-obstruction` | Audio Occlusion | `Pending` | |
-| 20 | `reverb-zones-convolution-reverb` | Reverb Zones | `Pending` | |
-| 21 | `doppler-effect` | Doppler Effect | `Pending` | |
-| 22 | `adaptive-dynamic-music` | Adaptive Music | `Pending` | |
+| 18 | `spatial-audio-hrtf` | Spatial Audio (HRTF) | `Verified` | Upgraded `PannerNode` position/gain updates to `setTargetAtTime` to prevent drag zipper noise |
+| 19 | `occlusion-obstruction` | Audio Occlusion | `Verified` | Verified wall raycast driving smooth low-pass `BiquadFilterNode` + gain attenuation |
+| 20 | `reverb-zones-convolution-reverb` | Reverb Zones | `Verified` | Cached persistent `ConvolverNode` per room to eliminate audio-graph node leaks on rapid pings |
+| 21 | `doppler-effect` | Doppler Effect | `Verified` | Verified radial-velocity Doppler pitch shift `c / (c + v_radial * intensity)` & wavefront rings |
+| 22 | `adaptive-dynamic-music` | Adaptive Music | `Verified` | Verified 4-stem beat-synced vertical remixing & clean `AudioContext` teardown on unmount |
 
 ## World 05 · Profiler & Systems Lab (5 cards)
 
 | # | Concept ID | Title | Status | Notes |
 | :- | :--- | :--- | :--- | :--- |
-| 23 | `culling-frustum-occlusion-distance-small-object` | Frustum Culling | `Pending` | |
-| 24 | `lod-level-of-detail` | Level of Detail (LOD) | `Pending` | |
-| 25 | `frame-budget` | Frame Budget (16.6ms) | `Pending` | |
-| 26 | `overdraw` | Overdraw Heatmap | `Pending` | |
-| 27 | `telemetry-heatmaps` | Telemetry & Heatmaps | `Pending` | |
+| 23 | `culling-frustum-occlusion-distance-small-object` | Frustum Culling | `Verified` | Upgraded occluder test from 16-step sampling to exact analytical Slab ray-vs-AABB intersection |
+| 24 | `lod-level-of-detail` | Level of Detail (LOD) | `Verified` | Verified `LOD0–LOD2` mesh transitions, projected screen size, and triangle reduction readout |
+| 25 | `frame-budget` | Frame Budget (16.6ms) | `Verified` | Verified 16.6ms/33.3ms budget lines, p99 calculation, and hitch smoothness puck |
+| 26 | `overdraw` | Overdraw Heatmap | `Verified` | Telemetry now computes actual center-pixel overlapping quad depth (`PEAK N×`) |
+| 27 | `telemetry-heatmaps` | Telemetry & Heatmaps | `Verified` | Choke-corridor death spike % now dynamically recomputes as user logs custom deaths |
