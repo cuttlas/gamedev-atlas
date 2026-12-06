@@ -1,4 +1,24 @@
 import {
+  GOLD_FLOOR_Y,
+  GOLD_WORLD_W,
+  GOLD_MAIN_LEDGES,
+  GOLD_ALCOVE_LEDGES,
+  GOLD_NOOK,
+  GOLD_NOOK_WALL,
+  GOLD_NOOK_CAP,
+  GOLD_WALL_A,
+  GOLD_WALL_B,
+  CRUMB_PLATS,
+  CRUMB_WORLD_W,
+  LM_WORLD_W,
+  LM_TERRACES,
+  TEACH_FLOOR_Y,
+  TEACH_WORLD_W,
+  TEACH_PIT,
+  TEACH_CRYSTAL2,
+  TEACH_CRYSTAL3,
+  DIEG_FLOOR_Y,
+  DIEG_WORLD_W,
   SYS_FLOOR_Y,
   SYS_GATE_HOME,
   SYS_WORLD_W,
@@ -183,6 +203,16 @@ export interface SceneDef {
   storyChamber?: boolean;
   /** Terraced courtyard with birds, fireflies and lanterns (Ambient Life). */
   ambientCourtyard?: boolean;
+  /** Multi-layer cavern with a golden main route and two dead-end alcoves (Golden Path). */
+  goldenCavern?: boolean;
+  /** Leaping chasm & vertical ascent with ideal-arc breadcrumbs (Breadcrumbing). */
+  crumbChasm?: boolean;
+  /** Terrace vista toward a towering distant landmark (Landmarks / Weenies). */
+  landmarkVista?: boolean;
+  /** Three-beat tutorial room (Teach by Doing). */
+  teachRoom?: boolean;
+  /** Energy-dash & strike arena with a pip / overcharge UI (Diegetic UI). */
+  diegeticArena?: boolean;
   /** Baseline gravity multiplier for the scene's OFF state (1 = normal; concepts' gravityMult pipelines run on top of it). */
   gravityBase?: number;
 }
@@ -2197,6 +2227,146 @@ export const SCENES_WAVE12: Record<string, SceneDef> = {
 };
 
 Object.assign(SCENES, SCENES_WAVE12);
+
+const WALLS_FOR = (w: number): Platform[] => [
+  { x: -30, y: -400, w: 30, h: 940, kind: 'solid' },
+  { x: w, y: -400, w: 40, h: 940, kind: 'solid' },
+];
+
+export const SCENES_WAVE13: Record<string, SceneDef> = {
+  'golden-path': {
+    id: 'golden-path',
+    worldWidth: GOLD_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 70,
+    spawnY: 360,
+    goldenCavern: true,
+    platforms: [
+      { x: 0, y: GOLD_FLOOR_Y, w: GOLD_WORLD_W, h: 120, kind: 'solid' },
+      ...WALLS_FOR(GOLD_WORLD_W),
+      { ...GOLD_WALL_A, kind: 'solid' },
+      { ...GOLD_WALL_B, kind: 'solid' },
+      ...GOLD_MAIN_LEDGES.map((r): Platform => ({ ...r, kind: 'ledge' })),
+      ...GOLD_ALCOVE_LEDGES.map((r): Platform => ({ ...r, kind: 'ledge' })),
+      { ...GOLD_NOOK, kind: 'solid' },
+      { ...GOLD_NOOK_WALL, kind: 'solid' },
+      { ...GOLD_NOOK_CAP, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · GOLDEN PATH',
+        title: 'THE FORKED CAVERN',
+        hint: 'Find the way out on the far right — side alcoves are dead ends',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  breadcrumbing: {
+    id: 'breadcrumbing',
+    worldWidth: CRUMB_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 100,
+    spawnY: 360,
+    crumbChasm: true,
+    followY: { anchorY: 400, min: -250, max: 40 },
+    platforms: [
+      ...WALLS_FOR(CRUMB_WORLD_W),
+      ...CRUMB_PLATS.map((r): Platform => ({ ...r, kind: 'solid' })),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · BREADCRUMBING',
+        title: 'THE LEAPING CHASM',
+        hint: 'Blind jumps over the pit, then climb — collect the sparks to learn the arc',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'weenies-landmarks-navigation-magnets': {
+    id: 'weenies-landmarks-navigation-magnets',
+    worldWidth: LM_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 70,
+    spawnY: 360,
+    landmarkVista: true,
+    platforms: [...WALLS_FOR(LM_WORLD_W), ...LM_TERRACES.map((r): Platform => ({ ...r, kind: 'solid' }))],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · LANDMARKS',
+        title: 'THE TERRACE VISTA',
+        hint: 'Cross the terraces — head for whatever towers on the horizon',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'teach-by-doing': {
+    id: 'teach-by-doing',
+    worldWidth: TEACH_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 70,
+    spawnY: 360,
+    teachRoom: true,
+    platforms: [
+      { x: 0, y: TEACH_FLOOR_Y, w: TEACH_PIT.x, h: 120, kind: 'solid' },
+      { x: TEACH_PIT.x, y: TEACH_FLOOR_Y + 44, w: TEACH_PIT.w, h: 80, kind: 'solid' },
+      { x: TEACH_PIT.x + TEACH_PIT.w, y: TEACH_FLOOR_Y, w: TEACH_WORLD_W - TEACH_PIT.x - TEACH_PIT.w, h: 120, kind: 'solid' },
+      ...WALLS_FOR(TEACH_WORLD_W),
+      { x: TEACH_CRYSTAL2.x, y: TEACH_CRYSTAL2.y, w: TEACH_CRYSTAL2.w, h: TEACH_CRYSTAL2.h, kind: 'solid', role: 'barrier', hp: TEACH_CRYSTAL2.hp, maxHp: TEACH_CRYSTAL2.hp },
+      { x: TEACH_CRYSTAL3.x, y: TEACH_CRYSTAL3.y, w: TEACH_CRYSTAL3.w, h: TEACH_CRYSTAL3.h, kind: 'solid', role: 'barrier', hp: TEACH_CRYSTAL3.hp, maxHp: TEACH_CRYSTAL3.hp },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · TEACH BY DOING',
+        title: 'THE THREE-BEAT TEMPLE',
+        hint: 'Walk right — Jump (Space) and Strike (J / Z) are learned by playing',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'diegetic-ui': {
+    id: 'diegetic-ui',
+    worldWidth: DIEG_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 120,
+    spawnY: 360,
+    diegeticArena: true,
+    platforms: [
+      { x: 0, y: DIEG_FLOOR_Y, w: DIEG_WORLD_W, h: 120, kind: 'solid' },
+      ...WALLS_FOR(DIEG_WORLD_W),
+      { x: 480, y: 330, w: 170, h: 16, kind: 'ledge' },
+      { x: 1180, y: 320, w: 190, h: 16, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · DIEGETIC UI',
+        title: 'THE ENERGY ARENA',
+        hint: 'Strike (J / Z) costs a pip · air-dash with Jump · keep an eye on your energy',
+      },
+    ],
+    createCrates: () => [makeCrate(1, 860, 382, 2), makeCrate(2, 904, 382, 2), makeCrate(3, 1500, 382, 2)],
+    createDummy: () => makeDummy(1020, 356),
+  },
+};
+
+Object.assign(SCENES, SCENES_WAVE13);
 
 export function getScene(sceneId: string): SceneDef {
   return SCENES[sceneId] ?? SCENES.sandbox;

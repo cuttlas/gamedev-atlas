@@ -2268,6 +2268,156 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <polygon points="78,20 142,20 150,28 150,44 142,52 78,52 70,44 70,28" fill={accent} opacity="0.35" stroke={accent} strokeWidth="1.4" />
         </svg>
       )}
+
+      {/* Wave 13 · World 01 */}
+      {conceptId === 'golden-path' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 26 54 L 84 54 L 106 38 L 194 38" fill="none" stroke={accent} strokeWidth="3" />
+          <path d="M 84 54 L 116 58 L 154 58" fill="none" stroke="#3a3a4a" strokeWidth="1.6" strokeDasharray="3 2" />
+          <circle cx="194" cy="38" r="6" fill="#facc15" />
+        </svg>
+      )}
+
+      {conceptId === 'breadcrumbing' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="24" y="48" width="44" height="10" fill="#23222b" stroke="#3a3a4a" strokeWidth="1.4" />
+          <rect x="152" y="48" width="44" height="10" fill="#23222b" stroke="#3a3a4a" strokeWidth="1.4" />
+          {[0, 1, 2, 3, 4].map((i) => {
+            const x = 68 + i * 21;
+            const y = 42 - Math.sin((i / 4) * Math.PI) * 24;
+            return <circle key={i} cx={x} cy={y} r="4" fill={accent} />;
+          })}
+        </svg>
+      )}
+
+      {conceptId === 'weenies-landmarks-navigation-magnets' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="24" y1="58" x2="196" y2="58" stroke="#3a3a4a" strokeWidth="2" />
+          <polygon points="154,58 164,12 174,58" fill={accent} opacity="0.85" />
+          <circle cx="164" cy="12" r="5" fill="#ffffff" />
+          <line x1="44" y1="48" x2="160" y2="16" stroke={accent} strokeWidth="1.4" strokeDasharray="4 3" />
+          <rect x="38" y="44" width="10" height="14" fill="#f4f2ee" />
+        </svg>
+      )}
+
+      {conceptId === 'teach-by-doing' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="42" width="44" height="16" fill={accent} opacity="0.35" stroke={accent} strokeWidth="1.4" />
+          <rect x="88" y="32" width="44" height="26" fill={accent} opacity="0.6" stroke={accent} strokeWidth="1.4" />
+          <rect x="150" y="20" width="44" height="38" fill={accent} opacity="0.9" stroke="#ffffff" strokeWidth="1.4" />
+        </svg>
+      )}
+
+      {conceptId === 'diegetic-ui' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="94" y="18" width="24" height="36" fill="#f4f2ee" />
+          {[0, 1, 2, 3].map((i) => (
+            <rect key={i} x="122" y={20 + i * 8} width="6" height="5" fill={i < 3 ? '#22c55e' : '#3a3a4a'} />
+          ))}
+          <circle cx="106" cy="36" r="24" fill="none" stroke={accent} strokeWidth="1.4" strokeDasharray="4 3" />
+        </svg>
+      )}
+
+      {/* Wave 13 · World 02 */}
+      {conceptId === 'floating-point-determinism' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="18" width="164" height="14" fill="#1c1c24" stroke="#ef4444" strokeWidth="1.4" />
+          <rect x="172" y="18" width="20" height="14" fill="#ef4444" />
+          <rect x="28" y="40" width="164" height="14" fill="#1c1c24" stroke={accent} strokeWidth="1.6" />
+          <rect x="28" y="40" width="164" height="14" fill={accent} opacity="0.3" />
+        </svg>
+      )}
+
+      {conceptId === 'large-world-coordinates-origin-rebasing' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="26" y1="36" x2="194" y2="36" stroke="#3a3a4a" strokeWidth="1.4" />
+          <line x1="110" y1="10" x2="110" y2="62" stroke="#3a3a4a" strokeWidth="1.4" />
+          <circle cx="110" cy="36" r="14" fill={accent} opacity="0.22" stroke={accent} strokeWidth="1.8" />
+          <circle cx="110" cy="36" r="4" fill="#ffffff" />
+          <circle cx="172" cy="24" r="3" fill="#9896a0" />
+        </svg>
+      )}
+
+      {conceptId === 'linearizability' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="32" y1="20" x2="116" y2="20" stroke={accent} strokeWidth="3" />
+          <circle cx="84" cy="20" r="4.5" fill="#22c55e" />
+          <line x1="78" y1="36" x2="156" y2="36" stroke={accent} strokeWidth="3" />
+          <circle cx="118" cy="36" r="4.5" fill="#22c55e" />
+          <line x1="128" y1="52" x2="190" y2="52" stroke={accent} strokeWidth="3" />
+          <circle cx="154" cy="52" r="4.5" fill="#22c55e" />
+        </svg>
+      )}
+
+      {conceptId === 'fuzzing' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((c) =>
+            [0, 1, 2].map((r) => (
+              <rect
+                key={`${c}-${r}`}
+                x={30 + c * 20}
+                y={14 + r * 16}
+                width="16"
+                height="12"
+                fill={c === 5 && r === 1 ? '#ef4444' : (c + r) % 3 === 0 ? '#22c55e' : '#1c1c24'}
+                stroke="#3a3a4a"
+                strokeWidth="1"
+              />
+            ))
+          )}
+        </svg>
+      )}
+
+      {conceptId === 'property-based-testing' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="16" width="168" height="10" fill={accent} opacity="0.35" stroke={accent} strokeWidth="1.2" />
+          <rect x="54" y="31" width="112" height="10" fill={accent} opacity="0.6" stroke={accent} strokeWidth="1.2" />
+          <rect x="88" y="46" width="44" height="10" fill="#ef4444" stroke="#ffffff" strokeWidth="1.4" />
+        </svg>
+      )}
+
+      {/* Wave 13 · World 03 */}
+      {conceptId === 'mip-mapping' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="12" width="48" height="48" fill="#ef4444" opacity="0.85" />
+          <rect x="86" y="24" width="36" height="36" fill="#f59e0b" opacity="0.85" />
+          <rect x="132" y="36" width="24" height="24" fill="#22c55e" opacity="0.85" />
+          <rect x="166" y="44" width="16" height="16" fill="#38bdf8" opacity="0.85" />
+        </svg>
+      )}
+
+      {conceptId === 'anisotropic-filtering' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="28,58 92,14 128,14 192,58" fill="#1c1c24" stroke={accent} strokeWidth="1.6" />
+          <line x1="60" y1="36" x2="160" y2="36" stroke={accent} strokeWidth="1.4" />
+          <line x1="44" y1="47" x2="176" y2="47" stroke={accent} strokeWidth="1.4" />
+          <line x1="78" y1="24" x2="142" y2="24" stroke="#ffffff" strokeWidth="1.4" />
+        </svg>
+      )}
+
+      {conceptId === 'aerial-perspective' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="24,60 76,22 132,60" fill={accent} opacity="0.25" />
+          <polygon points="68,60 134,18 196,60" fill={accent} opacity="0.5" />
+          <polygon points="24,60 58,36 106,60 154,32 196,60" fill="#131318" stroke={accent} strokeWidth="1.2" />
+        </svg>
+      )}
+
+      {conceptId === 'volumetric-clouds' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="84" cy="38" r="16" fill="#f4f2ee" opacity="0.85" />
+          <circle cx="110" cy="32" r="20" fill="#ffffff" />
+          <circle cx="138" cy="38" r="15" fill="#f4f2ee" opacity="0.85" />
+          <rect x="76" y="38" width="70" height="16" fill={accent} opacity="0.35" />
+        </svg>
+      )}
+
+      {conceptId === 'snow-dust-accumulation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="40,56 76,20 144,20 180,56" fill="#23222b" stroke="#3a3a4a" strokeWidth="1.5" />
+          <path d="M 70 26 Q 94 14 114 22 Q 134 14 150 26 L 144 30 L 76 30 Z" fill="#ffffff" />
+        </svg>
+      )}
     </div>
   );
 };

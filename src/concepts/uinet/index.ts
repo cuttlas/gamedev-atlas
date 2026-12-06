@@ -1583,6 +1583,159 @@ export const BUILT_UINET_CONCEPTS: UiNetConceptModule[] = [
         'Make multi-step state changes atomic: write intent to a transaction log or staging copy, apply all steps against it, commit with a single atomic swap, and on crash or error roll back to the pre-transaction state. Assert that total value is conserved before and after.',
     },
   },
+  {
+    id: 'floating-point-determinism',
+    shortName: 'Float Determinism',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'speed',
+        label: 'Simulation Speed',
+        min: 0.5,
+        max: 6,
+        step: 0.5,
+        defaultValue: 2,
+        unit: '×',
+        format: (v) => `${v.toFixed(1)}×`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: two machines run the same 600-tick billiard simulation with the same code and inputs. They start identical, drift apart by a single bit, and within seconds the balls are in completely different places: DESYNC. ON: both machines stay bit-for-bit identical for every tick, forever, with 0 ULP of drift.',
+      whyItWorks:
+        'IEEE-754 float32 add, multiply and sqrt are exact-rounded, but compilers and CPUs are free to fuse a*b+c into one FMA (one rounding instead of two) and libm sin/cos may differ in the last bit. A collision-heavy simulation is chaotic, so a 1-ULP difference grows roughly exponentially. Fixed-point Q16.16 integer math (with a baked trig lookup table) is exact and identical on every CPU, so lockstep and replay stay in sync.',
+      tryThis:
+        'Watch the OFF run: balls start identical, then the red ghost lines appear in X-Ray as the 1-ULP gap explodes. Raise Simulation Speed to hit DESYNC sooner, then turn the concept ON and press RESET: drift stays at 0.000 px and the bit rows never light up red.',
+      examples: ['Deterministic lockstep RTS (StarCraft, Age of Empires)', 'Rollback fighting games (GGPO)', 'Factorio and Dwarf Fortress save/replay', 'Fixed-point physics in Photon Quantum'],
+      promptTip:
+        'Make the gameplay simulation cross-platform deterministic: replace float math with Q16.16 or Q32.32 fixed-point (or a soft-float library), use lookup tables for trig, never use FMA or fast-math flags, avoid hash-map iteration order, and checksum the world state every N ticks to detect desync.',
+    },
+  },
+  {
+    id: 'large-world-coordinates-origin-rebasing',
+    shortName: 'Origin Rebasing',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'dist',
+        label: 'Distance from Origin',
+        min: 1,
+        max: 7,
+        step: 0.001,
+        defaultValue: 6.602,
+        unit: 'm',
+        format: (v) => {
+          const x = Math.pow(10, v);
+          const digit = Math.pow(10, Math.floor(Math.log10(x)) - 2);
+          return `${Math.max(10, Math.round(x / digit) * digit).toLocaleString('en-US')} m`;
+        },
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: at thousands of kilometres from (0,0) the spacecraft hull warps, the orbit path turns into stair-steps, and the whole view snaps in chunky jumps. ON: the same ship at the same distance glides perfectly smoothly, because the world quietly re-centres on the camera.',
+      whyItWorks:
+        'A float32 has only 24 significant bits. The farther a number is from zero, the more of those bits go to the whole-metre part and the fewer remain for the fraction: at about 4,000 km the spacing between representable values is 0.25 m, at 10,000 km it is 1 m. Floating-origin rebasing keeps positions in float64 on the CPU, subtracts a nearby origin (localPos = worldPos - origin), and only then rounds to float32, so the camera always sits near (0,0) where float32 is accurate to micrometres.',
+      tryThis:
+        'Drag Distance from Origin up to 10,000,000 m with the concept OFF and watch the ship distort, then slide it down toward 10 m and see the jitter vanish. Turn the concept ON at the maximum distance: smooth again, and X-Ray shows the origin shift counter ticking up.',
+      examples: ['Kerbal Space Program (floating origin)', 'Space Engineers and Star Citizen (64-bit coordinates)', 'Unreal Engine 5 Large World Coordinates', 'Microsoft Flight Simulator'],
+      promptTip:
+        'Support huge worlds: store authoritative positions in float64 (or integer sector + local offset), render in camera-relative float32 by subtracting the origin on the CPU first, and shift the floating origin whenever the camera moves more than a threshold away from it, offsetting all live objects together.',
+    },
+  },
+  {
+    id: 'linearizability',
+    shortName: 'Linearizability',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'overlap',
+        label: 'Clock Overlap',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 35,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: P2 reads x = 2, and then, strictly later in real time, P3 reads x = 1. Time went backwards. ON: once any client has seen x = 2, every read that begins afterwards sees 2 or newer, as if one global register had been updated at a single instant.',
+      whyItWorks:
+        'A history is linearizable if every operation can be given a single linearization point somewhere between its invocation and its response, so that the points form a legal sequential history and respect real-time order (if A finished before B started, A comes first). Reads served from lagging replicas break this guarantee. Consensus or leader-ordered reads restore it. Operations that overlap in time may legally be ordered either way, which is why a wide Clock Overlap can hide the bug.',
+      tryThis:
+        'Press RUN SCENARIO with the concept OFF and watch the red stale read appear on P3. Raise Clock Overlap to near 100% and see the history become legal again because the calls overlap. Turn the concept ON and press RE-SHUFFLE a few times: it stays LINEARIZABLE. Enable X-Ray for the green linearization points.',
+      examples: ['etcd and ZooKeeper (linearizable reads)', 'Google Spanner (external consistency)', 'Redis single-node and CockroachDB', 'Shared match state such as "who holds the flag"'],
+      promptTip:
+        'Make shared match state linearizable: route writes and reads through a single leader or a consensus group (Raft/Paxos), use read-index or leases so reads cannot be stale, and record operation histories in tests, then check them with a linearizability checker such as Jepsen Knossos or Porcupine.',
+    },
+  },
+  {
+    id: 'fuzzing',
+    shortName: 'Fuzzing',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'rate',
+        label: 'Mutation Rate',
+        min: 50,
+        max: 500,
+        step: 10,
+        defaultValue: 220,
+        unit: '/s',
+        format: (v) => `${Math.round(v)}/s`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: four hand-written test packets all pass, a perfect green wall, while three nasty crashes sit undetected in the decoder. ON: the fuzzer mutates packets hundreds of times a second, branch coverage climbs from 22% toward 96%, and the three crashes are found and reduced to tiny reproducers.',
+      whyItWorks:
+        'A coverage-guided fuzzer instruments the code under test, mutates inputs (bit flips, interesting integers, NaN bit patterns, splices) and keeps any input that reaches a branch never seen before. That feedback loop steers it deep into the parser far faster than random bytes. When an input crashes the target, a minimiser removes bytes while the same crash still reproduces. Hand-written examples only test the paths their author imagined.',
+      tryThis:
+        'With the concept OFF run the 4 manual tests and note the 22% coverage and 0 crashes. Turn it ON: watch the coverage bar climb, then enable X-Ray to see the 64-branch heatmap light up and flash white-red when a crash site fires. Raise Mutation Rate to find them sooner.',
+      examples: ['AFL++ and libFuzzer', 'Google OSS-Fuzz', 'Game server packet parsers and save-file loaders', 'Console certification robustness tests'],
+      promptTip:
+        'Add a coverage-guided fuzz target for the network packet decoder: feed arbitrary bytes into decode(), seed the corpus with valid packets, add a dictionary of interesting values (NaN, 0, 255, field magic numbers), run under sanitizers, and fail CI on any crash, hang or assertion with the minimised input saved as a regression test.',
+    },
+  },
+  {
+    id: 'property-based-testing',
+    shortName: 'Property Tests',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'seeds',
+        label: 'Seeds per Run',
+        min: 100,
+        max: 2000,
+        step: 100,
+        defaultValue: 1000,
+        unit: '',
+        format: (v) => `${Math.round(v).toLocaleString('en-US')}`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: three hand-picked examples pass while a negative-quantity trade exploit sits in the engine. ON: random operation sequences find a violated invariant within a few seeds, and the failing trace is automatically shrunk from dozens of operations to a two-step counterexample you can read at a glance.',
+      whyItWorks:
+        'Property-based testing states universal invariants (gold is conserved, item counts never go negative, decode(encode(x)) == x) and checks them against many randomly generated operation sequences, including inputs no human would write. When one fails, shrinking repeatedly deletes operations and simplifies arguments while the failure persists, converging on a minimal reproducer.',
+      tryThis:
+        'Leave BUG INJECTED on and run the 3 unit tests with the concept OFF: all green. Turn the concept ON and watch the seed counter stop at the first failure, then enable X-Ray to watch the staircase shrink to the minimal Spawn(B), Trade(A to B, -1, Sword) pair. Toggle the bug OFF to see 1000 seeds pass cleanly.',
+      examples: ['QuickCheck (Haskell) and Hypothesis (Python)', 'fast-check (TypeScript)', 'Jepsen-style randomised testing', 'Economy and trading-system invariants in MMOs'],
+      promptTip:
+        'Write property-based tests for the inventory and economy engine: generate random operation sequences with a fast-check arbitrary, assert conservation of total gold, non-negative item counts and encode/decode round-trips after every step, and let the library shrink failures to a minimal counterexample.',
+    },
+  },
 ];
 
 export const BUILT_UINET_MAP = new Map<string, UiNetConceptModule>(

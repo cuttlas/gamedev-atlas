@@ -1,5 +1,30 @@
 import { soundEngine } from '../../engine/audio';
 import {
+  CRUMB_JUMPS,
+  CRUMB_PLATS,
+  CRUMB_POINTS,
+  DIEG_CORNER,
+  DIEG_MAX_PIPS,
+  GOLD_ALCOVE_A,
+  GOLD_EXIT,
+  GOLD_PATH,
+  LM_CITADEL_X,
+  LM_DOOR_H,
+  LM_HORIZON_Y,
+  LM_PX_PER_M,
+  LM_SPIRE_REAL_H,
+  LM_WALLS,
+  TEACH_HAZ_GAP,
+  TEACH_PIT,
+  TEACH_CRYSTAL3,
+  crumbArcY,
+  lmFloorAt,
+  type CrumbState,
+  type DiegeticState,
+  type GoldBranch,
+  type GoldenState,
+  type LandmarkState,
+  type TeachState,
   AMB_LANTERN_L,
   AMB_MAX_BIRDS,
   AMB_MAX_FAR,
@@ -2672,4 +2697,273 @@ export function stepAmbient(st: AmbientState, a: { dt: number; time: number; on:
   }
   st.swaying = swaying;
   return { startles };
+}
+
+
+// ───────────────────────── Wave 13 ─────────────────────────
+
+// ── Golden Path ──
+
+export function createGolden(): GoldenState {
+  return { on: false, contrast: 1, alignment: 0, pathDist: 0, nearX: 0, nearY: 0, onPathT: 0, totalT: 0, branch: 'MAIN', goals: 0, goalFlash: 0, resetTimer: 0, reached: false };
+}
+
+/** Nearest point on the golden polyline to (x, y). */
+export function goldNearest(x: number, y: number): { d: number; x: number; y: number } {
+  let best = { d: Infinity, x: 0, y: 0 };
+  for (let i = 0; i < GOLD_PATH.length - 1; i++) {
+    const a = GOLD_PATH[i];
+    const b = GOLD_PATH[i + 1];
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const t = w12Clamp(((x - a.x) * abx + (y - a.y) * aby) / (abx * abx + aby * aby), 0, 1);
+    const qx = a.x + abx * t;
+    const qy = a.y + aby * t;
+    const d = Math.hypot(x - qx, y - qy);
+    if (d < best.d) best = { d, x: qx, y: qy };
+  }
+  return best;
+}
+
+export function stepGolden(st: GoldenState, a: { dt: number; on: boolean; contrast: number; p: PlayerState }): { goal: boolean } {
+  const { p, dt } = a;
+  st.on = a.on;
+  st.contrast = a.contrast;
+  st.goalFlash = Math.max(0, st.goalFlash - dt * 1.4);
+  const fx = p.x + p.w / 2;
+  const fy = p.y + p.h;
+  const n = goldNearest(fx, fy - 4);
+  st.pathDist = n.d;
+  st.nearX = n.x;
+  st.nearY = n.y;
+  st.alignment = w12Clamp(1 - n.d / 130, 0, 1);
+  const inA = fx > GOLD_ALCOVE_A.x && fx < GOLD_ALCOVE_A.x + GOLD_ALCOVE_A.w && fy >= 400;
+  const inB = fx > 1330 && fx < 1800 && fy < 390;
+  let branch: GoldBranch = 'OFF-PATH';
+  if (inA) branch = 'ALCOVE A';
+  else if (inB) branch = 'ALCOVE B';
+  else if (n.d < 80) branch = 'MAIN';
+  st.branch = branch;
+  if (!st.reached) {
+    st.totalT += dt;
+    if (branch === 'MAIN') st.onPathT += dt;
+  }
+  let goal = false;
+  const g = GOLD_EXIT;
+  if (!st.reached && fx > g.x + 20 && fx < g.x + g.w && fy > g.y) {
+    st.reached = true;
+    st.goals += 1;
+    st.goalFlash = 1;
+    st.resetTimer = 2.6;
+    goal = true;
+  }
+  return { goal };
+}
+
+// ── Breadcrumbing ──
+
+export function createCrumbs(): CrumbState {
+  const n = CRUMB_POINTS.length;
+  return {
+    on: false,
+    density: 1,
+    active: new Array(n).fill(false),
+    got: new Array(n).fill(false),
+    pop: new Array(n).fill(0),
+    total: 0,
+    collected: 0,
+    falls: 0,
+    confidence: -1,
+    jump: -1,
+    devSum: 0,
+    devN: 0,
+    plat: 0,
+    prevGrounded: true,
+    combo: 0,
+    lastGrab: -9,
+    summit: false,
+  };
+}
+
+/** Which breadcrumbs of a jump's `count` exist at a density (evenly thinned). */
+export function crumbKept(k: number, density: number): boolean {
+  return Math.floor((k + 1) * density + 1e-9) > Math.floor(k * density + 1e-9);
+}
+
+export function stepCrumbs(st: CrumbState, a: { dt: number; time: number; on: boolean; density: number; p: PlayerState }): { grabbed: { x: number; y: number; combo: number }[]; summit: boolean } {
+  const { p, dt } = a;
+  st.on = a.on;
+  st.density = a.density;
+  let total = 0;
+  let collected = 0;
+  for (let i = 0; i < CRUMB_POINTS.length; i++) {
+    const act = a.on && crumbKept(CRUMB_POINTS[i].k, a.density);
+    st.active[i] = act;
+    if (act) {
+      total += 1;
+      if (st.got[i]) collected += 1;
+    }
+    st.pop[i] = Math.max(0, st.pop[i] - dt * 3.2);
+  }
+  st.total = total;
+  st.collected = collected;
+  const cx = p.x + p.w / 2;
+  const feet = p.y + p.h;
+  // Platform tracking + arc-match scoring
+  if (p.grounded) {
+    let k = -1;
+    for (let i = 0; i < CRUMB_PLATS.length; i++) {
+      const pl = CRUMB_PLATS[i];
+      if (Math.abs(feet - pl.y) < 3 && cx > pl.x - 6 && cx < pl.x + pl.w + 6) k = i;
+    }
+    if (k >= 0 && k !== st.plat) {
+      st.plat = k;
+      for (let i = 0; i < CRUMB_POINTS.length; i++) if (CRUMB_POINTS[i].jump >= k) st.got[i] = false;
+    }
+    if (!st.prevGrounded && st.devN > 6) {
+      st.confidence = w12Clamp(1 - st.devSum / st.devN / 34, 0, 1);
+    }
+    st.devSum = 0;
+    st.devN = 0;
+    st.jump = -1;
+  } else {
+    if (st.prevGrounded && st.plat < CRUMB_JUMPS.length) st.jump = st.plat;
+    if (st.jump >= 0) {
+      const j = CRUMB_JUMPS[st.jump];
+      const yi = crumbArcY(j, cx);
+      if (yi !== null) {
+        st.devSum += Math.min(80, Math.abs(feet - yi));
+        st.devN += 1;
+      }
+    }
+  }
+  st.prevGrounded = p.grounded;
+  const grabbed: { x: number; y: number; combo: number }[] = [];
+  if (a.on) {
+    const py = p.y + p.h / 2;
+    for (let i = 0; i < CRUMB_POINTS.length; i++) {
+      if (!st.active[i] || st.got[i]) continue;
+      const c = CRUMB_POINTS[i];
+      if (Math.hypot(c.x - cx, c.y - py) < 24) {
+        st.got[i] = true;
+        st.pop[i] = 1;
+        st.combo = a.time - st.lastGrab < 0.4 ? st.combo + 1 : 1;
+        st.lastGrab = a.time;
+        grabbed.push({ x: c.x, y: c.y, combo: st.combo });
+      }
+    }
+  }
+  let summit = false;
+  if (!st.summit && st.plat === CRUMB_PLATS.length - 1) {
+    st.summit = true;
+    summit = true;
+  }
+  return { grabbed, summit };
+}
+
+// ── Landmarks ──
+
+export function createLandmark(): LandmarkState {
+  return { on: false, scale: 1.1, distM: 0, clear: true, angDeg: 0, spireX: 0, spireTopY: 0, spireH: 0, blocker: -1 };
+}
+
+/** Citadel angular prominence (deg) from the player's true distance — also drives the drawn size. */
+export function lmAngle(distPx: number, scale: number): number {
+  return (Math.atan2(LM_SPIRE_REAL_H * scale, distPx + 300) * 180) / Math.PI;
+}
+export const lmDrawH = (angDeg: number) => Math.min(430, 8.2 * angDeg);
+
+/** Where the spire is drawn in world space for a camera at camX (screen-locked, very slow parallax). */
+export function lmSpireAnchor(camX: number, viewW: number) {
+  return camX + viewW * 0.86 - camX * 0.03;
+}
+
+/** Segment-vs-wall test: ray from (ex, ey) to (tx, ty). Returns the blocking wall index or -1. */
+export function lmRayBlocker(ex: number, ey: number, tx: number, ty: number): number {
+  for (let i = 0; i < LM_WALLS.length; i++) {
+    const w = LM_WALLS[i];
+    if (w.x + w.w < ex || w.x > tx) continue;
+    const xa = Math.max(w.x, ex);
+    const xb = w.x + w.w;
+    const slope = (ty - ey) / (tx - ex || 1);
+    const ya = ey + slope * (xa - ex);
+    const yb = ey + slope * (xb - ex);
+    const floor = lmFloorAt(w.x);
+    const inWin = (y: number) => y > w.winY0 && y < w.winY1;
+    const inDoor = (y: number) => y > floor - LM_DOOR_H && y < floor;
+    const open = (inWin(ya) && inWin(yb)) || (inDoor(ya) && inDoor(yb));
+    // the wall is solid from the sky down to the terrace floor, apart from the window and the doorway
+    if (!open) return i;
+  }
+  return -1;
+}
+
+export function stepLandmark(st: LandmarkState, a: { on: boolean; scale: number; p: PlayerState; camX: number; viewW: number }) {
+  const { p } = a;
+  st.on = a.on;
+  st.scale = a.scale;
+  const cx = p.x + p.w / 2;
+  const distPx = Math.max(0, LM_CITADEL_X - cx);
+  st.distM = distPx / LM_PX_PER_M;
+  st.angDeg = lmAngle(distPx, a.scale);
+  st.spireH = lmDrawH(st.angDeg);
+  st.spireX = lmSpireAnchor(a.camX, a.viewW);
+  st.spireTopY = LM_HORIZON_Y - st.spireH + 12;
+  if (!a.on) {
+    st.clear = true;
+    st.blocker = -1;
+    return;
+  }
+  const ex = cx;
+  const ey = p.y + 8;
+  st.blocker = st.spireX > ex ? lmRayBlocker(ex, ey, st.spireX, st.spireTopY) : -1;
+  st.clear = st.blocker < 0;
+}
+
+// ── Teach by Doing ──
+
+export function createTeach(): TeachState {
+  return { on: false, scaffold: 1, modalDismissed: false, modalOpen: true, mastered: [false, false, false], checkpoint: 70, hazX0: 0, hazW: 44, deaths: 0, flash: 0, masterFlash: [0, 0, 0] };
+}
+
+export const teachHazW = (s: number) => 44 + (1 - s) * 90;
+export const teachHazX0 = (s: number) => TEACH_CRYSTAL3.x - TEACH_HAZ_GAP - teachHazW(s);
+
+export function stepTeach(st: TeachState, a: { dt: number; on: boolean; scaffoldParam: number; cx: number; feet: number; grounded: boolean; crystal2Broken: boolean; crystal3Broken: boolean }): { mastered: number } {
+  st.on = a.on;
+  st.scaffold = a.on ? a.scaffoldParam : 0;
+  st.modalOpen = !a.on && !st.modalDismissed;
+  st.hazW = teachHazW(st.scaffold);
+  st.hazX0 = teachHazX0(st.scaffold);
+  st.flash = Math.max(0, st.flash - a.dt * 2);
+  for (let i = 0; i < 3; i++) st.masterFlash[i] = Math.max(0, st.masterFlash[i] - a.dt * 1.2);
+  if (a.cx > 740 && st.checkpoint < 740) st.checkpoint = 740;
+  if (a.cx > 1160 && st.checkpoint < 1160) st.checkpoint = 1160;
+  let newly = 0;
+  const m = (i: 0 | 1 | 2, ok: boolean) => {
+    if (ok && !st.mastered[i]) {
+      st.mastered[i] = true;
+      st.masterFlash[i] = 1;
+      newly = i + 1;
+    }
+  };
+  m(0, a.grounded && a.cx > TEACH_PIT.x + TEACH_PIT.w + 24 && a.feet <= 421);
+  m(1, a.crystal2Broken);
+  m(2, a.crystal3Broken && a.cx > TEACH_CRYSTAL3.x + 60 && a.grounded);
+  return { mastered: newly };
+}
+
+// ── Diegetic UI ──
+
+export function createDiegetic(): DiegeticState {
+  return { on: false, glow: 1, pips: DIEG_MAX_PIPS, overcharge: 0, dashT: 0, dashVx: 0, dashCd: 0, prevAtk: 0, strikes: 0, dashes: 0, shocks: 0, shockT: 0, dry: 0, eyeTravel: 0, regenFlash: 0, dummyHits: 0 };
+}
+
+export const DIEG_REGEN_S = 1.15;
+
+/** Straight-line eye shift (view px) from the hero to the corner HUD. */
+export function dieEyeShift(p: PlayerState, camX: number, camY: number): number {
+  const hx = p.x + p.w / 2 - camX;
+  const hy = p.y + p.h / 2 - camY;
+  return Math.hypot(hx - DIEG_CORNER.x, hy - DIEG_CORNER.y);
 }

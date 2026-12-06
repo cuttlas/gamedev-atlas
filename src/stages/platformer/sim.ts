@@ -1,5 +1,19 @@
 import { soundEngine } from '../../engine/audio';
 import type { PedalConfig, SimInput } from '../../engine/types';
+import { DIEG_MAX_PIPS, GOLD_EXIT, TEACH_PIT } from './api';
+import {
+  DIEG_REGEN_S,
+  createCrumbs,
+  createDiegetic,
+  createGolden,
+  createLandmark,
+  createTeach,
+  dieEyeShift,
+  stepCrumbs,
+  stepGolden,
+  stepLandmark,
+  stepTeach,
+} from './studies';
 import {
   AIM,
   AIM_DRONE_COUNT,
@@ -412,6 +426,11 @@ export class PlatformerSim {
       toybox: this.scene.toyboxArena ? createToybox() : null,
       story: this.scene.storyChamber ? createStory() : null,
       ambient: this.scene.ambientCourtyard ? createAmbient() : null,
+      golden: this.scene.goldenCavern ? createGolden() : null,
+      crumbs: this.scene.crumbChasm ? createCrumbs() : null,
+      landmark: this.scene.landmarkVista ? createLandmark() : null,
+      teach: this.scene.teachRoom ? createTeach() : null,
+      diegetic: this.scene.diegeticArena ? createDiegetic() : null,
       camera: {
         x: 0,
         y: 0,
@@ -610,6 +629,7 @@ export class PlatformerSim {
     p.attackAge = ATTACK_IDLE_AGE;
     p.tanSpeed = 0;
     p.onTerrain = false;
+    if (this.world.crumbs && !burst) this.world.crumbs.falls += 1;
     const mom = this.world.momentum;
     if (mom) {
       mom.falls += 1;
@@ -713,6 +733,22 @@ export class PlatformerSim {
     if (frozen) {
       this.updateCamera(viewportWidth);
       return;
+    }
+
+    // Teach by Doing OFF: the wall-of-text modal blocks the whole sim until it is dismissed
+    const tch = this.world.teach;
+    if (tch) {
+      const tOn = this.sceneConceptParams('teach-by-doing') !== null;
+      tch.on = tOn;
+      tch.modalOpen = !tOn && !tch.modalDismissed;
+      if (tch.modalOpen) {
+        if (input.jumpJustPressed || input.attackJustPressed) {
+          tch.modalDismissed = true;
+          tch.modalOpen = false;
+        }
+        this.updateCamera(viewportWidth);
+        return;
+      }
     }
 
     // Scripted platforms advance only while the sim is running (hitstop freezes them too)
@@ -1175,6 +1211,11 @@ export class PlatformerSim {
     this.updateToybox(dt);
     this.updateStory(dt);
     this.updateAmbient(dt);
+    this.updateGolden(dt);
+    this.updateCrumbs(dt);
+    this.updateLandmark();
+    this.updateTeach(dt);
+    this.updateDiegetic(dt, input);
 
     for (const crate of this.world.crates) {
       if (crate.hitFlash > 0) crate.hitFlash = Math.max(0, crate.hitFlash - dt);
@@ -2457,6 +2498,184 @@ export class PlatformerSim {
     const density = Math.max(0, Math.min(2, this.paramOf('ambient-life', 'density', 100) / 100));
     const r = stepAmbient(am, { dt, time: this.world.time, on, density, p: this.world.player });
     if (r.startles.length > 0 && this.playAudio) soundEngine.playJump(3.2, 0.05);
+  }
+
+  /** Golden Path: route alignment, branch tracking and the exit (the cavern resets a moment after you reach it). */
+  private updateGolden(dt: number) {
+    const g = this.world.golden;
+    if (!g) return;
+    const p = this.world.player;
+    const on = this.sceneConceptParams('golden-path') !== null;
+    const contrast = Math.max(0, Math.min(1, this.paramOf('golden-path', 'contrast', 100) / 100));
+    const r = stepGolden(g, { dt, on, contrast, p });
+    if (r.goal) {
+      this.fountain(GOLD_EXIT.x + GOLD_EXIT.w / 2, GOLD_EXIT.y + 20, '#FDE68A', 26, 1);
+      if (this.playAudio) playFanfare(on ? 5 : 3);
+    }
+    if (g.reached) {
+      g.resetTimer -= dt;
+      if (g.resetTimer <= 0) {
+        g.reached = false;
+        g.onPathT = 0;
+        g.totalT = 0;
+        p.x = this.scene.spawnX;
+        p.y = this.scene.spawnY;
+        p.vx = 0;
+        p.vy = 0;
+        p.grounded = false;
+      }
+    }
+  }
+
+  /** Breadcrumbing: spark pickups along the ideal jump arcs + arc-match scoring. */
+  private updateCrumbs(dt: number) {
+    const cr = this.world.crumbs;
+    if (!cr) return;
+    const p = this.world.player;
+    const on = this.sceneConceptParams('breadcrumbing') !== null;
+    const density = Math.max(0, Math.min(1, this.paramOf('breadcrumbing', 'density', 100) / 100));
+    const r = stepCrumbs(cr, { dt, time: this.world.time, on, density, p });
+    for (const g of r.grabbed) {
+      this.spawnParticles(g.x, g.y, '#FDE68A', 5, 110);
+      if (this.playAudio) soundEngine.playJump(1.5 + 0.12 * Math.min(8, g.combo), 0.05);
+    }
+    if (r.summit) {
+      this.fountain(p.x + p.w / 2, p.y, '#FDE68A', 22, 0.9);
+      if (this.playAudio) playFanfare(on ? 5 : 3);
+    }
+  }
+
+  /** Landmarks: spire size from true distance + the live eye → beacon sightline test. */
+  private updateLandmark() {
+    const lm = this.world.landmark;
+    if (!lm) return;
+    const on = this.sceneConceptParams('weenies-landmarks-navigation-magnets') !== null;
+    const scale = Math.max(0.4, Math.min(1.6, this.paramOf('weenies-landmarks-navigation-magnets', 'scale', 110) / 100));
+    stepLandmark(lm, { on, scale, p: this.world.player, camX: this.world.camera.x, viewW: this.world.viewW });
+  }
+
+  /** Teach by Doing: pit depth / hazard width follow Scaffolding Pacing, crystals stay shattered, checkpoints, beat mastery. */
+  private updateTeach(dt: number) {
+    const tc = this.world.teach;
+    if (!tc) return;
+    const p = this.world.player;
+    const on = this.sceneConceptParams('teach-by-doing') !== null;
+    const sc = Math.max(0, Math.min(1, this.paramOf('teach-by-doing', 'pacing', 100) / 100));
+    const eff = on ? sc : 0;
+    const plats = this.scene.platforms;
+    const pit = plats.find((pl) => pl.w === TEACH_PIT.w && pl.kind === 'solid' && (pl.x === TEACH_PIT.x || pl.homeX === TEACH_PIT.x));
+    if (pit) {
+      if (eff < 0.3) {
+        if (pit.x >= 0) {
+          pit.homeX = pit.x;
+          pit.x = -5000;
+        }
+      } else {
+        pit.x = TEACH_PIT.x;
+        pit.homeX = TEACH_PIT.x;
+        pit.y = 420 + Math.round(100 - 56 * ((eff - 0.3) / 0.7));
+      }
+    }
+    const crystals = plats.filter((pl) => pl.role === 'barrier');
+    const cx = p.x + p.w / 2;
+    const feet = p.y + p.h;
+    const broken = crystals.map((b) => b.x < 0);
+    crystals.forEach((b, i) => {
+      if (b.x >= 0) return;
+      b.respawn = cx > (i === 0 ? 740 : 1160) ? 999 : Math.min(b.respawn ?? 0, 0.05);
+    });
+    const r = stepTeach(tc, {
+      dt,
+      on,
+      scaffoldParam: sc,
+      cx,
+      feet,
+      grounded: p.grounded,
+      crystal2Broken: broken[0] ?? false,
+      crystal3Broken: broken[1] ?? false,
+    });
+    if (r.mastered > 0) {
+      this.fountain(cx, feet, '#34D399', 16, 0.8);
+      if (this.playAudio) playFanfare(2 + r.mastered);
+    }
+    // Hazard + fall → back to the beat's own checkpoint (never the very start)
+    const hit =
+      cx > tc.hazX0 - 10 &&
+      cx < tc.hazX0 + tc.hazW + 10 &&
+      feet > 400 &&
+      p.x + 6 < tc.hazX0 + tc.hazW &&
+      p.x + p.w - 6 > tc.hazX0;
+    if (hit || p.y > 520) {
+      this.spawnParticles(p.x + p.w / 2, p.y + p.h / 2, '#FF3366', 12, 220);
+      p.x = tc.checkpoint - p.w / 2;
+      p.y = 330;
+      p.vx = 0;
+      p.vy = 0;
+      p.grounded = false;
+      tc.deaths += 1;
+      tc.flash = 1;
+      if (this.playAudio) soundEngine.playHit(0.9, 0.35, false);
+    }
+  }
+
+  /** Diegetic UI: stamina pips (strike / air-dash cost), overcharge meter + shock, eye-travel measurement. */
+  private updateDiegetic(dt: number, input: SimInput) {
+    const dg = this.world.diegetic;
+    if (!dg) return;
+    const p = this.world.player;
+    const on = this.sceneConceptParams('diegetic-ui') !== null;
+    dg.on = on;
+    dg.glow = Math.max(0.2, Math.min(1.5, this.paramOf('diegetic-ui', 'glow', 100) / 100));
+    dg.dashCd = Math.max(0, dg.dashCd - dt);
+    dg.shockT = Math.max(0, dg.shockT - dt * 1.6);
+    dg.regenFlash = Math.max(0, dg.regenFlash - dt * 2.5);
+    if (dg.pips < DIEG_MAX_PIPS) {
+      const before = Math.floor(dg.pips);
+      dg.pips = Math.min(DIEG_MAX_PIPS, dg.pips + dt / DIEG_REGEN_S);
+      if (Math.floor(dg.pips) > before) dg.regenFlash = 1;
+    }
+    // Strike: costs one pip, or unleashes the shock when the overcharge is full
+    if (p.attackTimer > 0 && dg.prevAtk <= 0) {
+      dg.strikes += 1;
+      if (dg.overcharge >= 1) {
+        dg.overcharge = 0;
+        dg.shocks += 1;
+        dg.shockT = 1;
+        dg.pips = Math.min(DIEG_MAX_PIPS, dg.pips + 2);
+        this.spawnParticles(p.x + p.w / 2, p.y + p.h / 2, '#38D9E8', 22, 320);
+        const d = this.world.dummy;
+        if (d && Math.abs(d.x + d.w / 2 - (p.x + p.w / 2)) < 190) {
+          d.hitFlash = 0.2;
+          d.tiltVel = p.facing * 16;
+          d.hitCount += 1;
+        }
+        if (this.playAudio) soundEngine.playHit(1.7, 0.5, true);
+      } else if (dg.pips >= 1) dg.pips -= 1;
+      else dg.dry += 1;
+    }
+    dg.prevAtk = p.attackTimer;
+    const hc = this.world.dummy?.hitCount ?? 0;
+    if (hc > dg.dummyHits) {
+      dg.overcharge = Math.min(1, dg.overcharge + 0.34 * (hc - dg.dummyHits));
+      dg.dummyHits = hc;
+    }
+    // Air-dash: a second Jump press while airborne spends a pip
+    if (input.jumpJustPressed && !p.grounded && !p.wasGrounded && dg.pips >= 1 && dg.dashCd <= 0 && dg.dashT <= 0) {
+      dg.pips -= 1;
+      dg.dashT = 0.2;
+      dg.dashVx = p.facing * 540;
+      dg.dashCd = 0.35;
+      dg.dashes += 1;
+      p.vy = -40;
+      this.spawnParticles(p.x + p.w / 2 - p.facing * 10, p.y + p.h / 2, '#38D9E8', 10, 180);
+      if (this.playAudio) soundEngine.playSwing(1.6, 0.3);
+    }
+    if (dg.dashT > 0) {
+      dg.dashT -= dt;
+      if (p.grounded) dg.dashT = 0;
+      else p.vx = dg.dashVx;
+    }
+    dg.eyeTravel = on ? 0 : dieEyeShift(p, this.world.camera.x, this.world.camera.y);
   }
 
   /** Applies the Meta Loop on/gain slider and wipes persistence when OFF (called at the top of the movement step). */

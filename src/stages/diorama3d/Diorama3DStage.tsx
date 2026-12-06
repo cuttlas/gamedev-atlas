@@ -320,6 +320,36 @@ const SCENE_META: Record<string, { code: string; title: string; hint: string; ac
     hint: 'Drag to orbit — ON draws thousands of wind-swept blades in ONE instanced draw call, OFF exposes the bare hill (X-Ray: height / displacement false-colour)',
     accent: '#22C55E',
   },
+  'mip-mapping': {
+    code: 'SCENE · MIPMAPPING',
+    title: 'RECEDING CHECKER RUNWAY',
+    hint: 'Watch the far end of the runway — OFF samples the full-res texture (violent moiré & sparkle), ON trilinear mips glide smooth (X-Ray: false-colour mip bands)',
+    accent: '#6366F1',
+  },
+  'anisotropic-filtering': {
+    code: 'SCENE · ANISOTROPIC FILTERING',
+    title: 'GRAZING-ANGLE ROAD',
+    hint: 'Camera hugs the ground — OFF (1×) trilinear turns the floor to mud a few metres out, ON keeps tiles & markings sharp (X-Ray: mip footprint ellipses)',
+    accent: '#6366F1',
+  },
+  'aerial-perspective': {
+    code: 'SCENE · AERIAL PERSPECTIVE',
+    title: 'SIX RECEDING RIDGES',
+    hint: 'OFF leaves six black cardboard cut-outs, ON washes distant ridges into blue haze (X-Ray: transmittance exp(−density·dist) & ridge distances)',
+    accent: '#0EA5E9',
+  },
+  'volumetric-clouds': {
+    code: 'SCENE · VOLUMETRIC CLOUDS',
+    title: 'SKY-ISLAND CLOUD DECK',
+    hint: 'Drag to look around — ON raymarches billowy 3D clouds with silver linings, OFF swaps in flat grey 2D discs (X-Ray: optical depth & step-cost heatmap)',
+    accent: '#0EA5E9',
+  },
+  'snow-dust-accumulation': {
+    code: 'SCENE · SNOW & DUST',
+    title: 'FROZEN RUINS',
+    hint: 'Drag to orbit — ON deposits snow on every up-facing ledge via dot(N, Up), leaving overhangs bare (X-Ray: raw accumulation mask)',
+    accent: '#EC4899',
+  },
 };
 
 const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
@@ -369,6 +399,11 @@ const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
   'wetness-puddles': { radius: 11, targetY: 0.9 },
   'contact-shadows': { radius: 5.4, targetY: 0.3 },
   'bevelled-edges-edge-wear': { radius: 11, targetY: 1.6 },
+  'mip-mapping': { radius: 8, targetY: 1.0 },
+  'anisotropic-filtering': { radius: 8, targetY: 1.0 },
+  'aerial-perspective': { radius: 12, targetY: 3.0 },
+  'volumetric-clouds': { radius: 8, targetY: 2.0 },
+  'snow-dust-accumulation': { radius: 11.5, targetY: 2.4 },
 };
 
 const FSQ_VERT = `
@@ -1304,6 +1339,235 @@ function makeCobbleField(res: number, worldSize: number) {
   tex.needsUpdate = true;
   const below = (level: number) => cum[Math.max(0, Math.min(BINS, Math.round(level * BINS)))];
   return { tex, below };
+}
+
+// ───────────────────────── Wave 13 helpers (mip-mapping / aniso / aerial / clouds / snow) ─────────────────────────
+
+const NOISE3_GLSL = `
+  float nHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+  float nNoise(vec3 x) {
+    vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(nHash(i), nHash(i + vec3(1.0, 0.0, 0.0)), f.x), mix(nHash(i + vec3(0.0, 1.0, 0.0)), nHash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+               mix(mix(nHash(i + vec3(0.0, 0.0, 1.0)), nHash(i + vec3(1.0, 0.0, 1.0)), f.x), mix(nHash(i + vec3(0.0, 1.0, 1.0)), nHash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+  }
+  float nFbm(vec3 p) {
+    float a = 0.5; float s = 0.0;
+    for (int i = 0; i < 4; i++) { s += a * nNoise(p); p = p * 2.03 + vec3(7.1, 3.7, 1.3); a *= 0.5; }
+    return s / 0.9375;
+  }
+`;
+
+const AERIAL_SKY_GLSL = `
+  uniform vec3 uSunDir;
+  uniform float uWarm;
+  vec3 aerialSky(vec3 d) {
+    float h = clamp(d.y, 0.0, 1.0);
+    vec3 sunH = normalize(vec3(uSunDir.x, 0.0, uSunDir.z));
+    float az = pow(max(dot(normalize(vec3(d.x, 0.0001, d.z)), sunH), 0.0), 2.0);
+    float warm = uWarm * (0.35 + 0.65 * az);
+    vec3 hor = mix(vec3(0.70, 0.84, 0.97), vec3(1.0, 0.80, 0.55), warm * 0.95);
+    vec3 zen = vec3(0.16, 0.42, 0.85);
+    vec3 c = mix(hor, zen, pow(h, 0.5));
+    float sd = max(dot(d, normalize(uSunDir)), 0.0);
+    c += vec3(1.0, 0.82, 0.55) * pow(sd, 10.0) * (0.25 + 0.5 * uWarm);
+    c += vec3(1.0, 0.95, 0.8) * smoothstep(0.9994, 0.9999, sd) * 3.0;
+    return c;
+  }
+`;
+
+type PatternKind = 'check' | 'brick';
+type MipLevel = { data: Uint8Array; width: number; height: number };
+
+const MIP_FALSE_COLORS: Array<[number, number, number]> = [
+  [239, 68, 68], // Mip 0 red
+  [249, 115, 22], // Mip 1 orange
+  [250, 204, 21], // Mip 2 yellow
+  [34, 197, 94], // Mip 3 green
+  [34, 211, 238], // Mip 4 cyan
+  [59, 130, 246], // Mip 5+ blue
+];
+
+/** High-frequency procedural pattern (checker + fine diagonal stripes, or brick + mortar) as RGBA8. */
+function genPatternPixels(kind: PatternKind, size: number): Uint8Array {
+  const data = new Uint8Array(size * size * 4);
+  const hash = (a: number, b: number) => {
+    const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453;
+    return s - Math.floor(s);
+  };
+  const cs = size / 8;
+  const bh = size / 16;
+  const bw = size / 4;
+  for (let j = 0; j < size; j++) {
+    for (let i = 0; i < size; i++) {
+      let r: number;
+      let g: number;
+      let b: number;
+      if (kind === 'check') {
+        const cell = (Math.floor(i / cs) + Math.floor(j / cs)) & 1;
+        const stripe = (i + j) % 8 < 3;
+        const v = cell ? (stripe ? 150 : 242) : stripe ? 104 : 14;
+        r = v * 0.96;
+        g = v;
+        b = v * 1.05;
+      } else {
+        const row = Math.floor(j / bh);
+        const xs = (i + (row & 1 ? bw / 2 : 0)) % size;
+        const bi = Math.floor(xs / bw);
+        const lx = xs % bw;
+        const ly = j % bh;
+        const n = (hash(i, j) - 0.5) * 36;
+        if (lx < 3 || ly < 3) {
+          r = g = b = 178 + n * 0.5;
+        } else {
+          const sh = 0.72 + hash(bi, row) * 0.42;
+          r = 170 * sh + n;
+          g = 76 * sh + n * 0.6;
+          b = 58 * sh + n * 0.5;
+        }
+      }
+      const o = (j * size + i) * 4;
+      data[o] = Math.max(0, Math.min(255, r));
+      data[o + 1] = Math.max(0, Math.min(255, g));
+      data[o + 2] = Math.max(0, Math.min(255, b));
+      data[o + 3] = 255;
+    }
+  }
+  return data;
+}
+
+/** CPU box-filtered mip chain (level 0 → 1×1). */
+function buildMipChain(base: Uint8Array, size: number): MipLevel[] {
+  const out: MipLevel[] = [{ data: base, width: size, height: size }];
+  let w = size;
+  let src = base;
+  while (w > 1) {
+    const nw = w >> 1;
+    const dst = new Uint8Array(nw * nw * 4);
+    for (let y = 0; y < nw; y++) {
+      for (let x = 0; x < nw; x++) {
+        for (let c = 0; c < 4; c++) {
+          const a = src[((2 * y) * w + 2 * x) * 4 + c];
+          const b = src[((2 * y) * w + 2 * x + 1) * 4 + c];
+          const d = src[((2 * y + 1) * w + 2 * x) * 4 + c];
+          const e = src[((2 * y + 1) * w + 2 * x + 1) * 4 + c];
+          dst[(y * nw + x) * 4 + c] = (a + b + d + e + 2) >> 2;
+        }
+      }
+    }
+    out.push({ data: dst, width: nw, height: nw });
+    src = dst;
+    w = nw;
+  }
+  return out;
+}
+
+/** Replace each mip level with its own false colour (modulated by the level's luminance so the pattern stays legible). */
+function tintMips(levels: MipLevel[]): MipLevel[] {
+  return levels.map((lv, k) => {
+    const col = MIP_FALSE_COLORS[Math.min(k, MIP_FALSE_COLORS.length - 1)];
+    const out = new Uint8Array(lv.data.length);
+    for (let o = 0; o < lv.data.length; o += 4) {
+      const l = lv.data[o + 1] / 255;
+      const m = 0.32 + 0.68 * l;
+      out[o] = col[0] * m;
+      out[o + 1] = col[1] * m;
+      out[o + 2] = col[2] * m;
+      out[o + 3] = 255;
+    }
+    return { data: out, width: lv.width, height: lv.height };
+  });
+}
+
+/** 'hw' = GPU generateMipmaps + trilinear, 'none' = Nearest / no mips, 'manual' = supplied (false-colour) chain. */
+function makeFilterTexture(levels: MipLevel[], mode: 'hw' | 'none' | 'manual'): THREE.DataTexture {
+  const base = levels[0];
+  const tex = new THREE.DataTexture(base.data, base.width, base.height, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 1;
+  if (mode === 'none') {
+    tex.generateMipmaps = false;
+    tex.minFilter = THREE.NearestFilter;
+  } else if (mode === 'hw') {
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+  } else {
+    tex.mipmaps = levels.map((l) => ({ data: l.data, width: l.width, height: l.height }));
+    tex.generateMipmaps = false;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+  }
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Layered mountain ridge: crest elevation is defined in *angular* terms so far ridges peek over near ones. */
+function makeRidgeGeometry(dist: number, seed: number, baseDeg: number, ampDeg: number, camY: number): THREE.BufferGeometry {
+  const NX = 150;
+  const NR = 10;
+  const span = dist * 1.55;
+  const S = dist * 0.28 + 5;
+  const pos = new Float32Array((NX + 1) * (NR + 1) * 3);
+  const crestF = (u: number) => {
+    const f =
+      0.5 +
+      0.5 * (0.55 * Math.sin(u * 5.1 + seed * 1.7) + 0.3 * Math.sin(u * 11.3 + seed * 4.1) + 0.15 * Math.sin(u * 23.7 + seed * 2.3));
+    return Math.pow(Math.max(0, Math.min(1, f)), 1.25);
+  };
+  const baseY = -4;
+  for (let r = 0; r <= NR; r++) {
+    const t = (r / NR) * 2 - 1;
+    const dz = t > 0 ? t * S : t * S * 0.7;
+    const fall = t > 0 ? Math.pow(t, 1.15) : 0.9 * Math.pow(-t, 1.4);
+    for (let c = 0; c <= NX; c++) {
+      const x = (c / NX - 0.5) * 2 * span;
+      const u = x / dist;
+      const crestY = camY + dist * Math.tan(((baseDeg + ampDeg * crestF(u)) * Math.PI) / 180);
+      const rock = Math.sin(u * 41 + t * 7 + seed) * 0.018 * (crestY - baseY) * (1 - Math.abs(t) * 0.4);
+      const y = baseY + (crestY - baseY) * (1 - fall) + rock;
+      const o = (r * (NX + 1) + c) * 3;
+      pos[o] = x;
+      pos[o + 1] = y;
+      pos[o + 2] = -dist + dz;
+    }
+  }
+  const idx: number[] = [];
+  for (let r = 0; r < NR; r++) {
+    for (let c = 0; c < NX; c++) {
+      const a = r * (NX + 1) + c;
+      const b = a + NX + 1;
+      idx.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Small HUD-style text tag drawn as a camera-facing sprite (texture + material freed by disposeObject). */
+function makeTagSprite(text: string, accent: string): THREE.Sprite {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 72;
+  const g = c.getContext('2d');
+  if (g) {
+    g.fillStyle = 'rgba(8,10,16,0.84)';
+    g.fillRect(0, 0, 256, 72);
+    g.strokeStyle = accent;
+    g.lineWidth = 3;
+    g.strokeRect(1.5, 1.5, 253, 69);
+    g.fillStyle = '#e8f6ff';
+    g.font = 'bold 40px monospace';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(text, 128, 38);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true, toneMapped: false }));
+  sp.renderOrder = 10;
+  return sp;
 }
 
 const SKY_GLSL = `
@@ -13266,6 +13530,870 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         }
         if (!on) return 'Edge Wear 0% (flat paint) · Specular Catch RAZOR 90° · Metal Exposed 0%';
         return `Edge Wear ${(wear * 100).toFixed(0)}% · Specular Catch CHAMFERED · Metal Exposed ~${exposedPct.toFixed(0)}%`;
+      };
+    } else if (conceptId === 'mip-mapping') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      floorGrid.visible = false;
+      keyLight.castShadow = false;
+      scene.background = new THREE.Color(0xb7c6d6);
+      camera.near = 0.1;
+      camera.far = 160;
+      camera.updateProjectionMatrix();
+      autoOrbit = false;
+
+      const SIZE = 512;
+      const mkSet = (kind: PatternKind) => {
+        const levels = buildMipChain(genPatternPixels(kind, SIZE), SIZE);
+        const dbg = tintMips(levels);
+        return {
+          no: makeFilterTexture(levels, 'none'),
+          mip: makeFilterTexture(levels, 'hw'),
+          dbg: makeFilterTexture(dbg, 'manual'),
+          dbgNo: makeFilterTexture([dbg[0]], 'none'),
+        };
+      };
+      const checkSet = mkSet('check');
+      const brickSet = mkSet('brick');
+
+      const mkMat = (set: ReturnType<typeof mkSet>) =>
+        new THREE.ShaderMaterial({
+          uniforms: { tMap: { value: set.mip }, uRep: { value: new THREE.Vector2(14, 140) }, uBias: { value: 0 } },
+          vertexShader: `
+            varying vec2 vUv;
+            void main() {
+              vUv = uv;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: `
+            uniform sampler2D tMap;
+            uniform vec2 uRep;
+            uniform float uBias;
+            varying vec2 vUv;
+            void main() {
+              // texture(sampler, uv, bias): hardware LOD = log2(footprint) + bias (no-op without mips)
+              vec3 c = texture2D(tMap, vUv * uRep, uBias).rgb;
+              gl_FragColor = vec4(c, 1.0);
+            }
+          `,
+        });
+      const runwayMat = mkMat(checkSet);
+      const wallMat = mkMat(brickSet);
+
+      const LEN = 80;
+      const runway = new THREE.Mesh(new THREE.PlaneGeometry(8, LEN), runwayMat);
+      runway.rotation.x = -Math.PI / 2;
+      runway.position.set(0, 0, -20);
+      scene.add(runway);
+      for (const side of [-1, 1]) {
+        const wall = new THREE.Mesh(new THREE.PlaneGeometry(LEN, 3.2), wallMat);
+        wall.rotation.y = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+        wall.position.set(side * 4, 1.6, -20);
+        scene.add(wall);
+      }
+      // Dark far-end cap so the 60 m corridor visibly terminates
+      const cap = new THREE.Mesh(new THREE.PlaneGeometry(8, 3.2), new THREE.MeshBasicMaterial({ color: 0x1b2330, toneMapped: false }));
+      cap.position.set(0, 1.6, -60);
+      scene.add(cap);
+
+      disposeExtra = () => {
+        for (const s of [checkSet, brickSet]) {
+          s.no.dispose();
+          s.mip.dispose();
+          s.dbg.dispose();
+          s.dbgNo.dispose();
+        }
+      };
+
+      let clock = 0;
+      placeCamera = () => {
+        const t = clock;
+        const yaw = Math.max(-0.8, Math.min(0.8, (orbit.theta - 0.65) * 0.4));
+        const px = Math.sin(t * 0.45) * 1.1;
+        const pz = 7 + Math.sin(t * 0.31) * 3.2; // depth drift makes texels crawl → shimmer is obvious
+        const py = 1.35 + Math.sin(t * 0.6) * 0.12;
+        camera.position.set(px, py, pz);
+        camera.lookAt(px * 0.3 + Math.sin(yaw) * 40, 0.4 + (1.08 - orbit.phi) * 10, -50);
+      };
+
+      updateScene = (t) => {
+        clock = t;
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const freq = p.freq ?? 14;
+        const bias = p.bias ?? 0;
+        const set = (s: ReturnType<typeof mkSet>) => (on ? (xOn ? s.dbg : s.mip) : xOn ? s.dbgNo : s.no);
+        runwayMat.uniforms.tMap.value = set(checkSet);
+        wallMat.uniforms.tMap.value = set(brickSet);
+        runwayMat.uniforms.uRep.value.set(freq, freq * (LEN / 8));
+        const s = freq / 14;
+        wallMat.uniforms.uRep.value.set((LEN / 1.6) * s, (3.2 / 1.6) * s);
+        runwayMat.uniforms.uBias.value = bias;
+        wallMat.uniforms.uBias.value = bias;
+        const alias = !on ? 'SEVERE' : bias < -0.6 ? 'MILD' : 'NONE';
+        return `Filter ${on ? 'TRILINEAR MIP' : 'NO MIPS'} · Mip Bias ${bias >= 0 ? '+' : ''}${bias.toFixed(1)} · Distance Aliasing ${alias}`;
+      };
+    } else if (conceptId === 'anisotropic-filtering') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      floorGrid.visible = false;
+      keyLight.castShadow = false;
+      scene.background = new THREE.Color(0xaabdd0);
+      camera.near = 0.1;
+      camera.far = 240;
+      camera.updateProjectionMatrix();
+      autoOrbit = false;
+
+      const maxAniso = renderer.capabilities.getMaxAnisotropy();
+
+      // 16 m × 16 m road/tile texture (64 px per metre): stone tiles, edge lines, dashed centre, zebra bars, stripes, text, chevrons
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = 1024;
+      const g = cv.getContext('2d');
+      if (g) {
+        for (let ty = 0; ty < 16; ty++) {
+          for (let tx = 0; tx < 16; tx++) {
+            const s = 106 + Math.floor(((Math.sin(tx * 12.9 + ty * 78.2) * 43758.5) % 1 + 1) % 1 * 40);
+            g.fillStyle = `rgb(${s},${s - 4},${s - 10})`;
+            g.fillRect(tx * 64, ty * 64, 64, 64);
+            g.strokeStyle = '#1a1a1f';
+            g.lineWidth = 3;
+            g.strokeRect(tx * 64 + 1.5, ty * 64 + 1.5, 61, 61);
+          }
+        }
+        g.fillStyle = '#f2f2f2';
+        g.fillRect(32, 0, 16, 1024);
+        g.fillRect(976, 0, 16, 1024);
+        g.fillStyle = '#f5c518';
+        for (let k = 0; k < 4; k++) {
+          g.fillRect(498, k * 256, 10, 128);
+          g.fillRect(516, k * 256, 10, 128);
+        }
+        // zebra bars
+        g.fillStyle = '#f2f2f2';
+        for (let k = 0; k < 7; k++) g.fillRect(96 + k * 120, 0, 48, 176);
+        // transverse stripes
+        for (let k = 0; k < 10; k++) {
+          g.fillStyle = k % 2 ? '#101014' : '#e9e9e9';
+          g.fillRect(160, 250 + k * 16, 704, 16);
+        }
+        // text
+        g.fillStyle = '#ffffff';
+        g.font = 'bold 150px sans-serif';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText('AHEAD', 512, 520);
+        g.font = 'bold 90px sans-serif';
+        g.fillStyle = '#f5c518';
+        g.fillText('16×  SHARP', 512, 660);
+        // chevrons
+        g.strokeStyle = '#f5c518';
+        g.lineWidth = 22;
+        g.lineJoin = 'miter';
+        for (let k = 0; k < 3; k++) {
+          const y = 770 + k * 80;
+          g.beginPath();
+          g.moveTo(300, y + 60);
+          g.lineTo(512, y);
+          g.lineTo(724, y + 60);
+          g.stroke();
+        }
+      }
+      const roadTex = new THREE.CanvasTexture(cv);
+      roadTex.colorSpace = THREE.SRGBColorSpace;
+      roadTex.wrapS = THREE.ClampToEdgeWrapping;
+      roadTex.wrapT = THREE.RepeatWrapping;
+      roadTex.repeat.set(1, 10);
+      roadTex.magFilter = THREE.LinearFilter;
+      roadTex.minFilter = THREE.LinearMipmapLinearFilter;
+      roadTex.generateMipmaps = true;
+      roadTex.anisotropy = Math.min(16, maxAniso);
+
+      const road = new THREE.Mesh(new THREE.PlaneGeometry(16, 160), new THREE.MeshBasicMaterial({ map: roadTex, toneMapped: false }));
+      road.rotation.x = -Math.PI / 2;
+      road.position.set(0, 0, -70);
+      scene.add(road);
+      const verge = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshBasicMaterial({ color: 0x66766b, toneMapped: false }));
+      verge.rotation.x = -Math.PI / 2;
+      verge.position.set(0, -0.01, -70);
+      scene.add(verge);
+
+      // Distance posts for depth reference
+      const postGeo = new THREE.BoxGeometry(0.3, 1.2, 0.3);
+      const postMatA = new THREE.MeshBasicMaterial({ color: 0xea580c, toneMapped: false });
+      const postMatB = new THREE.MeshBasicMaterial({ color: 0xf1f5f9, toneMapped: false });
+      for (let k = 0; k < 12; k++) {
+        for (const side of [-1, 1]) {
+          const post = new THREE.Mesh(postGeo, k % 2 ? postMatA : postMatB);
+          post.position.set(side * 8.4, 0.6, 2 - k * 8);
+          scene.add(post);
+        }
+      }
+
+      // X-Ray footprint rings: isotropic (square mip footprint → circle) vs anisotropic (elongated ellipse)
+      const RING_D = [2, 3.5, 5.5, 8, 12, 17];
+      const SEG = 40;
+      const mkRings = (color: number) => {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(RING_D.length * SEG * 2 * 3), 3));
+        const mat = new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true, toneMapped: false });
+        const lines = new THREE.LineSegments(geo, mat);
+        lines.renderOrder = 6;
+        lines.frustumCulled = false;
+        lines.visible = false;
+        scene.add(lines);
+        return lines;
+      };
+      const isoRings = mkRings(0xff4455);
+      const anisoRings = mkRings(0x22ff88);
+      const fillRings = (lines: THREE.LineSegments, cx: number, cz: number, h: number, widthOf: (minor: number, major: number) => number) => {
+        const arr = (lines.geometry.attributes.position as THREE.BufferAttribute).array as Float32Array;
+        let o = 0;
+        const ANG = 0.016; // footprint of a ~16-pixel screen tile
+        RING_D.forEach((d) => {
+          const r = Math.sqrt(d * d + h * h);
+          const minor = r * ANG;
+          const major = (minor * r) / h; // 1 / sin(grazing angle) stretch along the ground
+          const ax = widthOf(minor, major) / 2;
+          const az = major / 2;
+          for (let s = 0; s < SEG; s++) {
+            const a0 = (s / SEG) * Math.PI * 2;
+            const a1 = ((s + 1) / SEG) * Math.PI * 2;
+            arr[o++] = cx + Math.cos(a0) * ax;
+            arr[o++] = 0.03;
+            arr[o++] = cz - d + Math.sin(a0) * az;
+            arr[o++] = cx + Math.cos(a1) * ax;
+            arr[o++] = 0.03;
+            arr[o++] = cz - d + Math.sin(a1) * az;
+          }
+        });
+        lines.geometry.attributes.position.needsUpdate = true;
+      };
+
+      disposeExtra = () => {
+        roadTex.dispose();
+      };
+
+      let clock = 0;
+      let camH = 0.8;
+      placeCamera = () => {
+        const t = clock;
+        const yaw = Math.max(-0.8, Math.min(0.8, (orbit.theta - 0.65) * 0.4));
+        const px = Math.sin(t * 0.25) * 0.8;
+        camera.position.set(px, camH, 6);
+        camera.lookAt(px * 0.5 + Math.sin(yaw) * 40, camH * 0.6 + (1.08 - orbit.phi) * 10, -60);
+      };
+
+      let appliedAniso = -1;
+      updateScene = (t) => {
+        clock = t;
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        camH = p.height ?? 0.8;
+        const want = Math.max(1, Math.min(16, p.samples ?? 16));
+        const snapped = Math.pow(2, Math.floor(Math.log2(want) + 1e-6));
+        const eff = on ? Math.min(snapped, maxAniso) : 1;
+        if (eff !== appliedAniso) {
+          roadTex.anisotropy = eff;
+          roadTex.needsUpdate = true; // re-specify sampler parameters with the new GL anisotropy
+          appliedAniso = eff;
+        }
+        isoRings.visible = xOn;
+        anisoRings.visible = xOn && on;
+        if (xOn) {
+          const cx = camera.position.x;
+          const cz = camera.position.z;
+          fillRings(isoRings, cx, cz, camH, (_mi, ma) => ma);
+          fillRings(anisoRings, cx, cz, camH, (mi, ma) => Math.max(mi, ma / eff));
+        }
+        const r10 = Math.sqrt(100 + camH * camH);
+        const stretch10 = r10 / camH;
+        const sharp = Math.min(1, eff / stretch10) * 100;
+        return `Anisotropy ${eff}× · Max GPU Aniso ${maxAniso}× · Grazing Sharpness @10 m ${sharp.toFixed(0)}%`;
+      };
+    } else if (conceptId === 'aerial-perspective') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      floorGrid.visible = false;
+      keyLight.castShadow = false;
+      scene.background = new THREE.Color(0xb4d4f4);
+      camera.near = 0.2;
+      camera.far = 500;
+      camera.updateProjectionMatrix();
+      autoOrbit = false;
+
+      const CAM_Y = 2.5;
+      const RIDGES: Array<{ dist: number; base: number; amp: number }> = [
+        { dist: 8, base: 8, amp: 5 },
+        { dist: 17, base: 10.5, amp: 5 },
+        { dist: 30, base: 13, amp: 5 },
+        { dist: 48, base: 15, amp: 5 },
+        { dist: 70, base: 16.5, amp: 5 },
+        { dist: 95, base: 18, amp: 5 },
+      ];
+      const sunDir = new THREE.Vector3(-0.45, 0.42, 0.1).normalize();
+      const aerialU = {
+        uSunDir: { value: sunDir },
+        uWarm: { value: 0.35 },
+        uDensity: { value: 1.1 },
+        uOn: { value: 1 },
+        uXray: { value: 0 },
+      };
+
+      const ridgeMat = new THREE.ShaderMaterial({
+        uniforms: aerialU,
+        side: THREE.DoubleSide,
+        vertexShader: `
+          varying vec3 vN;
+          varying vec3 vW;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vW = wp.xyz;
+            vN = normalize(mat3(modelMatrix) * normal);
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform float uDensity;
+          uniform float uOn;
+          uniform float uXray;
+          varying vec3 vN;
+          varying vec3 vW;
+          ${AERIAL_SKY_GLSL}
+          ${NOISE3_GLSL}
+          void main() {
+            vec3 N = normalize(vN);
+            if (!gl_FrontFacing) N = -N;
+            float lit = max(dot(N, normalize(uSunDir)), 0.0);
+            float strata = 0.82 + 0.36 * nNoise(vec3(vW.x * 0.3, vW.y * 0.8, vW.z * 0.3));
+            // un-hazed rock: jet-black shadows, warm lit faces (maximum contrast)
+            vec3 rock = (vec3(0.012, 0.011, 0.014) + vec3(0.66, 0.47, 0.34) * pow(lit, 0.9)) * strata;
+            vec3 V = vW - cameraPosition;
+            float dist = length(V);
+            vec3 vd = V / dist;
+            float T = exp(-0.018 * uDensity * dist);
+            vec3 haze = aerialSky(normalize(vec3(vd.x, 0.05, vd.z)));
+            vec3 c = rock;
+            if (uOn > 0.5) {
+              float L = dot(c, vec3(0.3, 0.59, 0.11));
+              c = mix(vec3(L), c, 0.5 + 0.5 * T);        // desaturate with distance
+              c = c * T + haze * (1.0 - T);              // in-scattering + contrast compression
+            }
+            if (uXray > 0.5) {
+              float Tx = uOn > 0.5 ? T : 1.0;
+              c = mix(vec3(0.06, 0.0, 0.2), vec3(0.2, 0.95, 1.0), Tx);
+              float ln = 0.5 - abs(fract(Tx * 10.0) - 0.5); // distance to the nearest 10% contour
+              c *= 0.7 + 0.3 * smoothstep(0.0, 0.05, ln);
+            }
+            gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+          }
+        `,
+      });
+      const ridges: THREE.Mesh[] = [];
+      RIDGES.forEach((rg, i) => {
+        const mesh = new THREE.Mesh(makeRidgeGeometry(rg.dist, i * 3.7 + 1, rg.base, rg.amp, CAM_Y), ridgeMat);
+        mesh.frustumCulled = false;
+        scene.add(mesh);
+        ridges.push(mesh);
+      });
+
+      const domeMat = new THREE.ShaderMaterial({
+        uniforms: aerialU,
+        side: THREE.BackSide,
+        depthWrite: false,
+        depthTest: false,
+        vertexShader: `
+          varying vec3 vDir;
+          void main() {
+            vDir = position;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform float uXray;
+          varying vec3 vDir;
+          ${AERIAL_SKY_GLSL}
+          void main() {
+            vec3 c = aerialSky(normalize(vDir));
+            if (uXray > 0.5) c = mix(c, vec3(0.03, 0.05, 0.09), 0.8);
+            gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+          }
+        `,
+      });
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(300, 32, 16), domeMat);
+      dome.renderOrder = -10;
+      dome.frustumCulled = false;
+      scene.add(dome);
+
+      // X-Ray distance markers
+      const markers = new THREE.Group();
+      RIDGES.forEach((rg, i) => {
+        const sp = makeTagSprite(`${rg.dist} m`, '#0EA5E9');
+        sp.scale.set(rg.dist * 0.14, rg.dist * 0.04, 1);
+        sp.position.set(-rg.dist * (0.48 - i * 0.065), CAM_Y + rg.dist * Math.tan(((6 + i * 2.3) * Math.PI) / 180), -rg.dist);
+        markers.add(sp);
+      });
+      markers.visible = false;
+      scene.add(markers);
+
+      let clock = 0;
+      placeCamera = () => {
+        const t = clock;
+        const yaw = Math.max(-0.4, Math.min(0.4, (orbit.theta - 0.65) * 0.3));
+        const px = Math.sin(t * 0.12) * 2;
+        camera.position.set(px, CAM_Y + Math.sin(t * 0.2) * 0.15, 4);
+        camera.lookAt(px + Math.sin(yaw) * 50, 4.2 + (1.08 - orbit.phi) * 12, -50);
+        dome.position.copy(camera.position);
+      };
+
+      updateScene = (t) => {
+        clock = t;
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const density = p.density ?? 1.1;
+        aerialU.uDensity.value = density;
+        aerialU.uWarm.value = p.warmth ?? 0.35;
+        aerialU.uOn.value = on ? 1 : 0;
+        aerialU.uXray.value = xOn ? 1 : 0;
+        markers.visible = xOn;
+        const farT = on ? Math.exp(-0.018 * density * 95) * 100 : 100;
+        return `Ridge Depth 8m–95m · Far Transmittance ${farT.toFixed(0)}% · Depth Cue ${on ? 'ACTIVE' : 'FLAT'}`;
+      };
+    } else if (conceptId === 'volumetric-clouds') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      floorGrid.visible = false;
+      scene.background = new THREE.Color(0x7aa6dc);
+      hemi.intensity = 0.9;
+      camera.near = 0.1;
+      camera.far = 800;
+      camera.updateProjectionMatrix();
+
+      const sunDir = new THREE.Vector3(Math.cos(1.2) * Math.cos(0.55), Math.sin(0.55), Math.sin(1.2) * Math.cos(0.55));
+      keyLight.position.copy(sunDir).multiplyScalar(12);
+      keyLight.intensity = 3.0;
+      keyLight.castShadow = true;
+      const Y_MIN = 24;
+      const Y_MAX = 56;
+      const cloudU = {
+        uSunDir: { value: sunDir },
+        uTime: { value: 0 },
+        uCov: { value: 0.58 },
+        uYMin: { value: Y_MIN },
+        uYMax: { value: Y_MAX },
+        uOn: { value: 1 },
+        uXray: { value: 0 },
+        uSteps: { value: 28 },
+      };
+      const cloudMat = new THREE.ShaderMaterial({
+        uniforms: cloudU,
+        side: THREE.BackSide,
+        depthWrite: false,
+        depthTest: false,
+        vertexShader: `
+          varying vec3 vWorld;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorld = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uSunDir;
+          uniform float uTime, uCov, uYMin, uYMax, uOn, uXray;
+          uniform int uSteps;
+          varying vec3 vWorld;
+          ${NOISE3_GLSL}
+          float worleyF1(vec3 p) {
+            vec3 ip = floor(p); vec3 fp = fract(p); float m = 1.0;
+            for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+              vec3 g = vec3(float(x), float(y), float(z));
+              vec3 o = vec3(nHash(ip + g), nHash(ip + g + 31.7), nHash(ip + g + 57.3));
+              vec3 r = g + o - fp;
+              m = min(m, dot(r, r));
+            }
+            return sqrt(m);
+          }
+          vec3 skyLin(vec3 d) {
+            float h = clamp(d.y, 0.0, 1.0);
+            vec3 c = mix(vec3(0.62, 0.74, 0.95), vec3(0.06, 0.22, 0.65), pow(h, 0.45));
+            float sd = max(dot(d, uSunDir), 0.0);
+            c += vec3(1.0, 0.75, 0.45) * pow(sd, 18.0) * 0.9 + vec3(1.0, 0.9, 0.7) * pow(sd, 200.0) * 2.0;
+            c += vec3(1.0, 0.95, 0.85) * smoothstep(0.9996, 0.9999, sd) * 12.0;
+            return c;
+          }
+          vec3 heat(float x) {
+            x = clamp(x, 0.0, 1.0);
+            vec3 a = vec3(0.10, 0.02, 0.25); vec3 b = vec3(0.10, 0.35, 0.95); vec3 c = vec3(0.10, 0.95, 0.85);
+            vec3 d = vec3(1.0, 0.90, 0.15); vec3 e = vec3(1.0, 0.20, 0.10);
+            if (x < 0.25) return mix(a, b, x / 0.25);
+            if (x < 0.5) return mix(b, c, (x - 0.25) / 0.25);
+            if (x < 0.75) return mix(c, d, (x - 0.5) / 0.25);
+            return mix(d, e, (x - 0.75) / 0.25);
+          }
+          float hg(float c, float g) { float g2 = g * g; return (1.0 - g2) / (12.5663 * pow(1.0 + g2 - 2.0 * g * c, 1.5)); }
+          // 3D density slab between yMin..yMax: Perlin-style FBM billows eroded by Worley, drifting with the wind
+          float cloudDensity(vec3 p, bool detail) {
+            float h = clamp((p.y - uYMin) / (uYMax - uYMin), 0.0, 1.0);
+            float prof = smoothstep(0.0, 0.18, h) * smoothstep(1.0, 0.5, h);
+            if (prof <= 0.001) return 0.0;
+            vec3 q = p * 0.014 + vec3(uTime * 0.05, 0.0, uTime * 0.018);
+            float shape = nFbm(q);
+            float thr = mix(0.78, 0.36, clamp((uCov - 0.2) / 0.7, 0.0, 1.0));
+            if (detail && shape - thr > -0.14) {
+              float w = 1.0 - worleyF1(q * 2.6);
+              shape = shape * 0.72 + w * 0.28 + 0.06;
+            }
+            return clamp((shape - thr) * 4.0, 0.0, 1.0) * prof;
+          }
+          void main() {
+            vec3 ro = cameraPosition;
+            vec3 rd = normalize(vWorld - cameraPosition);
+            vec3 sky = skyLin(rd);
+            vec3 c = sky;
+            float T = 1.0; vec3 col = vec3(0.0); float tau = 0.0; float used = 0.0;
+            if (uOn > 0.5 && rd.y > 0.01) {
+              float t0 = max((uYMin - ro.y) / rd.y, 0.0);
+              float t1 = min((uYMax - ro.y) / rd.y, t0 + 520.0);
+              float dt = (t1 - t0) / float(uSteps);
+              float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+              float t = t0 + dt * jitter;
+              float sigma = 0.1;
+              float cosT = dot(rd, normalize(uSunDir));
+              float phase = mix(hg(cosT, 0.62), hg(cosT, -0.18), 0.35) * 4.0; // Henyey-Greenstein: silver lining toward the sun
+              vec3 sunRad = vec3(1.0, 0.88, 0.68) * 3.2;
+              for (int i = 0; i < 48; i++) {
+                if (i >= uSteps || T < 0.02) break;
+                vec3 p = ro + rd * t;
+                float d = cloudDensity(p, true);
+                used += 1.0;
+                if (d > 0.002) {
+                  float od = d * sigma * dt;
+                  float ld = 0.0; vec3 lp = p;
+                  for (int j = 0; j < 4; j++) { float sl = 3.0 + float(j) * 3.0; lp += normalize(uSunDir) * sl; ld += cloudDensity(lp, false) * sl; }
+                  float lightT = exp(-ld * sigma);
+                  float hh = clamp((p.y - uYMin) / (uYMax - uYMin), 0.0, 1.0);
+                  vec3 amb = mix(vec3(0.20, 0.24, 0.34), vec3(0.75, 0.85, 1.0), hh);
+                  vec3 S = sunRad * lightT * phase + sunRad * 0.18 * exp(-ld * sigma * 0.35) + amb * 0.9;
+                  col += T * (1.0 - exp(-od)) * S;
+                  T *= exp(-od);
+                  tau += od;
+                }
+                t += dt;
+              }
+              c = sky * T + col;
+            }
+            if (uXray > 0.5) {
+              float cost = uOn > 0.5 ? used / float(uSteps) : 0.0;
+              c = heat(tau / 2.5) * (0.4 + 0.6 * cost);
+              c = pow(c, vec3(2.2));
+            }
+            vec3 mapped = vec3(1.0) - exp(-c * 1.1);
+            gl_FragColor = vec4(pow(mapped, vec3(1.0 / 2.2)), 1.0);
+          }
+        `,
+      });
+      const cloudDome = new THREE.Mesh(new THREE.SphereGeometry(600, 32, 16), cloudMat);
+      cloudDome.renderOrder = -10;
+      cloudDome.frustumCulled = false;
+      scene.add(cloudDome);
+
+      // Sky island: rocky underside, grass cap, broken pillar ring, altar
+      const rockMat = new THREE.MeshStandardMaterial({ color: 0x6b6258, roughness: 0.95, flatShading: true });
+      const grassMat = new THREE.MeshStandardMaterial({ color: 0x4f7d3a, roughness: 0.9 });
+      const ruinMat = new THREE.MeshStandardMaterial({ color: 0xd4cdbf, roughness: 0.8 });
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 4.8, 0.5, 40), grassMat);
+      cap.receiveShadow = true;
+      cap.castShadow = true;
+      scene.add(cap);
+      const coneGeo = new THREE.ConeGeometry(4.8, 10, 28, 8);
+      coneGeo.rotateX(Math.PI);
+      {
+        const pa = coneGeo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pa.count; i++) {
+          const x = pa.getX(i);
+          const y = pa.getY(i);
+          const z = pa.getZ(i);
+          const k = 1 + 0.14 * Math.sin(x * 1.7 + z * 1.1 + y * 0.9) + 0.08 * Math.sin(z * 3.1 - y * 1.7);
+          pa.setXYZ(i, x * k, y + 0.25 * Math.sin(x * 2.3 + z * 1.9), z * k);
+        }
+        coneGeo.computeVertexNormals();
+      }
+      const under = new THREE.Mesh(coneGeo, rockMat);
+      under.position.y = -5.25;
+      under.castShadow = true;
+      scene.add(under);
+      const pillarH = [3.2, 2.6, 3.6, 1.4, 3.0, 0.9, 2.8];
+      pillarH.forEach((h, k) => {
+        const a = (k / pillarH.length) * Math.PI * 2 + 0.3;
+        const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.4, h, 10), ruinMat);
+        pil.position.set(Math.cos(a) * 3.7, 0.25 + h / 2, Math.sin(a) * 3.7);
+        pil.castShadow = true;
+        pil.receiveShadow = true;
+        scene.add(pil);
+      });
+      const altar = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.6, 1.2), ruinMat);
+      altar.position.set(1.7, 0.55, -0.9);
+      altar.castShadow = true;
+      altar.receiveShadow = true;
+      scene.add(altar);
+      const bobRocks: Array<{ m: THREE.Mesh; y0: number; ph: number }> = [];
+      for (let k = 0; k < 6; k++) {
+        const a = k * 1.05 + 0.4;
+        const r = 13 + (k % 3) * 4;
+        const rk = new THREE.Mesh(new THREE.DodecahedronGeometry(0.9 + (k % 3) * 0.5, 0), rockMat);
+        rk.position.set(Math.cos(a) * r, -2 + (k % 4) * 2.4, Math.sin(a) * r);
+        scene.add(rk);
+        bobRocks.push({ m: rk, y0: rk.position.y, ph: k });
+      }
+
+      // OFF fallback: flat opaque grey 2D billboard discs (static, no depth, no translucency)
+      const flatGeo = new THREE.CircleGeometry(1, 40);
+      const flatMat = new THREE.MeshBasicMaterial({ color: 0x8e939c, toneMapped: false, side: THREE.DoubleSide });
+      const flatGroup = new THREE.Group();
+      for (let i = 0; i < 8; i++) {
+        const az = i * 0.785 + 0.3;
+        const el = 0.45 + (i % 3) * 0.18;
+        const bx = Math.cos(az) * Math.cos(el) * 150;
+        const by = Math.sin(el) * 150;
+        const bz = Math.sin(az) * Math.cos(el) * 150;
+        for (let j = 0; j < 4; j++) {
+          const disc = new THREE.Mesh(flatGeo, flatMat);
+          const s = 9 + (j % 2) * 4;
+          disc.scale.set(s, s, 1);
+          disc.position.set(bx - Math.sin(az) * (j - 1.5) * 9, by + (j % 2 ? 3 : -1), bz + Math.cos(az) * (j - 1.5) * 9);
+          flatGroup.add(disc);
+        }
+      }
+      flatGroup.visible = false;
+      scene.add(flatGroup);
+
+      placeCamera = () => {
+        const pitch = Math.max(-0.15, Math.min(1.3, 0.42 + (1.08 - orbit.phi)));
+        const yaw = orbit.theta;
+        camera.position.set(0, 1.95, 0);
+        camera.lookAt(Math.cos(pitch) * Math.cos(yaw) * 10, 1.95 + Math.sin(pitch) * 10, Math.cos(pitch) * Math.sin(yaw) * 10);
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const cov = Math.max(0.2, Math.min(0.9, (p.coverage ?? 58) / 100));
+        const steps = Math.round(Math.max(12, Math.min(48, p.steps ?? 28)));
+        cloudU.uTime.value = t;
+        cloudU.uCov.value = cov;
+        cloudU.uSteps.value = steps;
+        cloudU.uOn.value = on ? 1 : 0;
+        cloudU.uXray.value = xOn && on ? 1 : 0;
+        flatGroup.visible = !on;
+        if (!on) flatGroup.children.forEach((c) => c.lookAt(camera.position));
+        bobRocks.forEach((b) => {
+          b.m.position.y = b.y0 + Math.sin(t * 0.5 + b.ph) * 0.5;
+          b.m.rotation.y = t * 0.1 + b.ph;
+        });
+        return on
+          ? `March Steps ${steps} · Coverage ${(cov * 100).toFixed(0)}% · Scattering Beer-Lambert + HG`
+          : 'March Steps 0 · Coverage static · Scattering Flat 2D';
+      };
+    } else if (conceptId === 'snow-dust-accumulation') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      floorGrid.visible = false;
+      scene.background = new THREE.Color(0x9fc2e0);
+      scene.fog = new THREE.Fog(0xb9d3e8, 20, 46);
+      hemi.color.set(0xcfe2ff);
+      hemi.groundColor.set(0x3a3f4a);
+      hemi.intensity = 0.7;
+      keyLight.color.set(0xfff4e0);
+      keyLight.intensity = 2.6;
+      keyLight.position.set(-6, 8, 5);
+      keyLight.shadow.mapSize.set(2048, 2048);
+      const sd = 10;
+      keyLight.shadow.camera.left = -sd;
+      keyLight.shadow.camera.right = sd;
+      keyLight.shadow.camera.top = sd;
+      keyLight.shadow.camera.bottom = -sd;
+      keyLight.shadow.camera.far = 34;
+      keyLight.shadow.camera.updateProjectionMatrix();
+
+      const snowU = {
+        uAmount: { value: 0.72 },
+        uSharp: { value: 5 },
+        uOn: { value: 1 },
+        uXray: { value: 0 },
+        uTime: { value: 0 },
+      };
+      const stoneMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.02, envMapIntensity: 0.5 });
+      stoneMat.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, snowU);
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nvarying vec3 vWN;\nvarying vec3 vWP;')
+          .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nvWN = normalize(mat3(modelMatrix) * objectNormal);')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+            uniform float uAmount, uSharp, uOn, uXray, uTime;
+            varying vec3 vWN;
+            varying vec3 vWP;
+            ${NOISE3_GLSL}`
+          )
+          .replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+            // World-normal up-facing accumulation: smoothstep(threshold, 1, dot(N, Up)^sharpness + noise)
+            float sUp = clamp(normalize(vWN).y, 0.0, 1.0);
+            float sAcc = pow(sUp, uSharp);
+            float sNoise = nFbm(vWP * 2.2) * 0.65 + nNoise(vWP * 9.0) * 0.35;
+            float sThr = clamp(1.0 - uAmount, 0.0, 0.985);
+            float sMask = smoothstep(sThr, 1.0, sAcc + (sNoise - 0.5) * 0.34);
+            sMask = smoothstep(0.35, 0.65, sMask + (sNoise - 0.5) * 0.5) * smoothstep(0.0, 0.03, uAmount) * uOn;
+            vec3 sStone = mix(vec3(0.13, 0.12, 0.13), vec3(0.30, 0.28, 0.27), nFbm(vWP * 4.0));
+            diffuseColor.rgb = mix(sStone, vec3(0.92, 0.95, 1.0), sMask);`
+          )
+          .replace(
+            '#include <roughnessmap_fragment>',
+            `#include <roughnessmap_fragment>
+            roughnessFactor = mix(roughnessFactor, 0.5, sMask);`
+          )
+          .replace(
+            '#include <emissivemap_fragment>',
+            `#include <emissivemap_fragment>
+            {
+              float sh = nHash(floor(vWP * 120.0));
+              vec3 svd = normalize(cameraPosition - vWP);
+              float tw = step(0.997, sh) * pow(0.5 + 0.5 * sin(uTime * 2.5 + sh * 500.0 + dot(svd, vec3(7.0, 11.0, 5.0)) * 6.0), 6.0);
+              totalEmissiveRadiance += vec3(1.0) * tw * sMask * 3.0;
+            }`
+          )
+          .replace(
+            '#include <dithering_fragment>',
+            `#include <dithering_fragment>
+            if (uXray > 0.5) {
+              vec3 xc = mix(vec3(0.20, 0.03, 0.35), vec3(0.10, 0.90, 1.0), sMask);
+              xc = mix(xc, vec3(1.0), smoothstep(0.7, 1.0, sMask));
+              gl_FragColor = vec4(xc, 1.0);
+            }`
+          );
+      };
+
+      const structMeshes: THREE.Mesh[] = [];
+      const addStruct = (geo: THREE.BufferGeometry, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0) => {
+        const m = new THREE.Mesh(geo, stoneMat);
+        m.position.set(x, y, z);
+        m.rotation.set(rx, ry, rz);
+        m.castShadow = true;
+        m.receiveShadow = true;
+        scene.add(m);
+        structMeshes.push(m);
+        return m;
+      };
+
+      const ground = new THREE.Mesh(new THREE.CircleGeometry(40, 64).rotateX(-Math.PI / 2), stoneMat);
+      ground.receiveShadow = true;
+      scene.add(ground);
+
+      // Archway: stepped pillars (ledges catch snow) + voussoir ring with one missing block
+      const pillar = (x: number, blocks: number) => {
+        for (let i = 0; i < blocks; i++) {
+          const w = 1.3 - 0.04 * i;
+          addStruct(new THREE.BoxGeometry(w, 0.9, 1.3), x + (((i * 7) % 5) - 2) * 0.035, 0.45 + i * 0.9, 0, 0, (((i * 3) % 5) - 2) * 0.03, 0);
+        }
+      };
+      pillar(-2.9, 5);
+      pillar(2.9, 3);
+      const ARCH_Y = 4.5;
+      for (let k = 0; k < 9; k++) {
+        if (k === 6) continue;
+        const th = ((k + 0.5) * Math.PI) / 9;
+        addStruct(new THREE.BoxGeometry(0.98, 0.9, 1.3), Math.cos(th) * 2.9, ARCH_Y + Math.sin(th) * 2.9, 0, 0, 0, th - Math.PI / 2);
+      }
+      addStruct(new THREE.BoxGeometry(0.98, 0.9, 1.3), 3.9, 0.45, 1.8, 0, 0.5, 0.15); // fallen voussoir
+
+      // Angled boulders (non-uniformly scaled + displaced, scale baked into geometry so world normals stay correct)
+      const boulder = (r: number, sx: number, sy: number, sz: number, seed: number) => {
+        const geo = new THREE.IcosahedronGeometry(r, 3);
+        const pa = geo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < pa.count; i++) {
+          const x = pa.getX(i);
+          const y = pa.getY(i);
+          const z = pa.getZ(i);
+          const k = 1 + 0.16 * Math.sin(x * 2.9 + y * 1.7 + seed) + 0.1 * Math.sin(y * 4.1 + z * 2.7 + seed * 2) + 0.06 * Math.sin(z * 6.3 + x * 3.3);
+          pa.setXYZ(i, x * k * sx, y * k * sy, z * k * sz);
+        }
+        geo.computeVertexNormals();
+        return geo;
+      };
+      addStruct(boulder(1.3, 1.2, 0.8, 1.0, 1), -4.8, 0.7, 2.6, 0.2, 0.6, 0.35);
+      addStruct(boulder(1.0, 1.0, 1.1, 0.9, 2), -5.8, 0.8, -1.6, -0.3, 1.2, 0.2);
+      addStruct(boulder(1.5, 1.1, 0.7, 1.2, 3), 3.0, 0.55, -3.8, 0.1, -0.5, -0.3);
+      addStruct(boulder(0.7, 1.0, 0.8, 1.0, 4), 0.6, 0.35, 3.4, 0.4, 0.2, 0.5);
+      addStruct(boulder(0.9, 1.2, 0.7, 0.9, 5), -1.4, 0.4, -3.2, 0.0, 0.9, 0.25);
+
+      // Weathered statue on a stepped plinth
+      const SX = 5.4;
+      const SZ = 1.2;
+      addStruct(new THREE.BoxGeometry(1.5, 0.45, 1.5), SX, 0.225, SZ, 0, 0.3, 0);
+      addStruct(new THREE.BoxGeometry(1.1, 0.5, 1.1), SX, 0.7, SZ, 0, 0.34, 0);
+      addStruct(new THREE.ConeGeometry(0.55, 1.5, 12), SX, 1.7, SZ);
+      addStruct(new THREE.CapsuleGeometry(0.3, 0.7, 4, 10), SX, 2.5, SZ);
+      addStruct(new THREE.BoxGeometry(1.0, 0.24, 0.42), SX, 2.78, SZ, 0, 0.3, 0.06);
+      addStruct(new THREE.SphereGeometry(0.26, 14, 12), SX, 3.18, SZ);
+      addStruct(new THREE.CapsuleGeometry(0.1, 0.8, 4, 8), SX + 0.55, 2.55, SZ - 0.15, 0, 0.3, -0.35);
+      addStruct(new THREE.CapsuleGeometry(0.1, 0.8, 4, 8), SX - 0.55, 3.0, SZ + 0.1, 0, 0.3, 2.3);
+
+      // Area-weighted triangle data for the "Covered Surface %" readout (structures only, ground excluded)
+      scene.updateMatrixWorld(true);
+      const triArea: number[] = [];
+      const triNy: number[] = [];
+      {
+        const va = new THREE.Vector3();
+        const vb = new THREE.Vector3();
+        const vc = new THREE.Vector3();
+        const e1 = new THREE.Vector3();
+        const e2 = new THREE.Vector3();
+        for (const m of structMeshes) {
+          const pos = m.geometry.attributes.position as THREE.BufferAttribute;
+          const index = m.geometry.index;
+          const triCount = index ? index.count / 3 : pos.count / 3;
+          for (let i = 0; i < triCount; i++) {
+            const ia = index ? index.getX(i * 3) : i * 3;
+            const ib = index ? index.getX(i * 3 + 1) : i * 3 + 1;
+            const ic = index ? index.getX(i * 3 + 2) : i * 3 + 2;
+            va.fromBufferAttribute(pos, ia).applyMatrix4(m.matrixWorld);
+            vb.fromBufferAttribute(pos, ib).applyMatrix4(m.matrixWorld);
+            vc.fromBufferAttribute(pos, ic).applyMatrix4(m.matrixWorld);
+            e1.subVectors(vb, va);
+            e2.subVectors(vc, va);
+            e1.cross(e2);
+            const len = e1.length();
+            if (len < 1e-9) continue;
+            triArea.push(len * 0.5);
+            triNy.push(e1.y / len);
+          }
+        }
+      }
+      let lastKey = '';
+      let coveredPct = 0;
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const amount = Math.max(0, Math.min(1, (p.amount ?? 72) / 100));
+        const sharp = p.sharp ?? 5;
+        snowU.uAmount.value = amount;
+        snowU.uSharp.value = sharp;
+        snowU.uOn.value = on ? 1 : 0;
+        snowU.uXray.value = xOn ? 1 : 0;
+        snowU.uTime.value = t;
+        const thr = Math.min(0.985, Math.max(0, 1 - amount));
+        const key = `${amount}|${sharp}`;
+        if (key !== lastKey) {
+          lastKey = key;
+          let a = 0;
+          let cov = 0;
+          for (let i = 0; i < triArea.length; i++) {
+            a += triArea[i];
+            cov += triArea[i] * sstepJS(thr, 1, Math.pow(Math.max(0, triNy[i]), sharp));
+          }
+          coveredPct = a > 0 && amount > 0.03 ? (cov / a) * 100 : 0;
+        }
+        if (!on) return 'Accumulation 0% · Covered Surface 0% · Up-Dot Threshold — (bare stone)';
+        const accUp = thr + (1 - thr) * 0.5;
+        const upDot = Math.pow(accUp, 1 / sharp);
+        return `Accumulation ${(amount * 100).toFixed(0)}% · Covered Surface ${coveredPct.toFixed(0)}% · Up-Dot Threshold N·Up ≥ ${upDot.toFixed(2)}`;
       };
     }
 

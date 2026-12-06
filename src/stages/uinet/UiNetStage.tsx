@@ -19699,6 +19699,2345 @@ const AtomicityLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 };
 
 /* ============================================================================
+   WAVE 13 LABS (World 02): Floating-Point Determinism, Large-World Origin Rebasing,
+   Linearizability, Fuzzing, Property-Based Testing
+   ============================================================================ */
+
+/* ----------------------------------------------------------------------------
+   LAB: FLOATING-POINT DETERMINISM (real float32 FMA vs non-FMA rounding, real Q16.16 integer math)
+   ---------------------------------------------------------------------------- */
+/* ---- FLOAT DETERMINISM PURE SIM ---- */
+const FPD_N = 14;
+const FPD_W = 100; // world units
+const FPD_H = 62;
+const FPD_R = 4.5;
+const FPD_DT = 1 / 60;
+const FPD_TICKS = 600;
+const FPD_ONE = 65536;
+const FPD_LUT_N = 16384;
+const FPD_LUT_SIN: Int32Array = (() => {
+  const t = new Int32Array(FPD_LUT_N);
+  for (let i = 0; i < FPD_LUT_N; i += 1) t[i] = Math.round(Math.sin((i / FPD_LUT_N) * Math.PI * 2) * FPD_ONE);
+  return t;
+})();
+
+const fpdF32 = new Float32Array(1);
+const fpdU32 = new Uint32Array(fpdF32.buffer);
+const fpdBits = (v: number): number => {
+  fpdF32[0] = v;
+  return fpdU32[0];
+};
+/** Monotonic integer key so |key(a)-key(b)| is the ULP distance between two float32 values. */
+const fpdOrdered = (v: number): number => {
+  const b = fpdBits(v);
+  return b & 0x80000000 ? -(b & 0x7fffffff) : b;
+};
+const fpdUlpDist = (a: number, b: number): number => Math.abs(fpdOrdered(a) - fpdOrdered(b));
+const fpdNudge = (v: number, dir: number): number => {
+  if (v === 0 || !Number.isFinite(v)) return v;
+  fpdF32[0] = v;
+  fpdU32[0] = (fpdU32[0] + (v > 0 ? dir : -dir)) >>> 0;
+  return fpdF32[0];
+};
+
+type FpdArch = 'x86' | 'arm';
+interface FpdState {
+  px: Float32Array;
+  py: Float32Array;
+  vx: Float32Array;
+  vy: Float32Array;
+  ix: Int32Array; // fixed-point mirror
+  iy: Int32Array;
+  ivx: Int32Array;
+  ivy: Int32Array;
+}
+const fpdInit = (): FpdState => {
+  const s: FpdState = {
+    px: new Float32Array(FPD_N),
+    py: new Float32Array(FPD_N),
+    vx: new Float32Array(FPD_N),
+    vy: new Float32Array(FPD_N),
+    ix: new Int32Array(FPD_N),
+    iy: new Int32Array(FPD_N),
+    ivx: new Int32Array(FPD_N),
+    ivy: new Int32Array(FPD_N),
+  };
+  for (let i = 0; i < FPD_N; i += 1) {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    const x = 12 + col * 19 + (row % 2) * 7;
+    const y = 10 + row * 20;
+    const ang = 0.9 + i * 0.71;
+    const sp = 26 + (i % 4) * 5;
+    s.px[i] = x;
+    s.py[i] = y;
+    s.vx[i] = Math.cos(ang) * sp;
+    s.vy[i] = Math.sin(ang) * sp;
+    s.ix[i] = Math.round(x * FPD_ONE);
+    s.iy[i] = Math.round(y * FPD_ONE);
+    s.ivx[i] = Math.round(Math.cos(ang) * sp * FPD_ONE);
+    s.ivy[i] = Math.round(Math.sin(ang) * sp * FPD_ONE);
+  }
+  return s;
+};
+
+/* --- float32 stepping, two "CPUs" --- */
+const fpdStepFloat = (s: FpdState, tick: number, arch: FpdArch) => {
+  const fr = Math.fround;
+  const fused = arch === 'x86';
+  // x86: fused multiply-add (single rounding). ARM64 (here, FMA contraction off): two roundings.
+  const madd = (a: number, b: number, c: number) => (fused ? fr(a * b + c) : fr(fr(a * b) + c));
+  // trig: x86 libm-style correctly rounded result; ARM64 vectorised polynomial lands 1 ULP off on ~1/4 of inputs
+  let trigCalls = 0;
+  const sinF = (x: number) => {
+    const r = fr(Math.sin(x));
+    if (fused) return r;
+    trigCalls += 1;
+    return (fpdBits(r) + trigCalls) % 4 === 0 ? fpdNudge(r, 1) : r;
+  };
+  const cosF = (x: number) => {
+    const r = fr(Math.cos(x));
+    if (fused) return r;
+    trigCalls += 1;
+    return (fpdBits(r) + trigCalls) % 4 === 0 ? fpdNudge(r, -1) : r;
+  };
+  const { px, py, vx, vy } = s;
+  for (let i = 0; i < FPD_N; i += 1) {
+    const ang = fr(fr(0.045) * sinF(fr(fr(0.07) * tick + i)));
+    const c = cosF(ang);
+    const sn = sinF(ang);
+    const nvx = madd(vx[i], c, fr(-fr(vy[i] * sn)));
+    const nvy = madd(vx[i], sn, fr(vy[i] * c));
+    vx[i] = nvx;
+    vy[i] = nvy;
+    px[i] = madd(vx[i], FPD_DT, px[i]);
+    py[i] = madd(vy[i], FPD_DT, py[i]);
+    if (px[i] < FPD_R) {
+      px[i] = fr(2 * FPD_R - px[i]);
+      vx[i] = -vx[i];
+    } else if (px[i] > FPD_W - FPD_R) {
+      px[i] = fr(2 * (FPD_W - FPD_R) - px[i]);
+      vx[i] = -vx[i];
+    }
+    if (py[i] < FPD_R) {
+      py[i] = fr(2 * FPD_R - py[i]);
+      vy[i] = -vy[i];
+    } else if (py[i] > FPD_H - FPD_R) {
+      py[i] = fr(2 * (FPD_H - FPD_R) - py[i]);
+      vy[i] = -vy[i];
+    }
+  }
+  for (let i = 0; i < FPD_N; i += 1) {
+    for (let j = i + 1; j < FPD_N; j += 1) {
+      const dx = fr(px[j] - px[i]);
+      const dy = fr(py[j] - py[i]);
+      const d2 = madd(dx, dx, fr(dy * dy));
+      if (d2 >= 4 * FPD_R * FPD_R || d2 === 0) continue;
+      const d = fr(Math.sqrt(d2));
+      const nx = fr(dx / d);
+      const ny = fr(dy / d);
+      const dvx = fr(vx[i] - vx[j]);
+      const dvy = fr(vy[i] - vy[j]);
+      const vn = madd(dvx, nx, fr(dvy * ny));
+      if (vn <= 0) continue;
+      vx[i] = fr(vx[i] - fr(vn * nx));
+      vy[i] = fr(vy[i] - fr(vn * ny));
+      vx[j] = fr(vx[j] + fr(vn * nx));
+      vy[j] = fr(vy[j] + fr(vn * ny));
+      const push = fr(fr(2 * FPD_R - d) * 0.5);
+      px[i] = fr(px[i] - fr(push * nx));
+      py[i] = fr(py[i] - fr(push * ny));
+      px[j] = fr(px[j] + fr(push * nx));
+      py[j] = fr(py[j] + fr(push * ny));
+    }
+  }
+};
+
+/* --- Q16.16 stepping: identical integer code on every CPU --- */
+const fpdMul = (a: number, b: number): number => {
+  const ah = a >> 16;
+  const al = a & 0xffff;
+  return (ah * b + Math.floor((al * b) / 65536)) | 0;
+};
+const fpdDiv = (a: number, b: number): number => Math.floor((a * 65536) / b) | 0;
+const fpdSqrt = (a: number): number => (a <= 0 ? 0 : Math.floor(Math.sqrt(a * 65536)) | 0);
+const fpdSinQ = (turns: number): number => FPD_LUT_SIN[turns & (FPD_LUT_N - 1)]; // turns in 1/1024 of a circle
+const fpdCosQ = (turns: number): number => FPD_LUT_SIN[(turns + FPD_LUT_N / 4) & (FPD_LUT_N - 1)];
+const fpdStepFixed = (s: FpdState, tick: number) => {
+  const { ix, iy, ivx, ivy } = s;
+  const R = FPD_R * FPD_ONE;
+  const W = FPD_W * FPD_ONE;
+  const H = FPD_H * FPD_ONE;
+  const DT = Math.round(FPD_ONE / 60);
+  for (let i = 0; i < FPD_N; i += 1) {
+    // angle = 0.045 * sin(0.07 t + i)  (rad)  -> LUT index in 1/1024 turns
+    const a1 = Math.round(((0.07 * tick + i) / (Math.PI * 2)) * FPD_LUT_N);
+    const angRad = fpdMul(Math.round(0.045 * FPD_ONE), fpdSinQ(a1));
+    const idx = Math.round((angRad / FPD_ONE / (Math.PI * 2)) * FPD_LUT_N);
+    const c = fpdCosQ(idx);
+    const sn = fpdSinQ(idx);
+    const nvx = (fpdMul(ivx[i], c) - fpdMul(ivy[i], sn)) | 0;
+    const nvy = (fpdMul(ivx[i], sn) + fpdMul(ivy[i], c)) | 0;
+    ivx[i] = nvx;
+    ivy[i] = nvy;
+    ix[i] = (ix[i] + fpdMul(ivx[i], DT)) | 0;
+    iy[i] = (iy[i] + fpdMul(ivy[i], DT)) | 0;
+    if (ix[i] < R) {
+      ix[i] = 2 * R - ix[i];
+      ivx[i] = -ivx[i];
+    } else if (ix[i] > W - R) {
+      ix[i] = 2 * (W - R) - ix[i];
+      ivx[i] = -ivx[i];
+    }
+    if (iy[i] < R) {
+      iy[i] = 2 * R - iy[i];
+      ivy[i] = -ivy[i];
+    } else if (iy[i] > H - R) {
+      iy[i] = 2 * (H - R) - iy[i];
+      ivy[i] = -ivy[i];
+    }
+  }
+  for (let i = 0; i < FPD_N; i += 1) {
+    for (let j = i + 1; j < FPD_N; j += 1) {
+      const dx = (ix[j] - ix[i]) | 0;
+      const dy = (iy[j] - iy[i]) | 0;
+      const d2 = (fpdMul(dx, dx) + fpdMul(dy, dy)) | 0;
+      if (d2 >= 4 * FPD_R * FPD_R * FPD_ONE || d2 <= 0) continue;
+      const d = fpdSqrt(d2);
+      if (d <= 0) continue;
+      const nx = fpdDiv(dx, d);
+      const ny = fpdDiv(dy, d);
+      const dvx = (ivx[i] - ivx[j]) | 0;
+      const dvy = (ivy[i] - ivy[j]) | 0;
+      const vn = (fpdMul(dvx, nx) + fpdMul(dvy, ny)) | 0;
+      if (vn <= 0) continue;
+      ivx[i] = (ivx[i] - fpdMul(vn, nx)) | 0;
+      ivy[i] = (ivy[i] - fpdMul(vn, ny)) | 0;
+      ivx[j] = (ivx[j] + fpdMul(vn, nx)) | 0;
+      ivy[j] = (ivy[j] + fpdMul(vn, ny)) | 0;
+      const push = (fpdMul(2 * R - d, FPD_ONE / 2)) | 0;
+      ix[i] = (ix[i] - fpdMul(push, nx)) | 0;
+      iy[i] = (iy[i] - fpdMul(push, ny)) | 0;
+      ix[j] = (ix[j] + fpdMul(push, nx)) | 0;
+      iy[j] = (iy[j] + fpdMul(push, ny)) | 0;
+    }
+  }
+};
+
+
+const fpdHex32 = (bits: number): string => (bits >>> 0).toString(16).toUpperCase().padStart(8, '0');
+
+const FloatDeterminismLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const speed = params.speed ?? 2;
+  const propsRef = useRef({ enabled, speed, xray, onReadout });
+  propsRef.current = { enabled, speed, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let fixed = propsRef.current.enabled;
+    let A = fpdInit();
+    let B = fpdInit();
+    let tick = 0;
+    let acc = 0;
+    let hist = new Float64Array(FPD_TICKS);
+    let ulpNow = 0;
+    let driftUnits = 0;
+    let worstBall = 0;
+    let firstDiffTick = -1;
+    let desyncTick = -1;
+    let scalePx = 8;
+    let hits: W10Hit[] = [];
+    let hover = '';
+
+    const restart = () => {
+      fixed = propsRef.current.enabled;
+      A = fpdInit();
+      B = fpdInit();
+      tick = 0;
+      acc = 0;
+      hist = new Float64Array(FPD_TICKS);
+      ulpNow = 0;
+      driftUnits = 0;
+      worstBall = 0;
+      firstDiffTick = -1;
+      desyncTick = -1;
+    };
+    const posX = (s: FpdState, i: number) => (fixed ? s.ix[i] / FPD_ONE : s.px[i]);
+    const posY = (s: FpdState, i: number) => (fixed ? s.iy[i] / FPD_ONE : s.py[i]);
+    const measure = () => {
+      let m = 0;
+      let u = 0;
+      let wb = 0;
+      for (let i = 0; i < FPD_N; i += 1) {
+        const d = fixed
+          ? Math.abs(A.ix[i] - B.ix[i]) + Math.abs(A.iy[i] - B.iy[i])
+          : Math.hypot(A.px[i] - B.px[i], A.py[i] - B.py[i]);
+        const ul = fixed ? 0 : Math.max(fpdUlpDist(A.px[i], B.px[i]), fpdUlpDist(A.py[i], B.py[i]));
+        if (d > m) m = d;
+        if (ul >= u) {
+          u = ul;
+          wb = i;
+        }
+      }
+      driftUnits = fixed ? m / FPD_ONE : m;
+      ulpNow = u;
+      worstBall = wb;
+      hist[tick - 1] = driftUnits;
+      if (firstDiffTick < 0 && (driftUnits > 0 || u > 0)) firstDiffTick = tick;
+      if (desyncTick < 0 && driftUnits * scalePx > 3) desyncTick = tick;
+    };
+
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id) => {
+        hover = id;
+      },
+      (id) => {
+        if (id === 'reset') restart();
+      }
+    );
+
+    const bitRow = (x: number, y: number, bits: number, other: number, cell: number, col: string) => {
+      for (let b = 31; b >= 0; b -= 1) {
+        const i = 31 - b;
+        const cx = x + i * cell + (i > 0 ? 2 : 0) + (i > 8 ? 2 : 0);
+        const v = (bits >>> b) & 1;
+        const differs = ((bits ^ other) >>> b) & 1;
+        ctx.fillStyle = differs ? W7_RED : v ? col : NET_PANEL_2;
+        ctx.fillRect(cx, y, cell - 1, 14);
+        if (differs) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(cx + 0.5, y + 0.5, cell - 2, 13);
+        }
+      }
+    };
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { enabled: en, speed: sp, xray: xOn, onReadout: report } = propsRef.current;
+      if (en !== fixed) restart();
+
+      if (tick < FPD_TICKS) {
+        acc += dt * 60 * sp;
+        let steps = Math.floor(acc);
+        acc -= steps;
+        steps = Math.min(steps, 40);
+        for (let s = 0; s < steps && tick < FPD_TICKS; s += 1) {
+          if (fixed) {
+            fpdStepFixed(A, tick);
+            fpdStepFixed(B, tick);
+          } else {
+            fpdStepFloat(A, tick, 'x86');
+            fpdStepFloat(B, tick, 'arm');
+          }
+          tick += 1;
+          measure();
+        }
+      }
+
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · FLOAT DETERMINISM',
+        'ONE SIMULATION, TWO CPUS',
+        'Identical code and inputs on x86_64 (FMA) and ARM64 (IEEE). Watch a 1-ULP rounding difference become two different games.'
+      );
+      const x0 = 14;
+      const W = w - 28;
+      const top = 92;
+      const statusH = 56;
+      const botH = xOn ? Math.max(150, Math.min(200, h * 0.32)) : 0;
+      const arenaH = Math.max(150, h - top - statusH - botH - (xOn ? 10 : 0));
+      const aw = (W - 10) / 2;
+      scalePx = Math.max(2, Math.min((aw - 16) / FPD_W, (arenaH - 34) / FPD_H));
+      const driftPx = driftUnits * scalePx;
+      const desynced = driftPx > 3;
+      const aCol = NET_CYAN;
+      const bCol = W7_AMBER;
+
+      const arena = (ox: number, st: FpdState, label: string, sub: string, col: string, ghost: FpdState | null) => {
+        w10Box(ctx, ox, top, aw, arenaH, NET_PANEL, desynced && !fixed ? W7_RED : NET_LINE, desynced && !fixed ? 2 : 1);
+        w7Text(ctx, label, ox + 10, top + 16, `700 9px ${W7_PIX}`, col);
+        w7Text(ctx, sub, ox + aw - 10, top + 16, `600 9px ${W7_MONO}`, 'rgba(220,218,226,0.55)', 'right');
+        const gx = ox + (aw - FPD_W * scalePx) / 2;
+        const gy = top + 26;
+        ctx.fillStyle = NET_BG;
+        ctx.fillRect(gx, gy, FPD_W * scalePx, FPD_H * scalePx);
+        ctx.strokeStyle = NET_LINE;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(gx + 0.5, gy + 0.5, FPD_W * scalePx - 1, FPD_H * scalePx - 1);
+        for (let i = 0; i < FPD_N; i += 1) {
+          const cx = gx + posX(st, i) * scalePx;
+          const cy = gy + posY(st, i) * scalePx;
+          if (ghost && xOn) {
+            const qx = gx + posX(ghost, i) * scalePx;
+            const qy = gy + posY(ghost, i) * scalePx;
+            if (Math.hypot(qx - cx, qy - cy) > 0.6) {
+              ctx.strokeStyle = W7_RED;
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.moveTo(qx, qy);
+              ctx.lineTo(cx, cy);
+              ctx.stroke();
+            }
+            ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.arc(qx, qy, FPD_R * scalePx, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.fillStyle = col;
+          ctx.globalAlpha = 0.85;
+          ctx.beginPath();
+          ctx.arc(cx, cy, FPD_R * scalePx, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = '#050507';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          w7Text(ctx, String(i + 1), cx, cy + 3, `700 9px ${W7_MONO}`, '#050507', 'center');
+        }
+      };
+      arena(x0, A, 'CPU A · x86_64 FMA', fixed ? 'Q16.16 integer ALU' : 'fused multiply-add · f32', aCol, null);
+      arena(x0 + aw + 10, B, 'CPU B · ARM64 IEEE', fixed ? 'Q16.16 integer ALU' : 'separate mul + add · f32', bCol, A);
+
+      // banner
+      const bannerText = fixed
+        ? tick > 0
+          ? 'BIT-IDENTICAL · 0 ULP'
+          : 'READY'
+        : desynced
+          ? 'DESYNC'
+          : ulpNow > 0
+            ? 'DIVERGING…'
+            : 'IN SYNC';
+      const bannerCol = fixed ? W7_GREEN : desynced ? W7_RED : ulpNow > 0 ? W7_AMBER : W7_GREEN;
+      ctx.font = `700 11px ${W7_PIX}`;
+      const bw = ctx.measureText(bannerText).width + 20;
+      w10Box(ctx, x0 + W / 2 - bw / 2, top + arenaH - 28, bw, 22, NET_BG, bannerCol, 2);
+      w7Text(ctx, bannerText, x0 + W / 2, top + arenaH - 13, `700 11px ${W7_PIX}`, bannerCol, 'center');
+
+      // x-ray
+      if (xOn) {
+        const by = top + arenaH + 10;
+        const bw1 = Math.min(430, W * 0.5);
+        w10Box(ctx, x0, by, bw1, botH, NET_BG, NET_LINE);
+        const k = worstBall;
+        w7Text(ctx, `BIT COMPARE · ball ${k + 1} x-coordinate`, x0 + 10, by + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+        const cell = Math.max(7, Math.min(11, (bw1 - 30) / 32));
+        const bitsA = fixed ? A.ix[k] >>> 0 : fpdBits(A.px[k]);
+        const bitsB = fixed ? B.ix[k] >>> 0 : fpdBits(B.px[k]);
+        w7Text(ctx, 'A', x0 + 8, by + 44, `700 10px ${W7_MONO}`, aCol);
+        w7Text(ctx, 'B', x0 + 8, by + 68, `700 10px ${W7_MONO}`, bCol);
+        const bx = x0 + 22;
+        bitRow(bx, by + 33, bitsA, bitsB, cell, aCol);
+        bitRow(bx, by + 57, bitsB, bitsA, cell, bCol);
+        w7Text(ctx, fixed ? 'sign + 15 int + 16 frac (Q16.16)' : 'sign | exponent (8) | mantissa (23)', bx, by + 92, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+        w7Text(ctx, `A 0x${fpdHex32(bitsA)}   B 0x${fpdHex32(bitsB)}`, bx, by + 110, `700 10px ${W7_MONO}`, '#ffffff');
+        const diffBits = (() => {
+          let v = (bitsA ^ bitsB) >>> 0;
+          let c = 0;
+          while (v) {
+            c += v & 1;
+            v >>>= 1;
+          }
+          return c;
+        })();
+        w7Text(
+          ctx,
+          fixed ? 'XOR = 0x00000000 · every bit equal' : `XOR = 0x${fpdHex32(bitsA ^ bitsB)} · ${diffBits} bits differ · ${ulpNow.toLocaleString()} ULP`,
+          bx,
+          by + 128,
+          `700 10px ${W7_MONO}`,
+          fixed || diffBits === 0 ? W7_GREEN : W7_RED
+        );
+        if (botH > 150) w7Text(ctx, fixed ? 'integer add/mul/shift are exact: no rounding mode, no FMA' : 'FMA rounds once, mul+add rounds twice: legal under IEEE-754, different bits', bx, by + 146, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+
+        // divergence plot
+        const px0 = x0 + bw1 + 10;
+        const pw = W - bw1 - 10;
+        w10Box(ctx, px0, by, pw, botH, NET_BG, NET_LINE);
+        w7Text(ctx, 'DIVERGENCE vs TICK (log scale)', px0 + 10, by + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+        const gx = px0 + 44;
+        const gw = pw - 58;
+        const gy = by + 26;
+        const gh = botH - 44;
+        ctx.strokeStyle = NET_LINE;
+        ctx.lineWidth = 1;
+        const decades = [-8, -6, -4, -2, 0, 2];
+        for (const dcd of decades) {
+          const yy = gy + gh * (1 - (dcd + 8) / 10);
+          ctx.beginPath();
+          ctx.moveTo(gx, yy);
+          ctx.lineTo(gx + gw, yy);
+          ctx.stroke();
+          w7Text(ctx, `1e${dcd}`, gx - 6, yy + 3, `500 8px ${W7_MONO}`, 'rgba(220,218,226,0.5)', 'right');
+        }
+        // visible threshold
+        const thr = Math.log10(3 / scalePx);
+        const ty = gy + gh * (1 - (thr + 8) / 10);
+        ctx.strokeStyle = W7_AMBER;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(gx, ty);
+        ctx.lineTo(gx + gw, ty);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        w7Text(ctx, 'visible (3 px)', gx + gw - 4, ty - 4, `600 8px ${W7_MONO}`, W7_AMBER, 'right');
+        if (fixed) {
+          ctx.strokeStyle = W7_GREEN;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(gx, gy + gh);
+          ctx.lineTo(gx + (gw * tick) / FPD_TICKS, gy + gh);
+          ctx.stroke();
+          w7Text(ctx, '0 ULP · flat at zero forever', gx + 8, gy + gh - 8, `700 10px ${W7_MONO}`, W7_GREEN);
+        } else {
+          ctx.strokeStyle = W7_RED;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          let started = false;
+          for (let t = 0; t < tick; t += 1) {
+            const lv = Math.max(-8, Math.min(2, Math.log10(Math.max(hist[t], 1e-9))));
+            const xx = gx + (gw * t) / FPD_TICKS;
+            const yy = gy + gh * (1 - (lv + 8) / 10);
+            if (!started) {
+              ctx.moveTo(xx, yy);
+              started = true;
+            } else ctx.lineTo(xx, yy);
+          }
+          ctx.stroke();
+          if (firstDiffTick >= 0) {
+            const fx = gx + (gw * firstDiffTick) / FPD_TICKS;
+            ctx.strokeStyle = W7_AMBER;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(fx, gy);
+            ctx.lineTo(fx, gy + gh);
+            ctx.stroke();
+            w7Text(ctx, `1st ULP @ t${firstDiffTick}`, fx + 4, gy + 10, `600 8px ${W7_MONO}`, W7_AMBER);
+          }
+          if (desyncTick >= 0) {
+            const dx = gx + (gw * desyncTick) / FPD_TICKS;
+            ctx.strokeStyle = W7_RED;
+            ctx.beginPath();
+            ctx.moveTo(dx, gy);
+            ctx.lineTo(dx, gy + gh);
+            ctx.stroke();
+            w7Text(ctx, `DESYNC @ t${desyncTick}`, dx - 4, gy + 22, `700 8px ${W7_MONO}`, W7_RED, 'right');
+          }
+        }
+        w7Text(ctx, 't0', gx, gy + gh + 12, `500 8px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+        w7Text(ctx, `t${FPD_TICKS}`, gx + gw, gy + gh + 12, `500 8px ${W7_MONO}`, 'rgba(220,218,226,0.5)', 'right');
+      }
+
+      // buttons + status
+      hits = [];
+      const by2 = h - statusH + 6;
+      w12Btn(ctx, hits, hover, 'reset', 'RESET', x0, by2, 110, 28, NET_CYAN);
+      const done = tick >= FPD_TICKS;
+      w7Text(ctx, `TICK ${tick} / ${FPD_TICKS}${done ? ' · COMPLETE' : ''}`, x0 + 124, by2 + 18, `700 10px ${W7_MONO}`, 'rgba(220,218,226,0.7)');
+      w7Text(ctx, fixed ? 'Q16.16 fixed-point · integer ops + baked trig LUT' : 'FLOAT32 · FMA and libm trig differ by 1 ULP between CPUs', x0 + 300, by2 + 18, `700 10px ${W7_MONO}`, fixed ? W7_GREEN : W7_RED);
+      const ulpTxt = ulpNow > 9999999 ? '>10M' : ulpNow.toLocaleString();
+      w7Text(
+        ctx,
+        `DRIFT ${driftPx.toFixed(3)} px   BIT DIFF ${ulpTxt} ULP   MATH ${fixed ? 'Q16.16 FIXED' : 'FLOAT32'}`,
+        18,
+        h - 8,
+        `600 12px ${W7_MONO}`,
+        fixed ? W7_GREEN : desynced ? W7_RED : '#ffffff'
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`DRIFT ${driftPx.toFixed(3)} px · ${ulpTxt} ULP · ${fixed ? 'Q16.16 FIXED' : 'FLOAT32'}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB: LARGE-WORLD COORDINATES / ORIGIN REBASING (real Math.fround float32 pipeline)
+   ============================================================================ */
+const ORB_R = 24; // orbit radius (m)
+const ORB_OMEGA = 0.55; // rad/s
+const ORB_GRID = 12; // beacon spacing (m)
+const ORB_REBASE_AT = 16; // shift origin when the camera is this far from it (m)
+const ORB_HULL: [number, number][] = [
+  [4.2, 0],
+  [-2.4, 2.6],
+  [-1.2, 0],
+  [-2.4, -2.6],
+];
+
+/** Exact float32 spacing (ULP) at magnitude |x|: 2^(floor(log2|x|) - 23). */
+const orbUlp = (x: number): number => {
+  const a = Math.abs(x);
+  if (a < 1.1754943508222875e-38) return 1.401298464324817e-45;
+  return Math.pow(2, Math.floor(Math.log2(a)) - 23);
+};
+const orbFmtLen = (m: number): string => {
+  if (m >= 1000) return `${(m / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })} km`;
+  if (m >= 1) return `${m.toFixed(m >= 100 ? 0 : 1)} m`;
+  if (m >= 0.001) return `${(m * 100).toFixed(m >= 0.1 ? 0 : 1)} cm`;
+  return `${(m * 1e6).toFixed(m >= 1e-5 ? 1 : 2)} µm`;
+};
+
+const OriginRebasingLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const expo = params.dist ?? 6.602;
+  const propsRef = useRef({ enabled, expo, xray, onReadout });
+  propsRef.current = { enabled, expo, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const fr = Math.fround;
+    let phi = 0;
+    let paused = false;
+    let originX = 0;
+    let originY = 0;
+    let shifts = 0;
+    let flash = 0;
+    let lastDist = -1;
+    let lastRebase = false;
+    let hits: W10Hit[] = [];
+    let hover = '';
+
+    const distOf = (e: number) => {
+      const v = Math.pow(10, e);
+      const digits = Math.pow(10, Math.floor(Math.log10(v)) - 2);
+      return Math.max(10, Math.round(v / digits) * digits);
+    };
+    const resetOrigin = (cx: number, cy: number) => {
+      originX = cx;
+      originY = cy;
+      shifts = 0;
+    };
+
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id) => {
+        hover = id;
+      },
+      (id) => {
+        if (id === 'pause') paused = !paused;
+        if (id === 'reset') {
+          phi = 0;
+          lastDist = -1;
+        }
+      }
+    );
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { enabled: reb, expo: ex, xray: xOn, onReadout: report } = propsRef.current;
+      const D = distOf(ex);
+      const th0 = 0.6;
+      const cxW = D * Math.cos(th0); // station centre, float64 world coordinates (metres)
+      const cyW = D * Math.sin(th0);
+      if (!paused) phi += ORB_OMEGA * dt;
+      const shipX = cxW + ORB_R * Math.cos(phi);
+      const shipY = cyW + ORB_R * Math.sin(phi);
+      const camX = shipX;
+      const camY = shipY;
+      if (lastDist !== D || lastRebase !== reb) {
+        resetOrigin(camX, camY);
+        lastDist = D;
+        lastRebase = reb;
+      }
+      if (reb && Math.hypot(camX - originX, camY - originY) > ORB_REBASE_AT) {
+        originX = camX;
+        originY = camY;
+        shifts += 1;
+        flash = now;
+      }
+      if (!reb) {
+        originX = 0;
+        originY = 0;
+      }
+
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · LARGE WORLD',
+        `${orbFmtLen(D)} FROM THE ORIGIN`,
+        reb ? 'Floating origin: positions are stored relative to a nearby origin that follows the camera.' : 'Every vertex and the camera live in float32 world space. Far from zero, the numbers get coarse.'
+      );
+      const x0 = 14;
+      const W = w - 28;
+      const top = 92;
+      const rightW = xOn ? Math.min(310, W * 0.34) : 0;
+      const mainW = W - rightW - (xOn ? 10 : 0);
+      const panelH = Math.max(230, h - top - 70);
+      const mcx = x0 + mainW / 2;
+      const mcy = top + panelH / 2;
+      const ppm = Math.min(mainW, panelH) / 44;
+
+      w10Box(ctx, x0, top, mainW, panelH, NET_BG, NET_LINE);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x0 + 1, top + 1, mainW - 2, panelH - 2);
+      ctx.clip();
+
+      let maxAbs = 0;
+      // The render pipeline. OFF: float32 vertex + float32 camera, subtract in float32 (what a GPU does).
+      // ON: subtract the float64 origin first, THEN round to float32.
+      const camLx = reb ? fr(camX - originX) : fr(camX);
+      const camLy = reb ? fr(camY - originY) : fr(camY);
+      const toView = (wx: number, wy: number): [number, number] => {
+        const lx = reb ? fr(wx - originX) : fr(wx);
+        const ly = reb ? fr(wy - originY) : fr(wy);
+        maxAbs = Math.max(maxAbs, Math.abs(lx), Math.abs(ly));
+        return [fr(lx - camLx), fr(ly - camLy)];
+      };
+      const toScreen = (vx: number, vy: number): [number, number] => [mcx + vx * ppm, mcy + vy * ppm];
+
+      // beacon lattice
+      const gix = Math.floor(camX / ORB_GRID);
+      const giy = Math.floor(camY / ORB_GRID);
+      for (let i = -4; i <= 5; i += 1) {
+        for (let j = -4; j <= 5; j += 1) {
+          const ix = gix + i;
+          const iy = giy + j;
+          const hh = netHash01(((ix * 73856093) ^ (iy * 19349663)) | 0);
+          const wx = ix * ORB_GRID + hh * 5;
+          const wy = iy * ORB_GRID + netHash01((hh * 4096) | 0) * 5;
+          const [vx, vy] = toView(wx, wy);
+          const [sx, sy] = toScreen(vx, vy);
+          ctx.fillStyle = 'rgba(220,218,226,0.55)';
+          ctx.fillRect(sx - 2, sy - 2, 4, 4);
+          if (xOn) {
+            const tx = (wx - camX) * ppm + mcx;
+            const ty = (wy - camY) * ppm + mcy;
+            ctx.strokeStyle = 'rgba(244,91,122,0.55)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(tx, ty);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // orbit path and station ring (64 / 20 vertices, each quantised on its own)
+      ctx.strokeStyle = 'rgba(6,182,212,0.55)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      for (let k = 0; k <= 72; k += 1) {
+        const a = (k / 72) * Math.PI * 2;
+        const [vx, vy] = toView(cxW + ORB_R * Math.cos(a), cyW + ORB_R * Math.sin(a));
+        const [sx, sy] = toScreen(vx, vy);
+        if (k === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.stroke();
+      ctx.strokeStyle = W7_AMBER;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let k = 0; k <= 20; k += 1) {
+        const a = (k / 20) * Math.PI * 2;
+        const [vx, vy] = toView(cxW + 8 * Math.cos(a), cyW + 8 * Math.sin(a));
+        const [sx, sy] = toScreen(vx, vy);
+        if (k === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.stroke();
+      for (let k = 0; k < 4; k += 1) {
+        const a = (k / 4) * Math.PI * 2 + 0.4;
+        const [ax, ay] = toView(cxW, cyW);
+        const [bx, by] = toView(cxW + 8 * Math.cos(a), cyW + 8 * Math.sin(a));
+        const [sax, say] = toScreen(ax, ay);
+        const [sbx, sby] = toScreen(bx, by);
+        ctx.beginPath();
+        ctx.moveTo(sax, say);
+        ctx.lineTo(sbx, sby);
+        ctx.stroke();
+      }
+
+      // spacecraft hull
+      const heading = phi + Math.PI / 2;
+      const hc = Math.cos(heading);
+      const hs = Math.sin(heading);
+      const hullWorld = ORB_HULL.map(([lx, ly]) => [shipX + lx * hc - ly * hs, shipY + lx * hs + ly * hc] as [number, number]);
+      const hullScr = hullWorld.map(([wx, wy]) => {
+        const [vx, vy] = toView(wx, wy);
+        return toScreen(vx, vy);
+      });
+      if (xOn) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+        ctx.setLineDash([3, 3]);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        hullWorld.forEach(([wx, wy], i) => {
+          const tx = (wx - camX) * ppm + mcx;
+          const ty = (wy - camY) * ppm + mcy;
+          if (i === 0) ctx.moveTo(tx, ty);
+          else ctx.lineTo(tx, ty);
+        });
+        ctx.closePath();
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.fillStyle = reb ? NET_CYAN : W7_AMBER;
+      ctx.strokeStyle = '#050507';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      hullScr.forEach(([sx, sy], i) => {
+        if (i === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      });
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // rebase flash
+      const age = now - flash;
+      if (reb && age < 350) {
+        ctx.strokeStyle = `rgba(52,211,153,${1 - age / 350})`;
+        ctx.lineWidth = 3;
+        ctx.strokeRect(x0 + 2, top + 2, mainW - 4, panelH - 4);
+      }
+      w7Text(ctx, reb ? 'FLOATING ORIGIN' : 'WORLD-SPACE FLOAT32', x0 + 10, top + 16, `700 9px ${W7_PIX}`, reb ? W7_GREEN : W7_RED);
+      w7Text(ctx, `ship ${orbFmtLen(Math.hypot(shipX, shipY))} from (0,0)`, x0 + mainW - 10, top + 16, `600 9px ${W7_MONO}`, 'rgba(220,218,226,0.55)', 'right');
+
+      // precision numbers
+      const ulp = orbUlp(Math.max(maxAbs, 1e-3));
+      const errBound = ulp / 2;
+      const distKm = D / 1000;
+      const jittering = !reb && ulp * ppm >= 0.3;
+
+      // x-ray panel
+      if (xOn) {
+        const rx = x0 + mainW + 10;
+        w10Box(ctx, rx, top, rightW, panelH, NET_PANEL, NET_LINE);
+        w7Text(ctx, 'FLOAT32 PRECISION', rx + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+        w7Text(ctx, reb ? 'at local coordinates (rebased)' : 'at world coordinates', rx + 10, top + 32, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+        w7Text(ctx, orbFmtLen(ulp), rx + 10, top + 70, `700 30px ${W7_HEAD}`, reb ? W7_GREEN : W7_RED);
+        w7Text(ctx, `ULP step = ${ulp.toPrecision(3)} m`, rx + 10, top + 90, `700 10px ${W7_MONO}`, '#ffffff');
+        w7Text(ctx, `max rounding error ±${orbFmtLen(errBound)}`, rx + 10, top + 106, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.7)');
+        // mantissa bar: 24 significant bits
+        const e = Math.floor(Math.log2(Math.max(maxAbs, 1e-3)));
+        const intBits = Math.max(0, Math.min(24, e + 1));
+        const fracBits = 24 - intBits;
+        w7Text(ctx, '24 SIGNIFICANT BITS (1 implicit + 23 mantissa)', rx + 10, top + 132, `700 8px ${W7_PIX}`, 'rgba(220,218,226,0.7)');
+        const cw = (rightW - 20) / 24;
+        for (let b = 0; b < 24; b += 1) {
+          ctx.fillStyle = b < intBits ? W7_AMBER : W7_GREEN;
+          ctx.fillRect(rx + 10 + b * cw, top + 140, cw - 1, 16);
+        }
+        w7Text(ctx, `${intBits} bits spent on whole metres`, rx + 10, top + 174, `600 9px ${W7_MONO}`, W7_AMBER);
+        w7Text(ctx, `${fracBits} bits left for the fraction`, rx + 10, top + 188, `600 9px ${W7_MONO}`, W7_GREEN);
+        w7Text(ctx, reb ? 'localPos = worldPos(f64) - origin(f64)' : 'vertex(f32) - camera(f32)', rx + 10, top + 212, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.6)');
+        w7Text(ctx, reb ? 'then → fround() → GPU' : 'both already rounded → snap', rx + 10, top + 226, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.6)');
+        w7Text(ctx, `ORIGIN SHIFTS  ${shifts}`, rx + 10, top + panelH - 40, `700 12px ${W7_MONO}`, reb ? W7_GREEN : 'rgba(220,218,226,0.4)');
+        w7Text(ctx, reb ? `origin @ (${(originX / 1000).toFixed(2)}, ${(originY / 1000).toFixed(2)}) km` : 'origin fixed at (0, 0)', rx + 10, top + panelH - 22, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+        w7Text(ctx, 'dashed = exact float64 truth', rx + 10, top + panelH - 8, `500 9px ${W7_MONO}`, 'rgba(255,255,255,0.45)');
+      }
+
+      hits = [];
+      const by = top + panelH + 8;
+      w12Btn(ctx, hits, hover, 'pause', paused ? 'RESUME ORBIT' : 'PAUSE ORBIT', x0, by, 140, 28, NET_CYAN, paused);
+      w12Btn(ctx, hits, hover, 'reset', 'RESET ORBIT', x0 + 150, by, 130, 28, 'rgba(220,218,226,0.7)');
+      const status = reb ? 'REBASED' : jittering ? 'JITTERING' : 'PRECISE (still close to origin)';
+      const ulpMm = ulp * 1000;
+      w7Text(
+        ctx,
+        `DISTANCE ${distKm.toLocaleString(undefined, { maximumFractionDigits: 3 })} km   FLOAT32 ULP ${ulpMm >= 1 ? ulpMm.toFixed(1) : ulpMm.toPrecision(2)} mm   PRECISION ${status}`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        reb ? W7_GREEN : jittering ? W7_RED : W7_AMBER
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`${distKm.toLocaleString(undefined, { maximumFractionDigits: 3 })} km · ULP ${ulpMm >= 1 ? ulpMm.toFixed(1) : ulpMm.toPrecision(2)} mm · ${reb ? 'REBASED' : jittering ? 'JITTERING' : 'PRECISE'}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB: LINEARIZABILITY (real Wing-Gong style history checker over a shared register)
+   ============================================================================ */
+const LIN_T_MAX = 118;
+const LIN_PRESETS: { c: number; k: 'W' | 'R'; v: number; at: number }[] = [
+  { c: 0, k: 'W', v: 2, at: 40 },
+  { c: 0, k: 'R', v: 0, at: 84 },
+  { c: 1, k: 'R', v: 0, at: 54 },
+  { c: 1, k: 'R', v: 0, at: 92 },
+  { c: 2, k: 'R', v: 0, at: 18 },
+  { c: 2, k: 'R', v: 0, at: 68 },
+  { c: 2, k: 'R', v: 0, at: 102 },
+];
+const LIN_REPLICA_LAG = [0, 6, 54]; // replication delay of the replica each client reads from (OFF)
+const LIN_NAMES = ['P1', 'P2', 'P3'];
+const LIN_COLORS = [NET_CYAN, '#A78BFA', W7_AMBER];
+
+interface LinOp {
+  id: number;
+  c: number;
+  k: 'W' | 'R';
+  v: number; // value written, or value the read returned
+  inv: number;
+  resp: number;
+  lp: number; // linearization point (or serve time when no valid one exists)
+  bad: boolean;
+}
+
+/** Real-time precedence: a completed before b started. */
+const linBefore = (a: LinOp, b: LinOp) => a.resp < b.inv;
+
+/** Exhaustive linearizability check for a register that starts at 1. Returns a valid total order, or null. */
+const linCheck = (ops: LinOp[]): number[] | null => {
+  const n = ops.length;
+  const used = new Array<boolean>(n).fill(false);
+  const order: number[] = [];
+  const dfs = (reg: number): boolean => {
+    if (order.length === n) return true;
+    for (let i = 0; i < n; i += 1) {
+      if (used[i]) continue;
+      let minimal = true;
+      for (let j = 0; j < n; j += 1) if (!used[j] && j !== i && linBefore(ops[j], ops[i])) minimal = false;
+      if (!minimal) continue;
+      const op = ops[i];
+      if (op.k === 'R' && op.v !== reg) continue;
+      used[i] = true;
+      order.push(i);
+      if (dfs(op.k === 'W' ? op.v : reg)) return true;
+      order.pop();
+      used[i] = false;
+    }
+    return false;
+  };
+  return dfs(1) ? order.slice() : null;
+};
+
+const linBuild = (overlap: number, seed: number, atomic: boolean): LinOp[] => {
+  const r = w10Rand(seed * 977 + 5);
+  const hw = 3 + 12 * overlap;
+  const ops: LinOp[] = LIN_PRESETS.map((p, id) => {
+    const centre = p.at + (r() - 0.5) * 5;
+    return { id, c: p.c, k: p.k, v: p.v, inv: centre - hw, resp: centre + hw, lp: centre, bad: false };
+  });
+  // a client issues one call at a time
+  for (let c = 0; c < 3; c += 1) {
+    const mine = ops.filter((o) => o.c === c).sort((a, b) => a.inv - b.inv);
+    for (let i = 1; i < mine.length; i += 1) if (mine[i].inv < mine[i - 1].resp + 1.5) mine[i].inv = mine[i - 1].resp + 1.5;
+    mine.forEach((o) => {
+      o.inv = Math.max(0.5, o.inv);
+      o.resp = Math.max(o.inv + 2, Math.min(LIN_T_MAX - 0.5, o.resp));
+    });
+  }
+  const w = ops[0];
+  if (atomic) {
+    // consensus: every op takes effect atomically at one instant inside [inv, resp]
+    ops.forEach((o) => {
+      o.lp = o.inv + (0.2 + 0.6 * r()) * (o.resp - o.inv);
+    });
+    ops.forEach((o) => {
+      if (o.k === 'R') o.v = o.lp > w.lp ? 2 : 1;
+    });
+  } else {
+    // replicated reads from lagging replicas: the write reaches each replica late
+    const applied = (w.inv + w.resp) / 2;
+    w.lp = applied;
+    ops.forEach((o) => {
+      if (o.k !== 'R') return;
+      const serve = (o.inv + o.resp) / 2;
+      o.lp = serve;
+      o.v = serve >= applied + LIN_REPLICA_LAG[o.c] ? 2 : 1;
+    });
+  }
+  return ops;
+};
+
+/** Reads that returned a value older than what was already visible before they began. */
+const linStale = (ops: LinOp[]): LinOp[] =>
+  ops.filter(
+    (o) =>
+      o.k === 'R' &&
+      ops.some((p) => p.id !== o.id && linBefore(p, o) && p.v > o.v && (p.k === 'W' || p.k === 'R'))
+  );
+
+const LinearizabilityLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlapPct = params.overlap ?? 35;
+  const propsRef = useRef({ enabled, overlapPct, xray, onReadout });
+  propsRef.current = { enabled, overlapPct, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let seed = 1;
+    let atomic = propsRef.current.enabled;
+    let ovl = propsRef.current.overlapPct;
+    let ops = linBuild(ovl / 100, seed, atomic);
+    let cursor = 0;
+    let running = true;
+    let hits: W10Hit[] = [];
+    let hover = '';
+    const rebuild = () => {
+      atomic = propsRef.current.enabled;
+      ovl = propsRef.current.overlapPct;
+      ops = linBuild(ovl / 100, seed, atomic);
+      cursor = 0;
+      running = true;
+    };
+
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id) => {
+        hover = id;
+      },
+      (id) => {
+        if (id === 'run') {
+          cursor = 0;
+          running = true;
+        } else if (id === 'shuffle') {
+          seed += 1;
+          rebuild();
+        }
+      }
+    );
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { enabled: en, overlapPct: op, xray: xOn, onReadout: report } = propsRef.current;
+      if (en !== atomic || op !== ovl) rebuild();
+      if (running) {
+        cursor += dt * 17;
+        if (cursor >= LIN_T_MAX) {
+          cursor = LIN_T_MAX;
+          running = false;
+        }
+      }
+
+      const done = ops.filter((o) => o.resp <= cursor);
+      // pending writes may still take effect at any moment, so they stay in the history with an open end
+      const set = ops
+        .filter((o) => o.resp <= cursor || (o.k === 'W' && o.inv <= cursor))
+        .map((o) => (o.resp <= cursor ? o : { ...o, resp: Infinity }));
+      const order = linCheck(set);
+      const valid = order !== null;
+      const stale = linStale(done);
+      const staleIds = new Set(stale.map((o) => o.id));
+      // linearization points: from the valid order when one exists
+      const lpOf = new Map<number, number>();
+      if (order) {
+        let t = 0;
+        order.forEach((i) => {
+          t = Math.max(t + 0.001, set[i].inv);
+          lpOf.set(set[i].id, t);
+        });
+      }
+
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · LINEARIZABILITY',
+        'ONE REGISTER, THREE CLIENTS',
+        'A shared value x starts at 1. P1 writes 2. Every call is an interval; do the answers still fit one real-time order?'
+      );
+      const x0 = 14;
+      const W = w - 28;
+      const top = 92;
+      const labelW = 38;
+      const tx0 = x0 + labelW + 8;
+      const tw = W - labelW - 18;
+      const laneH = Math.max(52, Math.min(70, (h - top - 190) / 3));
+      const tY = (c: number) => top + 30 + c * (laneH + 6);
+      const xOf = (t: number) => tx0 + (t / LIN_T_MAX) * tw;
+      const panelH = 30 + 3 * (laneH + 6) + 6;
+
+      w10Box(ctx, x0, top, W, panelH, NET_PANEL, valid ? NET_LINE : W7_RED, valid ? 1 : 2);
+      w7Text(ctx, 'WALL-CLOCK TIME →', tx0, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      for (let t = 0; t <= LIN_T_MAX; t += 20) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(xOf(t), top + 22);
+        ctx.lineTo(xOf(t), top + panelH - 4);
+        ctx.stroke();
+      }
+      for (let c = 0; c < 3; c += 1) {
+        const y = tY(c);
+        ctx.fillStyle = NET_BG;
+        ctx.fillRect(tx0, y, tw, laneH);
+        w7Text(ctx, LIN_NAMES[c], x0 + 10, y + laneH / 2 + 4, `700 12px ${W7_PIX}`, LIN_COLORS[c]);
+      }
+
+      // bars
+      ops.forEach((o) => {
+        if (o.inv > cursor) return;
+        const y = tY(o.c) + 8;
+        const bh = laneH - 16;
+        const complete = o.resp <= cursor;
+        const x1 = xOf(o.inv);
+        const x2 = xOf(complete ? o.resp : cursor);
+        const bad = complete && staleIds.has(o.id);
+        const col = bad ? W7_RED : o.k === 'W' ? W7_AMBER : LIN_COLORS[o.c];
+        ctx.fillStyle = bad ? 'rgba(244,91,122,0.28)' : 'rgba(255,255,255,0.08)';
+        ctx.fillRect(x1, y, Math.max(2, x2 - x1), bh);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = bad ? 3 : 2;
+        ctx.strokeRect(x1 + 1, y + 1, Math.max(2, x2 - x1) - 2, bh - 2);
+        if (!complete) {
+          ctx.fillStyle = col;
+          ctx.fillRect(x2 - 3, y, 3, bh);
+        }
+        const label = o.k === 'W' ? `WRITE(${o.v})` : complete ? `READ → ${o.v}` : 'READ …';
+        ctx.font = `700 10px ${W7_MONO}`;
+        const fitted = w10Fit(ctx, label, Math.max(0, x2 - x1 - 8));
+        w7Text(ctx, fitted, x1 + 6, y + 16, `700 10px ${W7_MONO}`, bad ? W7_RED : '#ffffff');
+        if (complete) {
+          w7Text(ctx, `[${o.inv.toFixed(0)}→${o.resp.toFixed(0)}]`, x1 + 6, y + bh - 6, `500 8px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+        }
+      });
+
+      // x-ray: linearization points
+      if (xOn) {
+        done.forEach((o) => {
+          const lp = lpOf.get(o.id) ?? o.lp;
+          const y = tY(o.c) + laneH / 2;
+          const bad = staleIds.has(o.id);
+          ctx.fillStyle = bad ? W7_RED : W7_GREEN;
+          ctx.shadowColor = bad ? W7_RED : W7_GREEN;
+          ctx.shadowBlur = 10;
+          ctx.beginPath();
+          ctx.arc(xOf(Math.max(o.inv, Math.min(o.resp, lp))), y + 6, 5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+        });
+        if (valid) {
+          // total order connector
+          ctx.strokeStyle = 'rgba(52,211,153,0.5)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          (order as number[]).forEach((i, k) => {
+            const o = set[i];
+            const px = xOf(Math.max(o.inv, Math.min(o.resp, lpOf.get(o.id) ?? o.lp)));
+            const py = tY(o.c) + laneH / 2 + 6;
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          });
+          ctx.stroke();
+        }
+      }
+
+      // cursor
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(xOf(cursor), top + 22);
+      ctx.lineTo(xOf(cursor), top + panelH - 4);
+      ctx.stroke();
+
+      // register strip + verdict
+      const sy = top + panelH + 10;
+      const wop = ops[0];
+      const wLp = lpOf.get(wop.id) ?? wop.lp;
+      w10Box(ctx, x0, sy, W, 46, NET_BG, NET_LINE);
+      w7Text(ctx, 'REGISTER x', x0 + 10, sy + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      const showW = wop.resp <= cursor || wop.inv <= cursor;
+      const sx1 = xOf(Math.min(Math.max(0, wLp), cursor));
+      ctx.fillStyle = 'rgba(6,182,212,0.25)';
+      ctx.fillRect(tx0, sy + 22, (showW ? sx1 : xOf(cursor)) - tx0, 16);
+      w7Text(ctx, 'x = 1', tx0 + 6, sy + 34, `700 10px ${W7_MONO}`, '#ffffff');
+      if (showW && cursor >= wLp) {
+        ctx.fillStyle = 'rgba(245,184,46,0.28)';
+        ctx.fillRect(sx1, sy + 22, xOf(cursor) - sx1, 16);
+        w7Text(ctx, 'x = 2', sx1 + 6, sy + 34, `700 10px ${W7_MONO}`, '#ffffff');
+      }
+
+      const ty2 = sy + 62;
+      let banner = '';
+      let bannerCol = W7_GREEN;
+      if (cursor < 2) banner = 'PRESS RUN SCENARIO';
+      else if (!valid || stale.length) {
+        bannerCol = W7_RED;
+        // find the witness: a read that went backwards in real time
+        const reads = done.filter((o) => o.k === 'R');
+        let wit = '';
+        for (const r2 of stale) {
+          const prior = reads.filter((p) => linBefore(p, r2) && p.v > r2.v).sort((a, b) => b.resp - a.resp)[0];
+          if (prior) {
+            wit = `${LIN_NAMES[prior.c]} read x=${prior.v}, then LATER ${LIN_NAMES[r2.c]} read x=${r2.v}`;
+            break;
+          }
+          if (wop.resp < r2.inv && wop.v > r2.v) wit = `${LIN_NAMES[r2.c]} read x=${r2.v} after WRITE(${wop.v}) had completed`;
+        }
+        banner = `⏪ TIME WENT BACKWARDS: ${wit || 'no legal order exists'}`;
+      } else {
+        banner = atomic
+          ? 'EVERY OP HAS ONE ATOMIC POINT · ONCE x=2 IS SEEN, NO ONE READS 1 AGAIN'
+          : 'LUCKY: overlaps are wide enough that a legal order exists. Shrink Clock Overlap to expose the stale read.';
+      }
+      ctx.font = `700 11px ${W7_MONO}`;
+      w7Text(ctx, w10Fit(ctx, banner, W - 4), x0 + 2, ty2 + 4, `700 11px ${W7_MONO}`, bannerCol);
+
+      hits = [];
+      const by = ty2 + 18;
+      w12Btn(ctx, hits, hover, 'run', 'RUN SCENARIO', x0, by, 150, 28, NET_CYAN, running);
+      w12Btn(ctx, hits, hover, 'shuffle', 'RE-SHUFFLE', x0 + 160, by, 140, 28, 'rgba(220,218,226,0.7)');
+      w7Text(
+        ctx,
+        atomic ? 'LINEARIZABLE STORE · leader-ordered reads' : 'EVENTUALLY-CONSISTENT REPLICAS · reads served locally',
+        x0 + 316,
+        by + 18,
+        `700 10px ${W7_MONO}`,
+        atomic ? W7_GREEN : W7_RED
+      );
+
+      const verdict = valid && stale.length === 0 ? 'LINEARIZABLE' : 'VIOLATION';
+      w7Text(
+        ctx,
+        `HISTORY ${verdict}   STALE READS ${stale.length}   OPS CHECKED ${done.length}/${ops.length}`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        verdict === 'LINEARIZABLE' ? W7_GREEN : W7_RED
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`${verdict} · STALE ${stale.length} · CHECKED ${done.length}/${ops.length}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB: FUZZING (real branch-instrumented packet decoder + coverage-guided mutator)
+   ============================================================================ */
+/* ---- FUZZ TARGET: packet decoder + movement state machine ---- */
+const FUZ_BRANCHES = 64;
+type FuzCrash = 'ZERO_LEN' | 'NAN_VELOCITY' | 'INV_OVERFLOW';
+interface FuzResult {
+  cov: Uint8Array;
+  crash: FuzCrash | null;
+}
+const FUZ_CRASHES: FuzCrash[] = ['ZERO_LEN', 'NAN_VELOCITY', 'INV_OVERFLOW'];
+const fuzF32 = new Float32Array(1);
+const fuzU8 = new Uint8Array(fuzF32.buffer);
+
+/** The code under test. Every `b(n)` is a real branch edge of this parser; the fuzzer reads them back as coverage. */
+const fuzTarget = (buf: Uint8Array, state: { mode: number; inv: number }): FuzResult => {
+  const cov = new Uint8Array(FUZ_BRANCHES);
+  const b = (n: number) => {
+    cov[n] = 1;
+  };
+  b(0);
+  if (buf.length === 0) {
+    b(1);
+    return { cov, crash: 'ZERO_LEN' }; // reads buf[0] of an empty packet
+  }
+  const declared = buf[0];
+  if (declared !== buf.length - 1) {
+    b(2);
+    if (declared > buf.length - 1) b(3);
+    return { cov, crash: null };
+  }
+  b(5);
+  if (buf.length < 2) {
+    b(6);
+    return { cov, crash: null };
+  }
+  const type = buf[1];
+  const p = buf.subarray(2);
+  switch (type) {
+    case 1: {
+      // HELLO: version, name
+      b(7);
+      if (p.length < 2) {
+        b(8);
+        break;
+      }
+      const ver = p[0];
+      if (ver === 1) b(9);
+      else if (ver === 2) b(10);
+      else b(11);
+      const nl = p[1];
+      if (nl === 0) b(12);
+      else if (nl > p.length - 2) b(13);
+      else {
+        b(14);
+        if (nl > 12) b(15);
+        let ok = true;
+        for (let i = 0; i < nl; i += 1) if (p[2 + i] < 32 || p[2 + i] > 126) ok = false;
+        if (ok) b(16);
+        else b(17);
+      }
+      break;
+    }
+    case 2: {
+      // MOVE: vx fuzF32Bytes, vy fuzF32Bytes, flags
+      b(18);
+      if (p.length < 8) {
+        b(19);
+        break;
+      }
+      b(20);
+      fuzU8.set(p.subarray(0, 4));
+      const vx = fuzF32[0];
+      fuzU8.set(p.subarray(4, 8));
+      const vy = fuzF32[0];
+      if (Number.isNaN(vx) || Number.isNaN(vy)) {
+        b(21);
+        return { cov, crash: 'NAN_VELOCITY' }; // NaN poisons the player position forever
+      }
+      const sp = Math.hypot(vx, vy);
+      if (sp === 0) b(22);
+      else b(23);
+      if (sp > 50) b(24);
+      if (!Number.isFinite(sp)) b(25);
+      const flags = p.length > 8 ? p[8] : 0;
+      if (flags & 1) b(26);
+      if (flags & 2) b(27);
+      if ((flags & 3) === 3) {
+        b(28);
+        state.mode = 3;
+      }
+      if (flags & 4) b(29);
+      if (flags & 0x80) b(30);
+      if (state.mode === 3 && sp > 0) b(31);
+      state.mode = sp === 0 ? 0 : 1;
+      break;
+    }
+    case 3: {
+      // ADD_ITEM: id, qty, stack
+      b(32);
+      if (p.length < 3) {
+        b(33);
+        break;
+      }
+      const id = p[0];
+      const qty = p[1];
+      const stack = p[2];
+      if (id < 16) b(35);
+      else if (id < 128) b(36);
+      else b(37);
+      if (qty === 0) b(38);
+      else if (qty === 1) b(39);
+      else b(40);
+      if (stack > 99) b(41);
+      if (stack === 0) b(34);
+      const add = qty * stack;
+      const total = state.inv + add;
+      if (total > 32767) {
+        b(42);
+        return { cov, crash: 'INV_OVERFLOW' }; // int16 inventory weight wraps negative
+      }
+      state.inv = total > 20000 ? 0 : total;
+      break;
+    }
+    case 4: {
+      // CHAT
+      b(43);
+      if (p.length === 0) {
+        b(44);
+        break;
+      }
+      b(45);
+      if (p.length > 40) b(46);
+      if (p[0] === 0x2f) {
+        b(47);
+        if (p.length > 1 && p[1] === 0x6b) b(48);
+        else if (p.length > 1 && p[1] === 0x77) b(49);
+        else b(50);
+      } else if (p[0] === 0x21) b(51);
+      else b(52);
+      let up = 0;
+      for (let i = 0; i < p.length; i += 1) if (p[i] >= 65 && p[i] <= 90) up += 1;
+      if (up > 8) b(53);
+      break;
+    }
+    case 5: {
+      // FIRE: weapon, cooldown
+      b(54);
+      if (p.length < 2) {
+        b(55);
+        break;
+      }
+      b(56);
+      if (p[0] > 3) b(57);
+      if (p[1] === 0) b(58);
+      else if (p[1] > 200) b(59);
+      break;
+    }
+    case 0x7f: {
+      // ADMIN: needs a 4 byte signature that matches a keyed hash of the payload
+      b(60);
+      if (p.length >= 4) {
+        let h = 0x811c9dc5;
+        for (let i = 4; i < p.length; i += 1) h = Math.imul(h ^ p[i], 16777619);
+        const sig = (p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24)) >>> 0;
+        if (sig === ((h ^ 0xc0ffee42) >>> 0)) {
+          b(61);
+          if (p.length > 8) b(62);
+          b(63);
+        }
+      }
+      break;
+    }
+    default:
+      b(4);
+      break;
+  }
+  return { cov, crash: null };
+};
+
+// ---- driver
+const fuzRng = (seed: number) => { let s = seed | 0; return () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
+const fuzPkt = (type: number, payload: number[]) => new Uint8Array([payload.length + 1, type, ...payload]);
+const fuzF32Bytes = (v: number) => { fuzF32[0] = v; return [...fuzU8]; };
+const FUZ_SEEDS = [
+  fuzPkt(1, [1, 0]),
+  fuzPkt(2, [...fuzF32Bytes(1.5), ...fuzF32Bytes(0), 0]),
+  fuzPkt(3, [3, 2, 10]),
+  fuzPkt(4, [104, 105]),
+];
+const FUZ_DICT = [[0x2f, 0x6b], [0x2f, 0x77], [0x2f, 0x78], [0x21], [65, 65, 65, 65, 65, 65, 65, 65, 65], [0x7f]];
+const FUZ_INT = [0, 1, 2, 3, 4, 5, 7, 16, 32, 64, 99, 100, 127, 128, 200, 254, 255];
+const FUZ_INT32 = [[0, 0, 0xc0, 0x7f], [1, 0, 0x80, 0x7f], [0, 0, 0xc0, 0xff], [0, 0, 0x80, 0x7f], [0xff, 0xff, 0x7f, 0x7f]];
+const fuzMutate = (src: Uint8Array, r: () => number, pool: Uint8Array[]): Uint8Array => {
+  let a = Array.from(src);
+  const n = 1 + Math.floor(r() * 3);
+  for (let k = 0; k < n; k += 1) {
+    const op = Math.floor(r() * 12);
+    const pos = a.length ? Math.floor(r() * a.length) : 0;
+    if (op === 0 && a.length) a[pos] ^= 1 << Math.floor(r() * 8);
+    else if (op === 1 && a.length) a[pos] = Math.floor(r() * 256);
+    else if (op === 2 && a.length) a[pos] = FUZ_INT[Math.floor(r() * FUZ_INT.length)];
+    else if (op === 3) a.splice(pos, 0, Math.floor(r() * 256));
+    else if (op === 4 && a.length) a.splice(pos, 1);
+    else if (op === 5 && a.length >= 4) { const w = FUZ_INT32[Math.floor(r() * FUZ_INT32.length)]; const q = Math.floor(r() * (a.length - 3)); for (let i = 0; i < 4; i += 1) a[q + i] = w[i]; }
+    else if (op === 6 && pool.length) { const o = pool[Math.floor(r() * pool.length)]; const cut = Math.floor(r() * (a.length + 1)); a = a.slice(0, cut).concat(Array.from(o.subarray(Math.floor(r() * o.length)))); }
+    else if (op === 7 && a.length) a[0] = Math.max(0, a.length - 1); // re-fix the length byte
+    else if (op === 8 && a.length > 1) a[1] = FUZ_INT[Math.floor(r() * 7)];
+    else if (op === 9) a.splice(pos, 0, ...FUZ_DICT[Math.floor(r() * FUZ_DICT.length)]);
+    else if (op === 10 && a.length) { const q = Math.floor(r() * a.length); const chunk = a.slice(q, q + 1 + Math.floor(r() * 16)); a.splice(q, 0, ...chunk, ...chunk); }
+    else if (op === 11 && a.length) { const q = Math.floor(r() * a.length); const l = 1 + Math.floor(r() * 12); for (let i = q; i < Math.min(a.length, q + l); i += 1) a[i] = 0; }
+    if (a.length > 64) a.length = 64;
+  }
+  if (r() < 0.5 && a.length) a[0] = (a.length - 1) & 255; // keep length field in sync half the time (structure-aware)
+  return Uint8Array.from(a);
+};
+
+const FUZ_NAMES: Record<FuzCrash, string> = {
+  ZERO_LEN: 'Zero-length packet',
+  NAN_VELOCITY: 'NaN velocity',
+  INV_OVERFLOW: 'Integer overflow inventory',
+};
+const FUZ_CRASH_BRANCH: Record<FuzCrash, number> = { ZERO_LEN: 1, NAN_VELOCITY: 21, INV_OVERFLOW: 42 };
+const FUZ_MANUAL_LABELS = ['HELLO v1', 'MOVE (1.5, 0.0)', 'ADD_ITEM id 3 ×2', 'CHAT "hi"'];
+
+const fuzHex = (b: Uint8Array, max = 40): string => {
+  const parts: string[] = [];
+  for (let i = 0; i < Math.min(b.length, max); i += 1) parts.push(b[i].toString(16).toUpperCase().padStart(2, '0'));
+  return b.length === 0 ? '(empty)' : parts.join(' ') + (b.length > max ? ' …' : '');
+};
+const fuzRun = (buf: Uint8Array) => fuzTarget(buf, { mode: 0, inv: 0 });
+
+/** Delta-debugging minimiser: drop chunks (optionally re-fixing the length byte) while the same crash reproduces. */
+const fuzMinimize = (buf: Uint8Array, crash: FuzCrash): Uint8Array => {
+  let cur = Array.from(buf);
+  const still = (c: number[]) => fuzRun(Uint8Array.from(c)).crash === crash;
+  for (let chunk = Math.max(1, Math.floor(cur.length / 2)); chunk >= 1; chunk = chunk === 1 ? 0 : Math.max(1, Math.floor(chunk / 2))) {
+    for (let i = 0; i + chunk <= cur.length; ) {
+      let cand = cur.slice(0, i).concat(cur.slice(i + chunk));
+      let ok = still(cand);
+      if (!ok && cand.length > 0) {
+        const fixed = cand.slice();
+        fixed[0] = (fixed.length - 1) & 255;
+        if (still(fixed)) {
+          cand = fixed;
+          ok = true;
+        }
+      }
+      if (ok) cur = cand;
+      else i += chunk;
+    }
+    if (chunk === 0) break;
+  }
+  return Uint8Array.from(cur);
+};
+
+interface FuzFound {
+  at: number;
+  orig: number;
+  min: Uint8Array;
+}
+
+const FuzzingLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rate = params.rate ?? 220;
+  const propsRef = useRef({ enabled, rate, xray, onReadout });
+  propsRef.current = { enabled, rate, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let fuzzing = propsRef.current.enabled;
+    let rnd = fuzRng(1234);
+    let running = true;
+    let execs = 0;
+    let acc = 0;
+    let seen = new Uint8Array(FUZ_BRANCHES);
+    let heat = new Float64Array(FUZ_BRANCHES); // last time each branch was hit
+    let crashHeat = new Float64Array(FUZ_BRANCHES);
+    let corpus: Uint8Array[] = FUZ_SEEDS.slice();
+    let found = new Map<FuzCrash, FuzFound>();
+    let lastInput: Uint8Array = new Uint8Array(0);
+    let lastWasNew = false;
+    let covHist: number[] = [];
+    let manualIdx = 0;
+    let manualAt = performance.now();
+    let hits: W10Hit[] = [];
+    let hover = '';
+
+    const mark = (cov: Uint8Array, now: number): boolean => {
+      let nw = false;
+      for (let i = 0; i < FUZ_BRANCHES; i += 1) {
+        if (!cov[i]) continue;
+        heat[i] = now;
+        if (!seen[i]) {
+          seen[i] = 1;
+          nw = true;
+        }
+      }
+      return nw;
+    };
+    const covCount = () => {
+      let c = 0;
+      for (let i = 0; i < FUZ_BRANCHES; i += 1) c += seen[i];
+      return c;
+    };
+    const restart = () => {
+      fuzzing = propsRef.current.enabled;
+      rnd = fuzRng(1234);
+      running = true;
+      execs = 0;
+      acc = 0;
+      seen = new Uint8Array(FUZ_BRANCHES);
+      heat = new Float64Array(FUZ_BRANCHES);
+      crashHeat = new Float64Array(FUZ_BRANCHES);
+      corpus = FUZ_SEEDS.slice();
+      found = new Map();
+      lastInput = new Uint8Array(0);
+      covHist = [];
+      manualIdx = 0;
+      manualAt = performance.now();
+      // the hand-written suite is always run once so the starting coverage is real
+      if (fuzzing) FUZ_SEEDS.forEach((s) => mark(fuzRun(s).cov, performance.now()));
+    };
+    restart();
+
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id) => {
+        hover = id;
+      },
+      (id) => {
+        if (id === 'run') {
+          if (!fuzzing && manualIdx >= FUZ_SEEDS.length) {
+            seen = new Uint8Array(FUZ_BRANCHES);
+            manualIdx = 0;
+            manualAt = performance.now();
+            execs = 0;
+          } else running = !running;
+        } else if (id === 'reset') restart();
+      }
+    );
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { enabled: en, rate: rt, xray: xOn, onReadout: report } = propsRef.current;
+      if (en !== fuzzing) restart();
+
+      if (fuzzing) {
+        if (running) {
+          acc += dt * rt;
+          let n = Math.min(Math.floor(acc), 400);
+          acc -= Math.floor(acc);
+          while (n > 0) {
+            n -= 1;
+            const src = corpus[Math.floor(rnd() * corpus.length)];
+            const input = fuzMutate(src, rnd, corpus);
+            const res = fuzRun(input);
+            execs += 1;
+            lastInput = input;
+            lastWasNew = mark(res.cov, now);
+            if (lastWasNew && corpus.length < 120) corpus.push(input);
+            if (res.crash) {
+              crashHeat[FUZ_CRASH_BRANCH[res.crash]] = now;
+              if (!found.has(res.crash)) {
+                found.set(res.crash, { at: execs, orig: input.length, min: fuzMinimize(input, res.crash) });
+                soundEngine.playHit(0.8, 0.6, false);
+              }
+            }
+            if (execs % 20 === 0) covHist.push(covCount());
+          }
+        }
+      } else if (running && manualIdx < FUZ_SEEDS.length && now - manualAt > 520) {
+        const s = FUZ_SEEDS[manualIdx];
+        lastInput = s;
+        mark(fuzRun(s).cov, now);
+        manualIdx += 1;
+        execs = manualIdx;
+        manualAt = now;
+        soundEngine.playKnobTick(0.9);
+      }
+
+      const cov = covCount();
+      const covPct = (cov / FUZ_BRANCHES) * 100;
+      const crashN = found.size;
+
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · FUZZING',
+        'THE PACKET DECODER',
+        fuzzing ? 'A coverage-guided fuzzer mutates packets and keeps any input that reaches a new branch.' : 'Four hand-written happy-path packets. Everything is green. Is the decoder actually safe?'
+      );
+      const x0 = 14;
+      const W = w - 28;
+      const top = 92;
+      const rightW = xOn ? 258 : 0;
+      const mainW = W - rightW - (xOn ? 10 : 0);
+      const panelH = Math.max(260, h - top - 70);
+
+      w10Box(ctx, x0, top, mainW, panelH, NET_PANEL, NET_LINE);
+      w7Text(ctx, fuzzing ? 'COVERAGE-GUIDED FUZZER' : 'HAND-WRITTEN TEST SUITE', x0 + 10, top + 16, `700 9px ${W7_PIX}`, fuzzing ? NET_CYAN : W7_AMBER);
+      w7Text(ctx, `corpus ${corpus.length}`, x0 + mainW - 10, top + 16, `600 9px ${W7_MONO}`, 'rgba(220,218,226,0.55)', 'right');
+
+      let y = top + 34;
+      if (fuzzing) {
+        w7Text(ctx, 'LATEST INPUT', x0 + 10, y, `700 9px ${W7_PIX}`, 'rgba(220,218,226,0.7)');
+        ctx.font = `500 10px ${W7_MONO}`;
+        w7Text(ctx, w10Fit(ctx, fuzHex(lastInput, 24), mainW - 20), x0 + 10, y + 16, `500 10px ${W7_MONO}`, lastWasNew ? W7_GREEN : '#ffffff');
+        w7Text(ctx, lastWasNew ? '★ new branch reached, kept in corpus' : `${lastInput.length} bytes`, x0 + 10, y + 30, `500 9px ${W7_MONO}`, lastWasNew ? W7_GREEN : 'rgba(220,218,226,0.5)');
+        y += 50;
+      } else {
+        FUZ_MANUAL_LABELS.forEach((lab, i) => {
+          const ry = y + i * 24;
+          const ran = i < manualIdx;
+          w10Box(ctx, x0 + 10, ry, mainW - 20, 20, NET_BG, ran ? W7_GREEN : NET_LINE, 1);
+          w7Text(ctx, `TEST ${i + 1}  ${lab}`, x0 + 18, ry + 14, `600 10px ${W7_MONO}`, '#ffffff');
+          w7Text(ctx, ran ? 'PASS ✓' : i === manualIdx && running ? 'running…' : 'queued', x0 + mainW - 18, ry + 14, `700 10px ${W7_MONO}`, ran ? W7_GREEN : 'rgba(220,218,226,0.5)', 'right');
+        });
+        y += 4 * 24 + 6;
+      }
+
+      // coverage bar
+      w7Text(ctx, `BRANCH COVERAGE  ${cov}/${FUZ_BRANCHES}  (${covPct.toFixed(0)}%)`, x0 + 10, y + 8, `700 10px ${W7_MONO}`, '#ffffff');
+      const barW = mainW - 20;
+      ctx.fillStyle = NET_PANEL_2;
+      ctx.fillRect(x0 + 10, y + 16, barW, 12);
+      ctx.fillStyle = covPct > 80 ? W7_GREEN : covPct > 40 ? W7_AMBER : W7_RED;
+      ctx.fillRect(x0 + 10, y + 16, (barW * cov) / FUZ_BRANCHES, 12);
+      y += 40;
+      // coverage sparkline
+      if (fuzzing && covHist.length > 1) {
+        const sh = 34;
+        ctx.strokeStyle = NET_LINE;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x0 + 10.5, y + 0.5, barW - 1, sh);
+        ctx.strokeStyle = NET_CYAN;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        const m = covHist.length;
+        for (let i = 0; i < m; i += 1) {
+          const xx = x0 + 10 + (barW * i) / Math.max(1, m - 1);
+          const yy = y + sh - (sh * covHist[i]) / FUZ_BRANCHES;
+          if (i === 0) ctx.moveTo(xx, yy);
+          else ctx.lineTo(xx, yy);
+        }
+        ctx.stroke();
+        y += sh + 10;
+      } else y += 6;
+
+      // crash list
+      w7Text(ctx, 'HIDDEN CRASHES', x0 + 10, y + 8, `700 9px ${W7_PIX}`, W7_RED);
+      y += 16;
+      (['ZERO_LEN', 'NAN_VELOCITY', 'INV_OVERFLOW'] as FuzCrash[]).forEach((c, i) => {
+        const f = found.get(c);
+        const ry = y + i * 34;
+        w10Box(ctx, x0 + 10, ry, mainW - 20, 30, NET_BG, f ? W7_RED : NET_LINE, f ? 2 : 1);
+        w7Text(ctx, FUZ_NAMES[c], x0 + 18, ry + 13, `700 10px ${W7_MONO}`, f ? W7_RED : 'rgba(220,218,226,0.55)');
+        if (f) {
+          w7Text(ctx, `FOUND @ input #${f.at}  ·  ${f.orig} B → ${f.min.length} B minimal`, x0 + mainW - 18, ry + 13, `600 9px ${W7_MONO}`, '#ffffff', 'right');
+          ctx.font = `500 9px ${W7_MONO}`;
+          w7Text(ctx, w10Fit(ctx, `repro: ${fuzHex(f.min, 16)}`, mainW - 36), x0 + 18, ry + 25, `500 9px ${W7_MONO}`, W7_AMBER);
+        } else {
+          w7Text(ctx, fuzzing ? 'searching…' : 'LURKING · undetected', x0 + mainW - 18, ry + 13, `600 9px ${W7_MONO}`, 'rgba(220,218,226,0.5)', 'right');
+        }
+      });
+
+      // x-ray heatmap
+      if (xOn) {
+        const rx = x0 + mainW + 10;
+        w10Box(ctx, rx, top, rightW, panelH, NET_BG, NET_LINE);
+        w7Text(ctx, 'BRANCH HEATMAP · 8×8', rx + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+        const cs = Math.min(26, (rightW - 28) / 8);
+        const gx = rx + (rightW - cs * 8) / 2;
+        const gy = top + 28;
+        for (let i = 0; i < FUZ_BRANCHES; i += 1) {
+          const cx = gx + (i % 8) * cs;
+          const cy = gy + Math.floor(i / 8) * cs;
+          const crashAge = now - crashHeat[i];
+          const age = now - heat[i];
+          let fill = NET_PANEL_2;
+          if (crashHeat[i] > 0) fill = crashAge < 700 ? '#ffffff' : W7_RED;
+          else if (seen[i]) {
+            const glow = Math.max(0, 1 - age / 600);
+            fill = mixHex('#1f6f55', W7_GREEN, glow);
+          }
+          ctx.fillStyle = fill;
+          ctx.fillRect(cx + 1, cy + 1, cs - 2, cs - 2);
+          w7Text(ctx, String(i), cx + cs / 2, cy + cs / 2 + 3, `600 8px ${W7_MONO}`, seen[i] || crashHeat[i] > 0 ? '#050507' : 'rgba(220,218,226,0.3)', 'center');
+        }
+        const ly = gy + cs * 8 + 18;
+        const legend: [string, string][] = [
+          [NET_PANEL_2, 'not yet reached'],
+          [W7_GREEN, 'covered (bright = just hit)'],
+          [W7_RED, 'crash site triggered'],
+        ];
+        legend.forEach(([c, t], i) => {
+          ctx.fillStyle = c;
+          ctx.fillRect(rx + 12, ly + i * 16, 10, 10);
+          w7Text(ctx, t, rx + 28, ly + i * 16 + 9, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.7)');
+        });
+        w7Text(ctx, 'crash sites: #1 empty, #21 NaN,', rx + 12, ly + 66, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+        w7Text(ctx, '#42 int16 overflow', rx + 12, ly + 80, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+        w7Text(ctx, '#61-63 sit behind a keyed hash:', rx + 12, ly + 100, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+        w7Text(ctx, 'unreachable by blind mutation', rx + 12, ly + 114, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+      }
+
+      hits = [];
+      const by = top + panelH + 8;
+      const manualDone = !fuzzing && manualIdx >= FUZ_SEEDS.length;
+      const runLabel = fuzzing ? (running ? 'PAUSE FUZZ' : 'START FUZZ') : manualDone ? 'RE-RUN TESTS' : running ? 'PAUSE TESTS' : 'RUN TESTS';
+      w12Btn(ctx, hits, hover, 'run', runLabel, x0, by, 150, 28, NET_CYAN, fuzzing && running);
+      w12Btn(ctx, hits, hover, 'reset', 'RESET', x0 + 160, by, 110, 28, 'rgba(220,218,226,0.7)');
+      w7Text(
+        ctx,
+        fuzzing ? `${rt} inputs/sec` : manualDone ? '100% GREEN · 3 crashes still hide in the decoder' : 'running the 4 happy-path packets…',
+        x0 + 286,
+        by + 18,
+        `700 10px ${W7_MONO}`,
+        fuzzing ? NET_CYAN : manualDone ? W7_AMBER : 'rgba(220,218,226,0.6)'
+      );
+      w7Text(
+        ctx,
+        `INPUTS TESTED ${execs.toLocaleString()}   BRANCH COVERAGE ${covPct.toFixed(0)}%   CRASHES FOUND ${crashN}/3`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        crashN === 3 ? W7_GREEN : crashN > 0 ? W7_AMBER : '#ffffff'
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`${execs.toLocaleString()} inputs · ${covPct.toFixed(0)}% coverage · ${crashN}/3 crashes`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB: PROPERTY-BASED TESTING (real inventory engine, random op sequences, real shrinker)
+   ============================================================================ */
+/* ---- PROPERTY TEST ENGINE: multiplayer inventory & crafting ---- */
+const PBT_ITEMS = ['Sword', 'Potion', 'Ore'] as const;
+const PBT_PRICE = [80, 25, 10];
+const PBT_TOTAL_GOLD = 1000;
+type PbtOp =
+  | { k: 'spawn' }
+  | { k: 'mine'; p: number; q: number }
+  | { k: 'craft'; p: number; it: number }
+  | { k: 'trade'; from: number; to: number; it: number; q: number }
+  | { k: 'sell'; p: number; it: number; q: number };
+interface PbtPlayer {
+  gold: number;
+  inv: [number, number, number];
+}
+interface PbtWorld {
+  players: PbtPlayer[];
+  bank: number;
+}
+const pbtNew = (): PbtWorld => ({ players: [{ gold: 100, inv: [0, 0, 6] }], bank: PBT_TOTAL_GOLD - 100 });
+const pbtClone = (w: PbtWorld): PbtWorld => ({
+  bank: w.bank,
+  players: w.players.map((p) => ({ gold: p.gold, inv: [...p.inv] as [number, number, number] })),
+});
+/** The engine under test. `bug` re-introduces the negative-quantity trade exploit (qty is never range-checked). */
+const pbtApply = (w: PbtWorld, op: PbtOp, bug: boolean): void => {
+  const has = (i: number) => i >= 0 && i < w.players.length;
+  switch (op.k) {
+    case 'spawn':
+      if (w.players.length < 2 && w.bank >= 50) {
+        w.players.push({ gold: 50, inv: [0, 0, 0] });
+        w.bank -= 50;
+      }
+      return;
+    case 'mine':
+      if (has(op.p)) w.players[op.p].inv[2] += Math.max(0, Math.min(3, op.q));
+      return;
+    case 'craft':
+      if (has(op.p)) {
+        const pl = w.players[op.p];
+        const cost = op.it === 0 ? 3 : op.it === 1 ? 1 : 0;
+        if (op.it !== 2 && pl.inv[2] >= cost) {
+          pl.inv[2] -= cost;
+          pl.inv[op.it] += 1;
+        }
+      }
+      return;
+    case 'trade': {
+      if (!has(op.from) || !has(op.to) || op.from === op.to) return;
+      const f = w.players[op.from];
+      const t = w.players[op.to];
+      if (!bug && op.q <= 0) return; // the fix: reject non-positive quantities
+      const cost = PBT_PRICE[op.it] * op.q;
+      if (f.inv[op.it] < op.q || t.gold < cost) return; // for q<0 both checks pass trivially
+      f.inv[op.it] -= op.q;
+      t.inv[op.it] += op.q;
+      t.gold -= cost;
+      f.gold += cost;
+      return;
+    }
+    case 'sell':
+      if (has(op.p) && op.q > 0) {
+        const pl = w.players[op.p];
+        const cost = PBT_PRICE[op.it] * op.q;
+        if (pl.inv[op.it] >= op.q && w.bank >= cost) {
+          pl.inv[op.it] -= op.q;
+          pl.gold += cost;
+          w.bank -= cost;
+        }
+      }
+      return;
+  }
+};
+const pbtEncode = (w: PbtWorld): number[] => {
+  const out = [w.players.length, (w.bank >> 8) & 255, w.bank & 255];
+  for (const p of w.players) out.push((p.gold >> 8) & 255, p.gold & 255, p.inv[0] & 255, p.inv[1] & 255, p.inv[2] & 255);
+  return out;
+};
+const pbtDecode = (b: number[]): PbtWorld => {
+  const n = b[0];
+  const w: PbtWorld = { bank: (b[1] << 8) | b[2], players: [] };
+  for (let i = 0; i < n; i += 1) {
+    const o = 3 + i * 5;
+    w.players.push({ gold: (b[o] << 8) | b[o + 1], inv: [b[o + 2], b[o + 3], b[o + 4]] });
+  }
+  return w;
+};
+const pbtEq = (a: PbtWorld, b: PbtWorld): boolean =>
+  a.bank === b.bank &&
+  a.players.length === b.players.length &&
+  a.players.every((p, i) => p.gold === b.players[i].gold && p.inv.every((c, j) => c === b.players[i].inv[j]));
+const PBT_PROPS = ['Total Gold Conserved', 'Item Count ≥ 0', 'Encode(Decode(x)) == x'];
+/** Returns the index of the first violated property after the whole trace, or -1. Checked after every step. */
+const pbtRun = (ops: PbtOp[], bug: boolean): number[] => {
+  const w = pbtNew();
+  const broken = new Set<number>();
+  for (const op of ops) {
+    pbtApply(w, op, bug);
+    const gold = w.bank + w.players.reduce((a, p) => a + p.gold, 0);
+    if (gold !== PBT_TOTAL_GOLD) broken.add(0);
+    if (w.players.some((p) => p.inv.some((c) => c < 0))) broken.add(1);
+    if (!pbtEq(pbtDecode(pbtEncode(w)), w)) broken.add(2);
+  }
+  return [...broken].sort();
+};
+const pbtRand = (seed: number) => {
+  let s = seed | 0;
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+const pbtGen = (seed: number): PbtOp[] => {
+  const r = pbtRand(seed * 7919 + 13);
+  const n = 8 + Math.floor(r() * 50);
+  const ops: PbtOp[] = [];
+  const pi = () => Math.floor(r() * 2);
+  for (let i = 0; i < n; i += 1) {
+    const x = r();
+    if (x < 0.1) ops.push({ k: 'spawn' });
+    else if (x < 0.3) ops.push({ k: 'mine', p: pi(), q: 1 + Math.floor(r() * 3) });
+    else if (x < 0.5) ops.push({ k: 'craft', p: pi(), it: Math.floor(r() * 2) });
+    else if (x < 0.85) {
+      const p = pi();
+      ops.push({ k: 'trade', from: p, to: 1 - p, it: Math.floor(r() * 3), q: Math.floor(r() * 24) - 2 });
+    } else ops.push({ k: 'sell', p: pi(), it: Math.floor(r() * 3), q: 1 + Math.floor(r() * 3) });
+  }
+  return ops;
+};
+const pbtFmt = (op: PbtOp): string => {
+  const P = ['A', 'B'];
+  switch (op.k) {
+    case 'spawn': return 'Spawn(B)';
+    case 'mine': return `Mine(${P[op.p]}, ${op.q})`;
+    case 'craft': return `Craft(${P[op.p]}, ${PBT_ITEMS[op.it]})`;
+    case 'trade': return `Trade(${P[op.from]}→${P[op.to]}, ${op.q}, ${PBT_ITEMS[op.it]})`;
+    case 'sell': return `Sell(${P[op.p]}, ${op.q}, ${PBT_ITEMS[op.it]})`;
+  }
+};
+/** Greedy shrinker: delete chunks (halves → singles), then simplify arguments. Every accepted step is recorded. */
+const pbtShrink = (ops0: PbtOp[], prop: number, bug: boolean): PbtOp[][] => {
+  const fails = (o: PbtOp[]) => pbtRun(o, bug).includes(prop);
+  let cur = ops0;
+  const steps: PbtOp[][] = [ops0];
+  const accept = (n: PbtOp[]) => {
+    cur = n;
+    steps.push(n);
+  };
+  let progress = true;
+  while (progress) {
+    progress = false;
+    for (let chunk = Math.ceil(cur.length / 2); chunk >= 1; chunk = chunk === 1 ? 0 : Math.ceil(chunk / 2)) {
+      for (let i = 0; i + chunk <= cur.length; ) {
+        const cand = cur.slice(0, i).concat(cur.slice(i + chunk));
+        if (cand.length > 0 && fails(cand)) {
+          accept(cand);
+          progress = true;
+        } else i += chunk;
+      }
+      if (chunk === 0) break;
+    }
+    for (let i = 0; i < cur.length; i += 1) {
+      const op = cur[i];
+      if (op.k !== 'trade') continue;
+      const tries: PbtOp[] = [];
+      if (op.it !== 0) tries.push({ ...op, it: 0 });
+      if (op.q < -1) tries.push({ ...op, q: -1 });
+      if (op.from !== 0) tries.push({ ...op, from: 0, to: 1 });
+      for (const t of tries) {
+        const cand = cur.slice();
+        cand[i] = t;
+        if (fails(cand)) {
+          accept(cand);
+          progress = true;
+          break;
+        }
+      }
+    }
+  }
+  return steps;
+};
+
+
+const PBT_SEED_BASE = 120000;
+const PBT_FORMULAS = ['bank + Σ gold == 1000', 'every stack count ≥ 0', 'decode(encode(world)) == world'];
+const PBT_EXAMPLES: { name: string; prop: number; ops: PbtOp[] }[] = [
+  {
+    name: 'Trade(A→B, 1, Sword) after crafting',
+    prop: 0,
+    ops: [
+      { k: 'spawn' },
+      { k: 'mine', p: 0, q: 3 },
+      { k: 'craft', p: 0, it: 0 },
+      { k: 'trade', from: 0, to: 1, it: 0, q: 1 },
+    ],
+  },
+  {
+    name: 'Craft(A, Potion) from 1 Ore',
+    prop: 1,
+    ops: [
+      { k: 'craft', p: 0, it: 1 },
+      { k: 'craft', p: 0, it: 1 },
+    ],
+  },
+  {
+    name: 'Sell(A, 2, Ore) then save/load',
+    prop: 2,
+    ops: [{ k: 'sell', p: 0, it: 2, q: 2 }],
+  },
+];
+
+const PropertyTestingLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const seedsParam = params.seeds ?? 1000;
+  const propsRef = useRef({ enabled, seedsParam, xray, onReadout });
+  propsRef.current = { enabled, seedsParam, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    type Phase = 'idle' | 'running' | 'shrinking' | 'done';
+    let propMode = propsRef.current.enabled;
+    let bug = true;
+    let phase: Phase = 'idle';
+    let seedsDone = 0;
+    let seedTotal = propsRef.current.seedsParam;
+    let exIdx = 0;
+    let exAt = 0;
+    let broken: number[] = [];
+    let failSeed = -1;
+    let failOps: PbtOp[] = [];
+    let steps: PbtOp[][] = [];
+    let stepIdx = 0;
+    let stepAt = 0;
+    let passed = false;
+    let hits: W10Hit[] = [];
+    let hover = '';
+
+    const start = (now: number) => {
+      propMode = propsRef.current.enabled;
+      seedTotal = propsRef.current.seedsParam;
+      seedsDone = 0;
+      exIdx = 0;
+      exAt = now;
+      broken = [];
+      failSeed = -1;
+      failOps = [];
+      steps = [];
+      stepIdx = 0;
+      passed = false;
+      phase = 'running';
+    };
+    start(performance.now());
+
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id) => {
+        hover = id;
+      },
+      (id) => {
+        const now = performance.now();
+        if (id === 'run') start(now);
+        else if (id === 'bug') {
+          bug = !bug;
+          start(now);
+        }
+      }
+    );
+
+    let rafId = 0;
+    let frame = 0;
+    const loop = (now: number) => {
+      const { enabled: en, xray: xOn, onReadout: report } = propsRef.current;
+      if (en !== propMode) start(now);
+
+      if (phase === 'running') {
+        if (!propMode) {
+          // example-based: three fixed examples, one per property
+          if (now - exAt > 420) {
+            exIdx += 1;
+            exAt = now;
+            soundEngine.playKnobTick(0.8);
+            if (exIdx >= PBT_EXAMPLES.length) {
+              passed = PBT_EXAMPLES.every((e) => !pbtRun(e.ops, bug).includes(e.prop));
+              phase = 'done';
+            }
+          }
+        } else {
+          const batch = Math.max(8, Math.ceil(seedTotal / 90));
+          for (let i = 0; i < batch && phase === 'running'; i += 1) {
+            seedsDone += 1;
+            const ops = pbtGen(PBT_SEED_BASE + seedsDone);
+            const bad = pbtRun(ops, bug);
+            if (bad.length) {
+              broken = bad;
+              failSeed = seedsDone;
+              failOps = ops;
+              steps = pbtShrink(ops, bad[0], bug);
+              stepIdx = 0;
+              stepAt = now;
+              phase = 'shrinking';
+              soundEngine.playHit(0.8, 0.6, false);
+            } else if (seedsDone >= seedTotal) {
+              passed = true;
+              phase = 'done';
+            }
+          }
+        }
+      } else if (phase === 'shrinking') {
+        if (now - stepAt > 170) {
+          stepAt = now;
+          if (stepIdx < steps.length - 1) {
+            stepIdx += 1;
+            soundEngine.playKnobTick(0.5);
+          } else phase = 'done';
+        }
+      }
+
+      const shrinkFinished = phase === 'done' && steps.length > 0;
+      const curTrace = steps.length ? steps[Math.min(stepIdx, steps.length - 1)] : failOps;
+      const minimal = steps.length ? steps[steps.length - 1] : [];
+
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · PROPERTY-BASED TESTING',
+        'THE INVENTORY & CRAFTING ENGINE',
+        propMode ? 'Random operation sequences hammer three universal invariants. A failure is shrunk to its smallest cause.' : 'Three hand-picked examples. The engine has a subtle bug: will they notice?'
+      );
+      const x0 = 14;
+      const W = w - 28;
+      const top = 92;
+      const leftW = Math.min(250, W * 0.3);
+      const rightW = xOn ? Math.min(300, W * 0.34) : 0;
+      const midW = W - leftW - rightW - (xOn ? 20 : 10);
+      const panelH = Math.max(250, h - top - 70);
+
+      // invariants
+      w10Box(ctx, x0, top, leftW, panelH, NET_PANEL, NET_LINE);
+      w7Text(ctx, 'INVARIANTS', x0 + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      const ranAny = propMode ? seedsDone > 0 : exIdx > 0;
+      for (let i = 0; i < 3; i += 1) {
+        const cy = top + 28 + i * 74;
+        const isBroken = broken.includes(i);
+        const state = isBroken ? 'BROKEN' : ranAny ? 'PASS' : '—';
+        const col = isBroken ? W7_RED : ranAny ? W7_GREEN : 'rgba(220,218,226,0.4)';
+        w10Box(ctx, x0 + 8, cy, leftW - 16, 66, NET_BG, col, isBroken ? 2 : 1);
+        ctx.font = `700 10px ${W7_MONO}`;
+        w7Text(ctx, w10Fit(ctx, PBT_PROPS[i], leftW - 40), x0 + 16, cy + 18, `700 10px ${W7_MONO}`, '#ffffff');
+        ctx.font = `500 9px ${W7_MONO}`;
+        w7Text(ctx, w10Fit(ctx, PBT_FORMULAS[i], leftW - 32), x0 + 16, cy + 34, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(x0 + 22, cy + 52, 5, 0, Math.PI * 2);
+        ctx.fill();
+        w7Text(ctx, state, x0 + 34, cy + 56, `700 11px ${W7_PIX}`, col);
+      }
+
+      // runner
+      const mx = x0 + leftW + 10;
+      w10Box(ctx, mx, top, midW, panelH, NET_PANEL, NET_LINE);
+      w7Text(ctx, propMode ? 'RANDOM-SEED RUNNER' : 'EXAMPLE-BASED UNIT TESTS', mx + 10, top + 16, `700 9px ${W7_PIX}`, propMode ? NET_CYAN : W7_AMBER);
+      let y = top + 32;
+      if (!propMode) {
+        PBT_EXAMPLES.forEach((e, i) => {
+          const ry = y + i * 30;
+          const ran = i < exIdx;
+          w10Box(ctx, mx + 10, ry, midW - 20, 24, NET_BG, ran ? W7_GREEN : NET_LINE, 1);
+          ctx.font = `600 10px ${W7_MONO}`;
+          w7Text(ctx, w10Fit(ctx, `TEST ${i + 1}  ${e.name}`, midW - 110), mx + 18, ry + 16, `600 10px ${W7_MONO}`, '#ffffff');
+          w7Text(ctx, ran ? 'PASS ✓' : i === exIdx ? 'running…' : 'queued', mx + midW - 18, ry + 16, `700 10px ${W7_MONO}`, ran ? W7_GREEN : 'rgba(220,218,226,0.5)', 'right');
+        });
+        y += 3 * 30 + 10;
+        if (phase === 'done') {
+          w7Text(ctx, '3/3 GREEN', mx + 14, y + 14, `700 16px ${W7_HEAD}`, W7_GREEN);
+          ctx.font = `500 10px ${W7_MONO}`;
+          w7Text(ctx, bug ? 'But the negative-quantity trade exploit is still in the engine.' : 'The engine is currently correct.', mx + 14, y + 34, `500 10px ${W7_MONO}`, bug ? W7_AMBER : 'rgba(220,218,226,0.6)');
+          w7Text(ctx, 'Examples only prove the cases you thought of.', mx + 14, y + 50, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.6)');
+        }
+      } else {
+        const pct = Math.min(1, seedsDone / seedTotal);
+        w7Text(ctx, `SEED #${seedsDone.toLocaleString()} / ${seedTotal.toLocaleString()}`, mx + 10, y + 8, `700 11px ${W7_MONO}`, '#ffffff');
+        ctx.fillStyle = NET_PANEL_2;
+        ctx.fillRect(mx + 10, y + 16, midW - 20, 10);
+        ctx.fillStyle = failSeed > 0 ? W7_RED : W7_GREEN;
+        ctx.fillRect(mx + 10, y + 16, (midW - 20) * pct, 10);
+        y += 44;
+        if (failSeed > 0) {
+          w7Text(ctx, `✗ FAILED at seed #${failSeed}`, mx + 10, y + 4, `700 12px ${W7_HEAD}`, W7_RED);
+          w7Text(ctx, `${phase === 'shrinking' ? 'SHRINKING' : 'MINIMAL'} TRACE · ${curTrace.length} ops`, mx + 10, y + 22, `700 9px ${W7_PIX}`, phase === 'shrinking' ? W7_AMBER : W7_GREEN);
+          const rows = Math.max(2, Math.floor((panelH - (y - top) - 40) / 13));
+          const startAt = Math.max(0, curTrace.length - rows);
+          for (let i = startAt; i < curTrace.length; i += 1) {
+            const isBug = curTrace[i].k === 'trade' && (curTrace[i] as { q: number }).q < 0;
+            ctx.font = `500 10px ${W7_MONO}`;
+            w7Text(ctx, w10Fit(ctx, `${String(i + 1).padStart(2, ' ')}. ${pbtFmt(curTrace[i])}`, midW - 20), mx + 10, y + 40 + (i - startAt) * 13, `500 10px ${W7_MONO}`, isBug ? W7_RED : 'rgba(220,218,226,0.75)');
+          }
+          if (startAt > 0) w7Text(ctx, `… ${startAt} earlier ops`, mx + midW - 10, y + 22, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.4)', 'right');
+        } else if (phase === 'done') {
+          w7Text(ctx, `✓ ${seedTotal.toLocaleString()} seeds, no counterexample`, mx + 10, y + 6, `700 13px ${W7_HEAD}`, W7_GREEN);
+          w7Text(ctx, bug ? '' : 'Engine is correct: all three invariants held on every random run.', mx + 10, y + 26, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.65)');
+        } else {
+          w7Text(ctx, 'generating random op sequences…', mx + 10, y + 6, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+        }
+      }
+
+      // x-ray: shrinking staircase
+      if (xOn) {
+        const rx = mx + midW + 10;
+        w10Box(ctx, rx, top, rightW, panelH, NET_BG, NET_LINE);
+        w7Text(ctx, 'COUNTEREXAMPLE SHRINKING', rx + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+        if (steps.length === 0) {
+          ctx.font = `500 10px ${W7_MONO}`;
+          w7Text(ctx, propMode ? 'waiting for a failing seed…' : 'switch the concept ON to shrink', rx + 10, top + 40, `500 10px ${W7_MONO}`, 'rgba(220,218,226,0.5)');
+        } else {
+          // milestone lengths: distinct lengths spread across the shrink path
+          const lens = steps.map((s) => s.length);
+          const uniq: number[] = [];
+          lens.forEach((l, i) => {
+            if (i === 0 || l !== lens[i - 1]) uniq.push(i);
+          });
+          const picks: number[] = [];
+          const want = Math.min(5, uniq.length);
+          for (let k = 0; k < want; k += 1) picks.push(uniq[Math.round((k * (uniq.length - 1)) / Math.max(1, want - 1))]);
+          const maxLen = lens[0];
+          const bw = rightW - 40;
+          picks.forEach((idx, k) => {
+            const ly = top + 34 + k * 30;
+            const reached = idx <= stepIdx;
+            const isLast = k === picks.length - 1;
+            const col = reached ? (isLast ? W7_GREEN : W7_AMBER) : 'rgba(220,218,226,0.25)';
+            ctx.fillStyle = NET_PANEL_2;
+            ctx.fillRect(rx + 10, ly, bw, 20);
+            ctx.fillStyle = col;
+            ctx.fillRect(rx + 10, ly, Math.max(4, (bw * lens[idx]) / maxLen), 20);
+            w7Text(ctx, `${lens[idx]} ops${isLast ? ' MINIMAL' : ''}`, rx + 16, ly + 14, `700 10px ${W7_MONO}`, '#050507');
+          });
+          const py = top + 34 + picks.length * 30 + 8;
+          w7Text(ctx, picks.map((i) => lens[i]).join(' → ') + ' ops', rx + 10, py + 6, `700 10px ${W7_MONO}`, '#ffffff');
+          w7Text(ctx, `shrink step ${Math.min(stepIdx + 1, steps.length)} / ${steps.length}`, rx + 10, py + 22, `500 9px ${W7_MONO}`, 'rgba(220,218,226,0.55)');
+          const vy = py + 42;
+          w7Text(ctx, 'VIOLATED INVARIANT', rx + 10, vy, `700 9px ${W7_PIX}`, W7_RED);
+          broken.forEach((b, i) => w7Text(ctx, `✗ ${PBT_PROPS[b]}`, rx + 10, vy + 16 + i * 14, `600 10px ${W7_MONO}`, W7_RED));
+          if (shrinkFinished) {
+            const my = vy + 22 + broken.length * 14;
+            w7Text(ctx, 'MINIMAL COUNTEREXAMPLE', rx + 10, my, `700 9px ${W7_PIX}`, W7_GREEN);
+            minimal.forEach((o, i) => {
+              ctx.font = `700 10px ${W7_MONO}`;
+              w7Text(ctx, w10Fit(ctx, `${i + 1}. ${pbtFmt(o)}`, rightW - 20), rx + 10, my + 16 + i * 14, `700 10px ${W7_MONO}`, '#ffffff');
+            });
+          }
+        }
+      }
+
+      // buttons
+      hits = [];
+      const by = top + panelH + 8;
+      w12Btn(ctx, hits, hover, 'run', propMode ? `RUN ${seedTotal.toLocaleString()} RANDOM SEEDS` : 'RUN 3 UNIT TESTS', x0, by, 230, 28, NET_CYAN, phase === 'running' || phase === 'shrinking');
+      w12Btn(ctx, hits, hover, 'bug', bug ? 'BUG INJECTED: ON' : 'BUG INJECTED: OFF', x0 + 240, by, 190, 28, bug ? W7_RED : W7_GREEN, bug);
+      w7Text(ctx, bug ? 'Trade accepts negative quantities' : 'Trade rejects qty ≤ 0', x0 + 446, by + 18, `700 10px ${W7_MONO}`, bug ? W7_RED : W7_GREEN);
+
+      const seedTxt = propMode ? seedsDone.toLocaleString() : `${exIdx} examples`;
+      const bad = broken.length > 0;
+      const inv = bad ? 'BROKEN' : ranAny ? 'PASS' : '—';
+      const minTxt = shrinkFinished ? `${minimal.length}` : phase === 'shrinking' ? '…' : '—';
+      w7Text(
+        ctx,
+        `SEEDS TESTED ${seedTxt}   INVARIANTS ${inv}   MINIMAL REPRO STEPS ${minTxt}`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        bad ? W7_RED : ranAny && (passed || phase !== 'running') ? W7_GREEN : '#ffffff'
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`${seedTxt} tested · ${inv} · min repro ${minTxt}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
    STAGE ROUTER
    ============================================================================ */
 export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
@@ -19807,6 +22146,16 @@ export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
       return <LivelockLab {...props} />;
     case 'atomicity':
       return <AtomicityLab {...props} />;
+    case 'floating-point-determinism':
+      return <FloatDeterminismLab {...props} />;
+    case 'large-world-coordinates-origin-rebasing':
+      return <OriginRebasingLab {...props} />;
+    case 'linearizability':
+      return <LinearizabilityLab {...props} />;
+    case 'fuzzing':
+      return <FuzzingLab {...props} />;
+    case 'property-based-testing':
+      return <PropertyTestingLab {...props} />;
     default:
       return <ClientPredictionLab {...props} />;
   }

@@ -1898,6 +1898,116 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'Model a small chamfer (or normal-bevel) on every hard edge, bake or store a curvature/edge-mask in a vertex attribute or texture, then in the material mix paint → bare metal with mask + noise (metalness 0.9+, roughness 0.2–0.3 for the exposed metal) so edges catch specular highlights.',
     },
   },
+  {
+    id: 'mip-mapping',
+    shortName: 'Mipmapping',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      { id: 'bias', label: 'Mip Bias', min: -1.0, max: 2.0, step: 0.1, defaultValue: 0.0, unit: '', format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}` },
+      { id: 'freq', label: 'Pattern Frequency', min: 4, max: 24, step: 1, defaultValue: 14, unit: '×' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the far end of the runway and brick corridor boils with violent moiré rings and sparkling shimmer as the camera drifts — every texel crawls. ON, the same distance melts into a calm, even grey with no flicker at all.',
+      whyItWorks:
+        'A distant pixel covers many texels, but a texture sample only reads one (or four, bilinear), so the pattern is undersampled and aliases. Mipmaps pre-filter the texture into half-size copies; the GPU picks level λ = log₂(texel footprint per pixel) + bias and blends the two nearest levels (trilinear). Each pixel then reads an already-averaged value, trading a little sharpness for stability. Negative bias sharpens but re-introduces aliasing; positive bias blurs.',
+      tryThis:
+        'Watch the horizon while toggling OFF/ON. Raise Pattern Frequency to make the shimmer worse, push Mip Bias to −1 to see aliasing creep back in, and switch X-Ray on to see each mip level false-coloured red → orange → yellow → green → cyan → blue.',
+      examples: ['Every GPU texture sampler', 'Racing-game road surfaces', 'Minecraft mipmap-levels setting', 'Unreal / Unity texture streaming'],
+      promptTip:
+        'Always generate mipmaps for minified textures (generateMipmaps = true, minFilter = LinearMipmapLinearFilter). Use a small negative LOD bias (≈ −0.5) only when upscaling with TAA, and generate mips in linear space for albedo.',
+    },
+  },
+  {
+    id: 'anisotropic-filtering',
+    shortName: 'Aniso Filtering',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      { id: 'samples', label: 'Anisotropy Samples', min: 1, max: 16, step: 1, defaultValue: 16, unit: '×', detents: [1, 2, 4, 8, 16], format: (v) => `${Math.pow(2, Math.floor(Math.log2(Math.max(1, v)) + 1e-6))}×` },
+      { id: 'height', label: 'Camera Grazing Height', min: 0.4, max: 2.5, step: 0.1, defaultValue: 0.8, unit: ' m', format: (v) => v.toFixed(1) },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the road is crisp for a couple of metres, then the AHEAD lettering, stripes and tile seams smear into muddy soup just a few steps away. ON, tiles and markings stay tack-sharp nearly to the horizon.',
+      whyItWorks:
+        'At a grazing angle a screen pixel covers a long thin sliver of floor — stretched by 1/sin θ along the view direction. Isotropic trilinear must choose one square mip big enough for the long axis, so the short axis is over-blurred. Anisotropic filtering instead picks the mip from the short axis and takes up to N samples along the long axis, so the footprint stays elongated and detail survives.',
+      tryThis:
+        'Toggle OFF/ON and read the lettering 5–15 m ahead. Lower the Camera Grazing Height to make the angle more extreme, step Anisotropy Samples from 1× to 16×, and enable X-Ray to see the square (red) vs elongated (green) footprint ellipses.',
+      examples: ['Forza & Gran Turismo road surfaces', 'Every PC game’s "Anisotropic Filtering 16×" option', 'Open-world terrain textures', 'Floor tiles in Counter-Strike'],
+      promptTip:
+        'Set texture.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy()) on every ground, road and wall texture viewed at oblique angles. It costs bandwidth, not shader time, so enable it by default.',
+    },
+  },
+  {
+    id: 'aerial-perspective',
+    shortName: 'Aerial Perspect',
+    category: 'sky-water',
+    color: '#0EA5E9',
+    stage: '3d-diorama',
+    params: [
+      { id: 'density', label: 'Atmospheric Density', min: 0.2, max: 2.5, step: 0.05, defaultValue: 1.1, unit: '', format: (v) => v.toFixed(2) },
+      { id: 'warmth', label: 'Horizon Tint Warmth', min: 0, max: 1.0, step: 0.05, defaultValue: 0.35, unit: '', format: (v) => v.toFixed(2) },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, six ridges stand as identical black, hard-edged cardboard cut-outs and the vista collapses into flat layers. ON, each farther ridge fades into luminous blue haze and the valley suddenly has miles of depth.',
+      whyItWorks:
+        'Air scatters light. Light from a distant surface is attenuated by transmittance T = exp(−σ·d) and light scattered from the sun and sky into the view ray is added: colour = surface·T + haze·(1 − T). Distant objects therefore lose contrast, desaturate and drift toward the horizon sky colour — the cue painters call aerial (atmospheric) perspective.',
+      tryThis:
+        'Toggle OFF/ON to feel the depth appear. Raise Atmospheric Density to push the far ridge into the sky, move Horizon Tint Warmth to golden the haze toward the sun, and switch X-Ray on to see the transmittance buffer and ridge distance markers.',
+      examples: ['Breath of the Wild vistas', 'Red Dead Redemption 2 landscapes', 'Ghost of Tsushima', 'Skyrim distant mountains'],
+      promptTip:
+        'Blend every opaque pixel with the horizon sky colour using exp(−density·distance) (exponential fog tinted blue, warmer toward the sun) and compress contrast with distance. Match the fog colour to the sky at the horizon so far geometry dissolves into it.',
+    },
+  },
+  {
+    id: 'volumetric-clouds',
+    shortName: 'Volumetric Clouds',
+    category: 'sky-water',
+    color: '#0EA5E9',
+    stage: '3d-diorama',
+    params: [
+      { id: 'coverage', label: 'Cloud Coverage', min: 20, max: 90, step: 1, defaultValue: 58, unit: '%' },
+      { id: 'steps', label: 'Raymarch Steps', min: 12, max: 48, step: 1, defaultValue: 28, unit: '' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, a few flat grey discs sit pasted on the sky — no depth, no light, no movement. ON, billowy 3D clouds roll overhead with sunlit golden silver linings and soft dark bellies, parting and reforming as the wind drifts them.',
+      whyItWorks:
+        'The sky shader raymarches a slab of 3D noise density (FBM billows eroded by Worley). At each step it accumulates in-scattered light weighted by Beer–Lambert transmittance T = exp(−σ·∫ρ), samples density again toward the sun to find how much cloud shadows that point, and applies a Henyey–Greenstein phase function — strongly forward-scattering — which creates the glowing silver lining at thin cloud edges facing the sun.',
+      tryThis:
+        'Drag to look up toward the sun and toggle OFF/ON. Raise Cloud Coverage until the deck closes, lower Raymarch Steps to 12 to see banding appear, and switch X-Ray on for the optical-depth and step-cost heatmap.',
+      examples: ['Horizon Zero Dawn (Guerrilla clouds)', 'Red Dead Redemption 2', 'Microsoft Flight Simulator', 'Unreal Engine Volumetric Clouds'],
+      promptTip:
+        'Raymarch a density slab between cloud-base and cloud-top heights with 3D FBM + Worley noise, jitter the ray start to hide banding, integrate Beer–Lambert transmittance, add a 4-tap light march toward the sun, and use a dual-lobe Henyey–Greenstein phase. Render at half resolution and reproject over time for production.',
+    },
+  },
+  {
+    id: 'snow-dust-accumulation',
+    shortName: 'Snow & Dust',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      { id: 'amount', label: 'Accumulation Amount', min: 0, max: 100, step: 1, defaultValue: 72, unit: '%' },
+      { id: 'sharp', label: 'Up-Vector Sharpness', min: 1, max: 12, step: 0.5, defaultValue: 5, unit: '', format: (v) => v.toFixed(1) },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the ruins are bare dark stone that feels dead and timeless. ON, thick sparkling snow settles on every ledge, boulder crown and statue shoulder, while undersides and overhangs stay dark and sheltered — the scene instantly feels weathered by real winter.',
+      whyItWorks:
+        'Snow and dust fall from above, so they collect where the surface normal points up. The shader takes the world-space normal, computes dot(N, Up), raises it to a sharpness power, adds noise and smoothsteps against a threshold set by the amount slider. The mask is height-blended with noise for ragged edges, then mixes in a bright, rougher, glinting snow material.',
+      tryThis:
+        'Toggle OFF/ON and look under the arch. Drag Accumulation Amount from 0 to 100%, raise Up-Vector Sharpness to restrict snow to near-flat surfaces only, and enable X-Ray to see the raw dot(N, Up) mask in cyan/white versus dark purple.',
+      examples: ['Assassin’s Creed Valhalla winter', 'The Last of Us Part II', 'Horizon Forbidden West', 'Substance Painter snow/dust generators'],
+      promptTip:
+        'In the material shader compute mask = smoothstep(threshold, 1.0, pow(max(dot(worldNormal, vec3(0,1,0)), 0.0), sharpness) + noise), blend albedo/roughness toward snow by that mask, and add sparse hash-based glints. Use the world normal (not the tangent-space one) so rotated props accumulate correctly.',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

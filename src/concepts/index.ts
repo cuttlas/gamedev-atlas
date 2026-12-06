@@ -54,6 +54,11 @@ import { systemicDesignConcept } from './systemicDesign';
 import { sandboxToyboxConcept } from './sandboxToybox';
 import { envStorytellingConcept } from './envStorytelling';
 import { ambientLifeConcept } from './ambientLife';
+import { goldenPathConcept } from './goldenPath';
+import { breadcrumbingConcept } from './breadcrumbing';
+import { landmarksWeeniesConcept } from './landmarksWeenies';
+import { teachByDoingConcept } from './teachByDoing';
+import { diegeticUiConcept } from './diegeticUi';
 
 export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   coyoteTimeConcept,
@@ -111,6 +116,11 @@ export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   sandboxToyboxConcept,
   envStorytellingConcept,
   ambientLifeConcept,
+  goldenPathConcept,
+  breadcrumbingConcept,
+  landmarksWeeniesConcept,
+  teachByDoingConcept,
+  diegeticUiConcept,
 ];
 
 export const BUILT_CONCEPT_MAP = new Map<string, PlatformerConceptModule<any>>(

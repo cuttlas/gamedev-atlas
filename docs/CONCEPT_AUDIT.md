@@ -68,6 +68,11 @@ Status legend:
 | 195 | `sandbox-toybox` | Sandbox Toybox | `Pending` | Added in Wave 12 |
 | 196 | `environmental-storytelling` | Environmental Storytelling | `Pending` | Added in Wave 12 |
 | 197 | `ambient-life` | Ambient Life | `Pending` | Added in Wave 12 |
+| 208 | `golden-path` | Golden Path | `Pending` | Added in Wave 13 |
+| 209 | `breadcrumbing` | Breadcrumbing | `Pending` | Added in Wave 13 |
+| 210 | `weenies-landmarks-navigation-magnets` | Landmarks & Weenies | `Pending` | Added in Wave 13 |
+| 211 | `teach-by-doing` | Teach by Doing | `Pending` | Added in Wave 13 |
+| 212 | `diegetic-ui` | Diegetic UI | `Pending` | Added in Wave 13 |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -125,6 +130,11 @@ Status legend:
 | 200 | `eventual-consistency` | Eventual Consistency | `Pending` | Added in Wave 12 |
 | 201 | `livelock` | Livelock | `Pending` | Added in Wave 12 |
 | 202 | `atomicity` | Atomicity | `Pending` | Added in Wave 12 |
+| 213 | `floating-point-determinism` | Floating-Point Determinism | `Pending` | Added in Wave 13 |
+| 214 | `large-world-coordinates-origin-rebasing` | Origin Rebasing | `Pending` | Added in Wave 13 |
+| 215 | `linearizability` | Linearizability | `Pending` | Added in Wave 13 |
+| 216 | `fuzzing` | Fuzzing | `Pending` | Added in Wave 13 |
+| 217 | `property-based-testing` | Property-Based Testing | `Pending` | Added in Wave 13 |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
@@ -181,6 +191,11 @@ Status legend:
 | 205 | `wetness-puddles` | Wetness & Puddles | `Pending` | Added in Wave 12 |
 | 206 | `contact-shadows` | Contact Shadows | `Pending` | Added in Wave 12 |
 | 207 | `bevelled-edges-edge-wear` | Bevelled Edges & Edge Wear | `Pending` | Added in Wave 12 |
+| 218 | `mip-mapping` | Mipmapping | `Pending` | Added in Wave 13 |
+| 219 | `anisotropic-filtering` | Anisotropic Filtering | `Pending` | Added in Wave 13 |
+| 220 | `aerial-perspective` | Aerial Perspective | `Pending` | Added in Wave 13 |
+| 221 | `volumetric-clouds` | Volumetric Clouds | `Pending` | Added in Wave 13 |
+| 222 | `snow-dust-accumulation` | Snow & Dust Accumulation | `Pending` | Added in Wave 13 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 

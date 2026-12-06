@@ -1812,6 +1812,278 @@ export interface AmbientState {
   totalStartles: number;
 }
 
+// ───────────────────────── Wave 13 study scenes ─────────────────────────
+
+// ── Golden Path: the multi-layer cavern ──
+
+export const GOLD_FLOOR_Y = 420;
+export const GOLD_WORLD_W = 2800;
+/** The ledges of the main route (lit warm when Golden Path is ON). */
+export const GOLD_MAIN_LEDGES: Rect[] = [
+  { x: 520, y: 350, w: 130, h: 16 },
+  { x: 700, y: 290, w: 130, h: 16 },
+  { x: 880, y: 230, w: 130, h: 16 },
+  { x: 1090, y: 250, w: 200, h: 16 },
+  { x: 1880, y: 345, w: 120, h: 16 },
+  { x: 2010, y: 270, w: 150, h: 16 },
+];
+/** Side-branch ledges leading into the high dead-end nook (alcove B). */
+export const GOLD_ALCOVE_LEDGES: Rect[] = [
+  { x: 1340, y: 350, w: 100, h: 16 },
+  { x: 1470, y: 285, w: 100, h: 16 },
+];
+export const GOLD_NOOK: Rect = { x: 1590, y: 225, w: 170, h: 20 };
+export const GOLD_NOOK_WALL: Rect = { x: 1760, y: 125, w: 26, h: 120 };
+export const GOLD_NOOK_CAP: Rect = { x: 1590, y: 128, w: 196, h: 16 };
+export const GOLD_WALL_A: Rect = { x: 1050, y: 300, w: 50, h: 120 };
+export const GOLD_WALL_B: Rect = { x: 2040, y: 300, w: 50, h: 120 };
+export const GOLD_EXIT: Rect = { x: 2560, y: 330, w: 100, h: 90 };
+/** Alcove A is the low floor tunnel that dead-ends at wall A. */
+export const GOLD_ALCOVE_A: Rect = { x: 660, y: 340, w: 390, h: 80 };
+/** Feet-level polyline of the intended route (start → ledges → exit). */
+export const GOLD_PATH: { x: number; y: number }[] = [
+  { x: 70, y: 418 },
+  { x: 440, y: 418 },
+  { x: 585, y: 346 },
+  { x: 765, y: 286 },
+  { x: 945, y: 226 },
+  { x: 1190, y: 246 },
+  { x: 1290, y: 246 },
+  { x: 1345, y: 416 },
+  { x: 1860, y: 416 },
+  { x: 1940, y: 341 },
+  { x: 2085, y: 266 },
+  { x: 2200, y: 416 },
+  { x: 2610, y: 416 },
+];
+export type GoldBranch = 'MAIN' | 'ALCOVE A' | 'ALCOVE B' | 'OFF-PATH';
+export interface GoldenState {
+  on: boolean;
+  /** 0..1 Path Contrast. */
+  contrast: number;
+  alignment: number;
+  pathDist: number;
+  nearX: number;
+  nearY: number;
+  onPathT: number;
+  totalT: number;
+  branch: GoldBranch;
+  goals: number;
+  goalFlash: number;
+  resetTimer: number;
+  reached: boolean;
+}
+
+// ── Breadcrumbing: the leaping chasm & ascent ──
+
+export const CRUMB_VX = PLATFORMER_PHYSICS.moveSpeed;
+export const CRUMB_V0 = -PLATFORMER_PHYSICS.jumpVelocity;
+export const CRUMB_G = PLATFORMER_PHYSICS.gravity;
+/** Seconds until a jump taking off `rise` px below the landing top comes back down onto it (descending root of ½g·t² − v₀·t + rise = 0). */
+export function crumbLandTime(rise: number): number {
+  const disc = Math.max(0, CRUMB_V0 * CRUMB_V0 - 2 * CRUMB_G * rise);
+  return (CRUMB_V0 + Math.sqrt(disc)) / CRUMB_G;
+}
+export interface CrumbJump {
+  dir: 1 | -1;
+  /** Takeoff feet-center x and the origin platform top (feet y). */
+  x0: number;
+  y0: number;
+  rise: number;
+  /** Time (s) from takeoff to touching the landing top. */
+  T: number;
+  /** Apex (x, feet y) of the ideal arc. */
+  apexX: number;
+  apexY: number;
+}
+export interface CrumbPoint {
+  x: number;
+  y: number;
+  jump: number;
+  k: number;
+}
+const CRUMB_DEFS: { dir: 1 | -1; rise: number; w: number }[] = [
+  { dir: 1, rise: 0, w: 150 },
+  { dir: 1, rise: 70, w: 130 },
+  { dir: 1, rise: -60, w: 140 },
+  { dir: 1, rise: 90, w: 120 },
+  { dir: -1, rise: 80, w: 120 },
+  { dir: 1, rise: 80, w: 120 },
+  { dir: -1, rise: 80, w: 120 },
+  { dir: 1, rise: 0, w: 220 },
+];
+function buildCrumbCourse() {
+  const plats: Rect[] = [{ x: 0, y: 420, w: 330, h: 140 }];
+  const jumps: CrumbJump[] = [];
+  const points: CrumbPoint[] = [];
+  CRUMB_DEFS.forEach((d, j) => {
+    const from = plats[j];
+    const x0 = d.dir === 1 ? from.x + from.w : from.x;
+    const T = crumbLandTime(d.rise);
+    const landX = x0 + d.dir * CRUMB_VX * T;
+    const nx = d.dir === 1 ? landX - 0.4 * d.w : landX + 0.4 * d.w - d.w;
+    plats.push({ x: nx, y: from.y - d.rise, w: d.w, h: 22 });
+    const tApex = CRUMB_V0 / CRUMB_G;
+    jumps.push({
+      dir: d.dir,
+      x0,
+      y0: from.y,
+      rise: d.rise,
+      T,
+      apexX: x0 + d.dir * CRUMB_VX * tApex,
+      apexY: from.y - (CRUMB_V0 * tApex - 0.5 * CRUMB_G * tApex * tApex),
+    });
+    let k = 0;
+    for (let t = 0.07; t < T - 0.05; t += 0.062) {
+      points.push({ x: x0 + d.dir * CRUMB_VX * t, y: from.y - (CRUMB_V0 * t - 0.5 * CRUMB_G * t * t) - 22, jump: j, k: k++ });
+    }
+  });
+  return { plats, jumps, points };
+}
+const CRUMB_COURSE = buildCrumbCourse();
+export const CRUMB_PLATS: Rect[] = CRUMB_COURSE.plats;
+export const CRUMB_JUMPS: CrumbJump[] = CRUMB_COURSE.jumps;
+export const CRUMB_POINTS: CrumbPoint[] = CRUMB_COURSE.points;
+export const CRUMB_WORLD_W = Math.ceil(Math.max(...CRUMB_PLATS.map((p) => p.x + p.w)) + 420);
+/** Ideal feet-y of jump `j` at feet-center x (null when behind the takeoff). */
+export function crumbArcY(j: CrumbJump, x: number): number | null {
+  const u = ((x - j.x0) * j.dir) / CRUMB_VX;
+  if (u < -0.02) return null;
+  return j.y0 - (CRUMB_V0 * u - 0.5 * CRUMB_G * u * u);
+}
+export interface CrumbState {
+  on: boolean;
+  /** 0..1 breadcrumb density. */
+  density: number;
+  active: boolean[];
+  got: boolean[];
+  pop: number[];
+  total: number;
+  collected: number;
+  falls: number;
+  /** Last jump's arc match 0..1, or -1 before any jump. */
+  confidence: number;
+  jump: number;
+  devSum: number;
+  devN: number;
+  plat: number;
+  prevGrounded: boolean;
+  combo: number;
+  lastGrab: number;
+  summit: boolean;
+}
+
+// ── Landmarks / Weenies: the terrace vista ──
+
+export const LM_WORLD_W = 3400;
+export const LM_CITADEL_X = 3350;
+export const LM_HORIZON_Y = 372;
+/** Real citadel height (px) used for its angular prominence. */
+export const LM_SPIRE_REAL_H = 1400;
+export const LM_PX_PER_M = 40;
+export const LM_TERRACES: Rect[] = [
+  { x: 0, y: 420, w: 700, h: 120 },
+  { x: 700, y: 380, w: 600, h: 160 },
+  { x: 1300, y: 340, w: 600, h: 200 },
+  { x: 1900, y: 300, w: 600, h: 240 },
+  { x: 2500, y: 260, w: 500, h: 280 },
+  { x: 3000, y: 220, w: 400, h: 320 },
+];
+/** Background architecture walls: window hole + ground doorway let the sightline through. */
+export interface LmWall {
+  x: number;
+  w: number;
+  winY0: number;
+  winY1: number;
+}
+export const LM_WALLS: LmWall[] = [
+  { x: 880, w: 46, winY0: 70, winY1: 230 },
+  { x: 1520, w: 46, winY0: 70, winY1: 200 },
+  { x: 2160, w: 46, winY0: 70, winY1: 170 },
+  { x: 2790, w: 46, winY0: 60, winY1: 130 },
+];
+export const LM_DOOR_H = 96;
+export interface LandmarkState {
+  on: boolean;
+  /** Scale multiplier 0.4..1.6. */
+  scale: number;
+  distM: number;
+  clear: boolean;
+  angDeg: number;
+  spireX: number;
+  spireTopY: number;
+  spireH: number;
+  /** Index of the wall blocking the ray, or -1. */
+  blocker: number;
+}
+/** Floor y of the terrace under world x. */
+export function lmFloorAt(x: number): number {
+  for (const t of LM_TERRACES) if (x >= t.x && x < t.x + t.w) return t.y;
+  return LM_TERRACES[LM_TERRACES.length - 1].y;
+}
+
+// ── Teach by Doing: the three-beat tutorial room ──
+
+export const TEACH_FLOOR_Y = 420;
+export const TEACH_WORLD_W = 2000;
+export const TEACH_PIT = { x: 560, w: 120 };
+export const TEACH_CRYSTAL2 = { x: 940, y: 290, w: 40, h: 130, hp: 2 };
+export const TEACH_CRYSTAL3 = { x: 1500, y: 290, w: 40, h: 130, hp: 1 };
+export const TEACH_HAZ_GAP = 24;
+export const TEACH_ZONES = [
+  { id: 1, name: '1: SAFE INTRO', x0: 360, x1: 720 },
+  { id: 2, name: '2: SKILL ISOLATE', x0: 720, x1: 1140 },
+  { id: 3, name: '3: COMBINE TEST', x0: 1140, x1: 1640 },
+];
+export const TEACH_WALL_TEXT = [
+  'WELCOME, HERO! Before you take a single step, please read every rule below carefully, because the temple tutorial will not repeat them.',
+  'MOVEMENT: Use the LEFT and RIGHT arrow keys (or A and D) to walk. Your hero accelerates smoothly and stops with a short slide.',
+  'JUMPING: Press SPACE or W or UP to jump. Hold the button for a higher jump and release early for a short hop. Gaps can be crossed this way.',
+  'STRIKING: Press J or Z to swing your blade. Crystal blocks shatter after one or two clean hits. Strike from the ground or while in mid-air.',
+  'HAZARDS: Spiked floors send you back to the last checkpoint. COMBINE jumping and striking to pass them. Press ENTER, SPACE or J to begin.',
+];
+export interface TeachState {
+  on: boolean;
+  /** 0..1 Scaffolding Pacing (ON slider; OFF forces 0). */
+  scaffold: number;
+  modalDismissed: boolean;
+  modalOpen: boolean;
+  mastered: [boolean, boolean, boolean];
+  checkpoint: number;
+  hazX0: number;
+  hazW: number;
+  deaths: number;
+  flash: number;
+  masterFlash: [number, number, number];
+}
+
+// ── Diegetic UI: the energy arena ──
+
+export const DIEG_FLOOR_Y = 420;
+export const DIEG_WORLD_W = 1800;
+export const DIEG_MAX_PIPS = 4;
+/** Corner-HUD anchor (view px from the top-left of the viewport). */
+export const DIEG_CORNER = { x: 96, y: 118 };
+export interface DiegeticState {
+  on: boolean;
+  /** Glow multiplier 0.2..1.5. */
+  glow: number;
+  pips: number;
+  overcharge: number;
+  dashT: number;
+  dashVx: number;
+  dashCd: number;
+  prevAtk: number;
+  strikes: number;
+  dashes: number;
+  shocks: number;
+  shockT: number;
+  dry: number;
+  eyeTravel: number;
+  regenFlash: number;
+  dummyHits: number;
+}
+
 export interface PlayerState {
   x: number;
   y: number;
@@ -1949,6 +2221,16 @@ export interface WorldSnapshot {
   story: StoryState | null;
   /** Terraced courtyard state (Ambient Life scene), else null. */
   ambient: AmbientState | null;
+  /** Golden Path cavern state, else null. */
+  golden: GoldenState | null;
+  /** Breadcrumbing chasm state, else null. */
+  crumbs: CrumbState | null;
+  /** Landmark vista state, else null. */
+  landmark: LandmarkState | null;
+  /** Teach-by-Doing tutorial room state, else null. */
+  teach: TeachState | null;
+  /** Diegetic UI energy arena state, else null. */
+  diegetic: DiegeticState | null;
 }
 
 /** Everything a concept needs to re-integrate horizontal velocity for one fixed tick. */
