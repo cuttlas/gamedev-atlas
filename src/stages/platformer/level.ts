@@ -28,6 +28,26 @@ import {
   RHY_FLOOR_Y,
   RHY_WORLD_W,
   RHY_LEDGES,
+  IM_FLOOR_Y,
+  IM_WORLD_W,
+  IM_PADS,
+  IM_LEDGES,
+  FT_FLOOR_Y,
+  FT_WORLD_W,
+  FT_LEDGE,
+  SP_FLOOR_Y,
+  SP_WORLD_W,
+  SP_LEDGES,
+  PH_FLOOR_Y,
+  PH_WORLD_W,
+  PH_PADS,
+  PH_LEDGES,
+  RP_FLOOR_Y,
+  RP_WORLD_W,
+  RP_BASE,
+  RP_LEDGE_W,
+  RP_LEDGE_N,
+  RP_PAD_N,
   GOLD_FLOOR_Y,
   GOLD_WORLD_W,
   GOLD_MAIN_LEDGES,
@@ -252,6 +272,16 @@ export interface SceneDef {
   relicGallery?: boolean;
   /** Village terrace with a 24-hour day/night cycle (Day/Night Rhythm). */
   villageTerrace?: boolean;
+  /** Joyful trick park + grind checklist (Intrinsic vs Extrinsic Motivation). */
+  trickPark?: boolean;
+  /** Opening vista with popups / spike pit baseline (FTUE). */
+  ftueVista?: boolean;
+  /** Shared-world climbing shrine (Social Presence). */
+  ghostShrine?: boolean;
+  /** Scenic action vista (Photo Mode). */
+  photoVista?: boolean;
+  /** Roguelite micro-run chamber (Replayability). */
+  runChamber?: boolean;
   /** Baseline gravity multiplier for the scene's OFF state (1 = normal; concepts' gravityMult pipelines run on top of it). */
   gravityBase?: number;
 }
@@ -2549,6 +2579,138 @@ export const SCENES_WAVE14: Record<string, SceneDef> = {
 };
 
 Object.assign(SCENES, SCENES_WAVE14);
+
+export const SCENES_WAVE15: Record<string, SceneDef> = {
+  'intrinsic-vs-extrinsic-motivation': {
+    id: 'intrinsic-vs-extrinsic-motivation',
+    worldWidth: IM_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 80,
+    spawnY: 360,
+    trickPark: true,
+    platforms: [
+      { x: 0, y: IM_FLOOR_Y, w: IM_WORLD_W, h: 120, kind: 'solid' },
+      ...WALLS_FOR(IM_WORLD_W),
+      ...IM_PADS.map((r, i): Platform => ({ ...r, x: -5000, homeX: r.x, kind: 'bounce', tag: `im-pad-${i}` })),
+      ...IM_LEDGES.map((r, i): Platform => ({ ...r, x: -5000, homeX: r.x, kind: 'ledge', tag: `im-ledge-${i}` })),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · INTRINSIC vs EXTRINSIC',
+        title: 'THE TRICK PARK',
+        hint: 'Run the park — is it fun to play, or just a checklist to grind?',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'onboarding-first-time-user-experience-ftue': {
+    id: 'onboarding-first-time-user-experience-ftue',
+    worldWidth: FT_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 70,
+    spawnY: 360,
+    ftueVista: true,
+    platforms: [
+      { x: 0, y: FT_FLOOR_Y, w: FT_WORLD_W, h: 120, kind: 'solid' },
+      ...WALLS_FOR(FT_WORLD_W),
+      { ...FT_LEDGE, kind: 'ledge' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · FTUE',
+        title: 'THE FIRST 30 SECONDS',
+        hint: 'Move → Jump → Strike → reach the goal flag — how fast does it get fun?',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'social-presence': {
+    id: 'social-presence',
+    worldWidth: SP_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 60,
+    spawnY: 360,
+    ghostShrine: true,
+    platforms: [
+      { x: 0, y: SP_FLOOR_Y, w: SP_WORLD_W, h: 120, kind: 'solid' },
+      ...WALLS_FOR(SP_WORLD_W),
+      ...SP_LEDGES.map((r): Platform => ({ ...r, kind: 'ledge' })),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · SOCIAL PRESENCE',
+        title: 'THE SHARED SHRINE',
+        hint: 'Climb the shrine — jump (Space) or chime (J / Z) near other travellers',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'photo-mode': {
+    id: 'photo-mode',
+    worldWidth: PH_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 70,
+    spawnY: 360,
+    photoVista: true,
+    platforms: [
+      { x: 0, y: PH_FLOOR_Y, w: PH_WORLD_W, h: 120, kind: 'solid' },
+      ...WALLS_FOR(PH_WORLD_W),
+      ...PH_PADS.map((r): Platform => ({ ...r, kind: 'bounce', tag: 'ph-pad' })),
+      ...PH_LEDGES.map((r): Platform => ({ ...r, kind: 'ledge', tag: 'ph-ledge' })),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · PHOTO MODE',
+        title: 'THE GLOWING RUINS',
+        hint: 'Leap off a pad, strike (J) mid-air — then press P to freeze the frame',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  replayability: {
+    id: 'replayability',
+    worldWidth: RP_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 70,
+    spawnY: 360,
+    runChamber: true,
+    platforms: [
+      { x: 0, y: RP_FLOOR_Y, w: RP_WORLD_W, h: 120, kind: 'solid' },
+      ...WALLS_FOR(RP_WORLD_W),
+      ...Array.from({ length: RP_LEDGE_N }, (_, i): Platform => ({ x: RP_BASE.ledges[i].x, y: RP_BASE.ledges[i].y, w: RP_LEDGE_W, h: 14, kind: 'ledge', tag: 'rp-ledge' })),
+      ...Array.from({ length: RP_PAD_N }, (_, i): Platform => ({ x: RP_BASE.pads[i], y: RP_FLOOR_Y - 10, w: 64, h: 10, kind: 'bounce', tag: 'rp-pad' })),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · REPLAYABILITY',
+        title: 'THE RUN CHAMBER',
+        hint: 'Reach the right portal (or NEW RUN / R) — is Run 5 any different from Run 1?',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+};
+
+Object.assign(SCENES, SCENES_WAVE15);
 
 export function getScene(sceneId: string): SceneDef {
   return SCENES[sceneId] ?? SCENES.sandbox;

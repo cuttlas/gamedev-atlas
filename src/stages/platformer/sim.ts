@@ -8,6 +8,10 @@ import {
   EXPR_TARGETS,
   GOLD_EXIT,
   TEACH_PIT,
+  RP_BTN_NEW,
+  SP_CAIRNS,
+  IM_RINGS,
+  photoButtons,
   type ExprMove,
 } from './api';
 import {
@@ -20,6 +24,16 @@ import {
   createGolden,
   createPoi,
   createRhythm,
+  createMotive,
+  createFtue,
+  createSocial,
+  createPhoto,
+  createReplay,
+  stepMotive,
+  stepFtue,
+  stepSocial,
+  stepReplay,
+  rpNewRun,
   exprBonusPoints,
   exprRegister,
   exprTick,
@@ -319,7 +333,7 @@ export class PlatformerSim {
     this.modules = modules;
     this.scene = instantiateScene(sceneId);
     if (this.scene.choiceChamber) ensureChoiceKeys();
-    if (this.scene.triggerRange || this.scene.turretGallery) ensureHeldKeys();
+    if (this.scene.triggerRange || this.scene.turretGallery || this.scene.photoVista) ensureHeldKeys();
     this.playAudio = playAudio;
     this.rng = createRng(1337);
     this.toyCarry = null;
@@ -331,7 +345,7 @@ export class PlatformerSim {
   public setScene(sceneId: string) {
     this.scene = instantiateScene(sceneId);
     if (this.scene.choiceChamber) ensureChoiceKeys();
-    if (this.scene.triggerRange || this.scene.turretGallery) ensureHeldKeys();
+    if (this.scene.triggerRange || this.scene.turretGallery || this.scene.photoVista) ensureHeldKeys();
     this.reset();
   }
 
@@ -458,6 +472,11 @@ export class PlatformerSim {
       poi: this.scene.poiStretch ? createPoi() : null,
       collect: this.scene.relicGallery ? createCollect() : null,
       rhythm: this.scene.villageTerrace ? createRhythm() : null,
+      motive: this.scene.trickPark ? createMotive() : null,
+      ftue: this.scene.ftueVista ? createFtue() : null,
+      social: this.scene.ghostShrine ? createSocial() : null,
+      photo: this.scene.photoVista ? createPhoto() : null,
+      replay: this.scene.runChamber ? createReplay() : null,
       camera: {
         x: 0,
         y: 0,
@@ -726,6 +745,11 @@ export class PlatformerSim {
   }
 
   public step(input: SimInput, viewportWidth: number) {
+    // Replayability: R rolls the NEXT run (new seed) instead of wiping the run counter — the Reset button still restarts at Run 1
+    if (input.resetJustPressed && this.world.replay) {
+      this.startNextRun();
+      return;
+    }
     if (input.resetJustPressed) {
       this.reset();
       return;
@@ -744,6 +768,8 @@ export class PlatformerSim {
       dir = analogOut > 0.0005 ? 1 : analogOut < -0.0005 ? -1 : 0;
     }
     this.world.moveDir = dir;
+    // Photo Mode: P / on-canvas buttons toggle the freeze before the frozen pipeline is evaluated
+    this.updatePhoto(input, dt);
 
     for (const rt of this.runtimes.values()) {
       if (!rt.enabled || !rt.module.onTick) continue;
@@ -772,6 +798,36 @@ export class PlatformerSim {
         if (input.jumpJustPressed || input.attackJustPressed) {
           tch.modalDismissed = true;
           tch.modalOpen = false;
+        }
+        this.updateCamera(viewportWidth);
+        return;
+      }
+    }
+
+    // FTUE: OFF gates the start behind three popups, ON (low polish) holds a logo splash first
+    const ftu = this.world.ftue;
+    if (ftu) {
+      const ftOn = this.sceneConceptParams('onboarding-first-time-user-experience-ftue') !== null;
+      const wasOn = ftu.on;
+      ftu.on = ftOn;
+      ftu.polish = Math.max(0, Math.min(1, this.paramOf('onboarding-first-time-user-experience-ftue', 'polish', 100) / 100));
+      if (!ftOn && wasOn) ftu.popup = 0;
+      if (ftOn && !wasOn) ftu.introLeft = -1;
+      if (ftOn) {
+        ftu.popup = 3;
+        if (ftu.introLeft < 0) {
+          ftu.introLeft = (1 - ftu.polish) * 3.5;
+          if (ftu.introLeft > 0.2) ftu.friction += 1;
+        }
+        if (ftu.introLeft > 0) {
+          ftu.introLeft = Math.max(0, ftu.introLeft - dt);
+          this.updateCamera(viewportWidth);
+          return;
+        }
+      } else if (ftu.popup < 3) {
+        if (input.jumpJustPressed || input.attackJustPressed) {
+          ftu.popup += 1;
+          ftu.friction += 1;
         }
         this.updateCamera(viewportWidth);
         return;
@@ -1248,6 +1304,10 @@ export class PlatformerSim {
     this.updatePoi(dt);
     this.updateCollect(dt);
     this.updateRhythm(dt);
+    this.updateMotive(dt, input);
+    this.updateFtue(dt);
+    this.updateSocial(dt, input);
+    this.updateReplay(dt);
 
     for (const crate of this.world.crates) {
       if (crate.hitFlash > 0) crate.hitFlash = Math.max(0, crate.hitFlash - dt);
@@ -2867,6 +2927,167 @@ export class PlatformerSim {
       this.spawnParticles(c.x, c.y, '#A5B4FC', 12, 200);
       if (this.playAudio) soundEngine.playJump(1.5 + 0.12 * i, 0.05);
     }
+  }
+
+  private justJumped(input: SimInput): boolean {
+    const p = this.world.player;
+    return input.jumpJustPressed && p.wasGrounded && p.vy < -200;
+  }
+
+  /** Pointer position relative to the camera (world px), for on-canvas buttons. */
+  private pointerRel(): { x: number; y: number; down: boolean } {
+    const ptr = this.world.pointer;
+    return { x: ptr.x - this.world.camera.x, y: ptr.y - this.world.camera.y, down: ptr.active && ptr.down };
+  }
+
+  /** Intrinsic vs Extrinsic Motivation: trick park (ON) vs. the grind checklist (OFF). */
+  private updateMotive(dt: number, input: SimInput) {
+    const m = this.world.motive;
+    if (!m) return;
+    const p = this.world.player;
+    const id = 'intrinsic-vs-extrinsic-motivation';
+    const on = this.sceneConceptParams(id) !== null;
+    const richness = Math.max(0, Math.min(1, this.paramOf(id, 'richness', 100) / 100));
+    const spring = this.world.interactions.spring;
+    const bounced = spring > m.prevSpring;
+    const r = stepMotive(m, { dt, on, richness, p, plats: this.scene.platforms, spring, jumped: this.justJumped(input) && !bounced, struck: input.attackJustPressed });
+    if (r.landed) {
+      this.spawnParticles(p.x + p.w / 2, p.y + p.h, '#FDE68A', 10, 180);
+      if (this.playAudio) soundEngine.playJump(1.3 + Math.min(8, m.chain) * 0.08, 0.05);
+    }
+    for (const i of r.rings) {
+      this.spawnParticles(IM_RINGS[i].x, IM_RINGS[i].y, '#FDE68A', 12, 200);
+      if (this.playAudio) soundEngine.playJump(1.5 + 0.1 * (m.chain % 6), 0.05);
+    }
+    if (r.task && this.playAudio) soundEngine.playJump(0.9, 0.04);
+  }
+
+  /** Onboarding / FTUE: step funnel, crystals, goal and the OFF spike-pit baseline. */
+  private updateFtue(dt: number) {
+    const f = this.world.ftue;
+    if (!f) return;
+    const p = this.world.player;
+    const id = 'onboarding-first-time-user-experience-ftue';
+    const on = this.sceneConceptParams(id) !== null;
+    const polish = Math.max(0, Math.min(1, this.paramOf(id, 'polish', 100) / 100));
+    const r = stepFtue(f, { dt, time: this.world.time, on, polish, p });
+    for (const i of r.shattered) {
+      this.fountain(p.x + p.w / 2 + p.facing * 40, p.y + 10, '#A5F3FC', 14, 1);
+      if (this.playAudio) soundEngine.playJump(1.6 + 0.15 * i, 0.06);
+    }
+    if (r.goal) {
+      this.fountain(p.x + p.w / 2, p.y, '#FDE68A', 36, 1.2);
+      if (this.playAudio) playFanfare(5);
+    }
+    if (r.died) {
+      this.respawnPlayer(true);
+    }
+  }
+
+  /** Social Presence: asynchronous ghosts, cairns and resonance pings. */
+  private updateSocial(dt: number, input: SimInput) {
+    const s = this.world.social;
+    if (!s) return;
+    const id = 'social-presence';
+    const on = this.sceneConceptParams(id) !== null;
+    const presence = Math.max(0, Math.min(1, this.paramOf(id, 'presence', 100) / 100));
+    const r = stepSocial(s, { dt, time: this.world.time, on, presence, p: this.world.player, jumped: this.justJumped(input), chime: input.attackJustPressed });
+    if (r.pings > 0 && this.playAudio) soundEngine.playJump(1.7 + 0.08 * (s.resonances % 5), 0.05);
+    for (const i of r.cairns) {
+      this.spawnParticles(SP_CAIRNS[i].x, SP_CAIRNS[i].y - 14, '#FDBA74', 12, 160);
+      if (this.playAudio) soundEngine.playJump(1.2 + 0.12 * i, 0.05);
+    }
+  }
+
+  /**
+   * Photo Mode: P (or the on-canvas buttons) freezes the simulation mid-frame; while frozen the zoom / frame
+   * sliders, pan keys and CAPTURE (J / Z / Enter / click) work. OFF: nothing happens.
+   */
+  private updatePhoto(input: SimInput, dt: number): boolean {
+    const ph = this.world.photo;
+    if (!ph) return false;
+    const id = 'photo-mode';
+    ph.on = this.sceneConceptParams(id) !== null;
+    ph.zoom = Math.max(1, Math.min(2.5, this.paramOf(id, 'zoom', 140) / 100));
+    ph.frame = Math.max(0, Math.min(1, this.paramOf(id, 'frame', 50) / 100));
+    ph.flash = Math.max(0, ph.flash - dt * 3);
+    ph.modeT += dt;
+    const pKey = heldKeys.has('KeyP');
+    const pEdge = pKey && !ph.prevP;
+    ph.prevP = pKey;
+    const ptr = this.pointerRel();
+    const downEdge = ptr.down && !ph.prevDown;
+    ph.prevDown = ptr.down;
+    if (!ph.on) {
+      ph.frozen = false;
+      return false;
+    }
+    const btn = photoButtons(this.world.viewW);
+    const inR = (r: { x: number; y: number; w: number; h: number }) => ptr.x >= r.x && ptr.x <= r.x + r.w && ptr.y >= r.y && ptr.y <= r.y + r.h;
+    if (!ph.frozen) {
+      if (pEdge || (downEdge && inR(btn.enter))) {
+        ph.frozen = true;
+        ph.panX = 0;
+        ph.panY = 0;
+        ph.modeT = 0;
+        ph.flash = 0.6;
+        if (this.playAudio) soundEngine.playJump(0.8, 0.05);
+      }
+      return false;
+    }
+    if (pEdge || (downEdge && inR(btn.exit))) {
+      ph.frozen = false;
+      ph.modeT = 0;
+      return false;
+    }
+    const pan = 260 / ph.zoom;
+    const lim = 170;
+    ph.panX = Math.max(-lim, Math.min(lim, ph.panX + ((input.right ? 1 : 0) - (input.left ? 1 : 0)) * pan * dt));
+    ph.panY = Math.max(-lim * 0.6, Math.min(lim * 0.6, ph.panY + ((heldKeys.has('KeyS') || heldKeys.has('ArrowDown') ? 1 : 0) - (input.jumpHeld ? 1 : 0)) * pan * dt));
+    if (input.attackJustPressed && ph.modeT > 0.3 && !inR(btn.exit)) {
+      ph.shots += 1;
+      ph.flash = 1;
+      if (this.playAudio) soundEngine.playLand(1.8, 0.08);
+      return true;
+    }
+    return false;
+  }
+
+  /** Replayability: seeded layout + mutator, shards, spikes and the portal / NEW RUN button. */
+  private updateReplay(dt: number) {
+    const rp = this.world.replay;
+    if (!rp) return;
+    const p = this.world.player;
+    const id = 'replayability';
+    const on = this.sceneConceptParams(id) !== null;
+    const variety = Math.max(0, Math.min(1, this.paramOf(id, 'variety', 100) / 100));
+    const spring = this.world.interactions.spring;
+    const r = stepReplay(rp, { dt, on, variety, p, plats: this.scene.platforms });
+    if (spring > rp.prevSpring && rp.mutator === 'HIGH BOUNCE' && p.vy < 0) p.vy *= 1.32;
+    rp.prevSpring = spring;
+    for (const i of r.shards) {
+      this.spawnParticles(p.x + p.w / 2, p.y, '#FDE68A', 8, 170);
+      if (this.playAudio) soundEngine.playJump(1.4 + 0.1 * i, 0.05);
+    }
+    if (r.died) {
+      this.respawnPlayer(true);
+      return;
+    }
+    const ptr = this.pointerRel();
+    const edge = ptr.down && !rp.prevDown;
+    rp.prevDown = ptr.down;
+    const inBtn = ptr.x >= RP_BTN_NEW.x && ptr.x <= RP_BTN_NEW.x + RP_BTN_NEW.w && ptr.y >= RP_BTN_NEW.y && ptr.y <= RP_BTN_NEW.y + RP_BTN_NEW.h;
+    if (r.portal || (edge && inBtn)) this.startNextRun();
+  }
+
+  private startNextRun() {
+    const rp = this.world.replay;
+    if (!rp) return;
+    const p = this.world.player;
+    this.fountain(p.x + p.w / 2, p.y + p.h / 2, '#38D9E8', 24, 1);
+    rpNewRun(rp);
+    this.respawnPlayer(false);
+    if (this.playAudio) soundEngine.playJump(1.8, 0.06);
   }
 
   /** Applies the Meta Loop on/gain slider and wipes persistence when OFF (called at the top of the movement step). */

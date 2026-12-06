@@ -64,6 +64,11 @@ import { playerExpressionConcept } from './playerExpression';
 import { poiDensityConcept } from './poiDensity';
 import { collectionsConcept } from './collections';
 import { dayNightRhythmConcept } from './dayNightRhythm';
+import { intrinsicMotivationConcept } from './intrinsicMotivation';
+import { ftueOnboardingConcept } from './ftueOnboarding';
+import { socialPresenceConcept } from './socialPresence';
+import { photoModeConcept } from './photoMode';
+import { replayabilityConcept } from './replayability';
 
 export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   coyoteTimeConcept,
@@ -131,6 +136,11 @@ export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   poiDensityConcept,
   collectionsConcept,
   dayNightRhythmConcept,
+  intrinsicMotivationConcept,
+  ftueOnboardingConcept,
+  socialPresenceConcept,
+  photoModeConcept,
+  replayabilityConcept,
 ];
 
 export const BUILT_CONCEPT_MAP = new Map<string, PlatformerConceptModule<any>>(

@@ -10,6 +10,36 @@ import {
   AGENCY_WALL_X,
   COL_COUNT,
   COL_RELICS,
+  IM_PADS,
+  IM_LEDGES,
+  IM_RINGS,
+  IM_MARKERS,
+  IM_TASK_JUMPS,
+  IM_TASK_MARKERS,
+  FT_LEDGE,
+  FT_PIT,
+  FT_CRYSTALS,
+  FT_GOAL_X,
+  FT_FLOOR_Y,
+  SP_LEDGES,
+  SP_CAIRNS,
+  SP_GHOST_MAX,
+  SP_CAIRN_MAX,
+  RP_BASE,
+  RP_FLOOR_Y,
+  RP_LEDGE_N,
+  RP_PAD_N,
+  RP_PORTAL_X,
+  RP_SEED0,
+  RP_SHARD_N,
+  RP_MUTATORS,
+  type MotiveState,
+  type FtueState,
+  type SocialState,
+  type PhotoState,
+  type ReplayState,
+  type RpLayout,
+  type RpMutator,
   EXPR_BUFFER,
   EXPR_MOVE_COLOR,
   EXPR_RANKS,
@@ -3490,4 +3520,499 @@ export function stepRhythm(st: RhythmState, a: { dt: number; on: boolean; speed:
   }
   st.prevNight = isNight;
   return { grabbed };
+}
+
+
+// ───────────────────────── Wave 15 · World 01 finale ─────────────────────────
+
+// ── Intrinsic vs Extrinsic Motivation ──
+
+export function createMotive(): MotiveState {
+  return {
+    on: false,
+    richness: 1,
+    padsOn: 0,
+    ledgesOn: 0,
+    ringsOn: 0,
+    ringGot: new Array(IM_RINGS.length).fill(false),
+    ringPop: new Array(IM_RINGS.length).fill(0),
+    tricks: 0,
+    chain: 0,
+    chainT: 0,
+    airTrick: false,
+    intrinsic: 0,
+    extrinsic: 0,
+    engagement: 0,
+    playT: 0,
+    taskT: 0,
+    jumps: 0,
+    markerGot: new Array(IM_MARKERS.length).fill(false),
+    markers: 0,
+    xp: 0,
+    taskFlash: 0,
+    prevSpring: 0,
+  };
+}
+
+/** A ring is alive when it is within the richness budget and its supporting pad / ledge is active. */
+export function imRingAlive(st: MotiveState, i: number): boolean {
+  if (!st.on || i >= st.ringsOn) return false;
+  if (i < 6) return i % 2 === 0 ? Math.floor(i / 2) < st.padsOn : Math.floor(i / 2) < st.ledgesOn;
+  return true;
+}
+
+export function stepMotive(
+  st: MotiveState,
+  a: { dt: number; on: boolean; richness: number; p: PlayerState; plats: Platform[]; spring: number; jumped: boolean; struck: boolean }
+): { bounced: boolean; landed: boolean; rings: number[]; task: boolean } {
+  const { p, dt } = a;
+  st.on = a.on;
+  st.richness = a.richness;
+  const r = a.on ? a.richness : 0;
+  st.padsOn = Math.ceil(r * IM_PADS.length - 1e-6);
+  st.ledgesOn = Math.ceil(r * IM_LEDGES.length - 1e-6);
+  st.ringsOn = Math.ceil(r * IM_RINGS.length - 1e-6);
+  for (const pl of a.plats) {
+    if (!pl.tag || pl.homeX === undefined) continue;
+    const isPad = pl.tag.startsWith('im-pad-');
+    if (!isPad && !pl.tag.startsWith('im-ledge-')) continue;
+    const idx = Number(pl.tag.split('-')[2]);
+    const live = idx < (isPad ? st.padsOn : st.ledgesOn);
+    pl.x = live ? pl.homeX : -5000;
+  }
+  const cx = p.x + p.w / 2;
+  const cy = p.y + p.h / 2;
+  const bounced = a.spring > st.prevSpring;
+  st.prevSpring = a.spring;
+  let landed = false;
+  const rings: number[] = [];
+  st.taskFlash = Math.max(0, st.taskFlash - dt * 1.8);
+  for (let i = 0; i < st.ringPop.length; i++) st.ringPop[i] = Math.max(0, st.ringPop[i] - dt * 1.6);
+  st.chainT = Math.max(0, st.chainT - dt);
+  if (st.chainT <= 0) st.chain = 0;
+  let task = false;
+  if (a.on) {
+    if (bounced) {
+      st.airTrick = true;
+      st.intrinsic += 0.2;
+      st.chain += 1;
+      st.chainT = 3;
+    } else if (st.airTrick && p.grounded) {
+      st.airTrick = false;
+      st.tricks += 1;
+      st.chain += 1;
+      st.chainT = 3;
+      st.intrinsic += 0.14;
+      landed = true;
+    }
+    if (a.struck && !p.grounded && st.airTrick) st.intrinsic += 0.06;
+    if (!p.grounded) st.intrinsic += dt * 0.12 * a.richness;
+    for (let i = 0; i < IM_RINGS.length; i++) {
+      if (st.ringGot[i] && Math.abs(cx - IM_RINGS[i].x) > 520) st.ringGot[i] = false;
+      if (st.ringGot[i] || !imRingAlive(st, i)) continue;
+      if (Math.abs(cx - IM_RINGS[i].x) < 30 && Math.abs(cy - IM_RINGS[i].y) < 34) {
+        st.ringGot[i] = true;
+        st.ringPop[i] = 1;
+        st.tricks += 1;
+        st.chain += 1;
+        st.chainT = 3;
+        st.intrinsic += 0.24;
+        rings.push(i);
+      }
+    }
+    if (!p.grounded || Math.abs(p.vx) > 40) st.playT += dt;
+    st.jumps = 0;
+    st.markers = 0;
+    st.markerGot.fill(false);
+  } else {
+    st.airTrick = false;
+    st.chain = 0;
+    st.taskT += dt;
+    if (a.jumped) {
+      st.jumps += 1;
+      st.extrinsic += 0.05;
+    }
+    for (let i = 0; i < IM_MARKERS.length; i++) {
+      if (st.markerGot[i]) continue;
+      if (p.grounded && Math.abs(cx - IM_MARKERS[i]) < 26) {
+        st.markerGot[i] = true;
+        st.markers += 1;
+        st.extrinsic += 0.05;
+      }
+    }
+    if (st.jumps >= IM_TASK_JUMPS) {
+      st.jumps = 0;
+      st.xp += 5;
+      st.extrinsic += 0.3;
+      st.taskFlash = 1;
+      task = true;
+    }
+    if (st.markers >= IM_TASK_MARKERS) {
+      st.markers = 0;
+      st.markerGot.fill(false);
+      st.xp += 5;
+      st.extrinsic += 0.3;
+      st.taskFlash = 1;
+      task = true;
+    }
+  }
+  st.intrinsic = w14Clamp(st.intrinsic - dt * 0.1, 0, 1);
+  st.extrinsic = w14Clamp(st.extrinsic - dt * 0.28, 0, 1);
+  st.engagement = Math.round(100 * w14Clamp(st.intrinsic * 0.92 + st.extrinsic * 0.4, 0, 1));
+  return { bounced, landed, rings, task };
+}
+
+// ── Onboarding / FTUE ──
+
+export function createFtue(): FtueState {
+  return {
+    on: false,
+    polish: 1,
+    popup: 0,
+    introLeft: -1,
+    startX: 70,
+    moved: false,
+    jumped: false,
+    struck: false,
+    goal: false,
+    funAt: -1,
+    friction: 0,
+    deaths: 0,
+    crystalGot: new Array(FT_CRYSTALS.length).fill(false),
+    crystalPop: new Array(FT_CRYSTALS.length).fill(0),
+    pMove: 0,
+    pJump: 0,
+    pStrike: 0,
+    flash: 0,
+  };
+}
+
+export function ftStep(st: FtueState): number {
+  return st.goal ? 4 : Math.min(4, 1 + (st.moved ? 1 : 0) + (st.jumped ? 1 : 0) + (st.struck ? 1 : 0));
+}
+
+export function ftFunSeconds(st: FtueState, time: number): number {
+  return st.funAt >= 0 ? st.funAt : time;
+}
+
+export function stepFtue(
+  st: FtueState,
+  a: { dt: number; time: number; on: boolean; polish: number; p: PlayerState }
+): { shattered: number[]; died: boolean; goal: boolean } {
+  const { p, dt } = a;
+  st.on = a.on;
+  st.polish = a.polish;
+  const cx = p.x + p.w / 2;
+  const cy = p.y + p.h / 2;
+  st.flash = Math.max(0, st.flash - dt * 2);
+  for (let i = 0; i < st.crystalPop.length; i++) st.crystalPop[i] = Math.max(0, st.crystalPop[i] - dt * 1.6);
+  if (Math.abs(p.x - st.startX) > 60) st.moved = true;
+  if (p.grounded && Math.abs(p.y + p.h - FT_LEDGE.y) < 3 && cx > FT_LEDGE.x && cx < FT_LEDGE.x + FT_LEDGE.w) st.jumped = true;
+  const shattered: number[] = [];
+  if (p.attackTimer > 0) {
+    const hx0 = p.facing === 1 ? p.x + p.w - 4 : p.x - 64;
+    const hx1 = hx0 + 68;
+    for (let i = 0; i < FT_CRYSTALS.length; i++) {
+      if (st.crystalGot[i]) continue;
+      const c = FT_CRYSTALS[i];
+      if (c.x > hx0 && c.x < hx1 && Math.abs(cy - c.y) < 56) {
+        st.crystalGot[i] = true;
+        st.crystalPop[i] = 1;
+        st.struck = true;
+        shattered.push(i);
+      }
+    }
+  }
+  let goal = false;
+  if (!st.goal && cx >= FT_GOAL_X - 24) {
+    st.goal = true;
+    st.flash = 1;
+    goal = true;
+  }
+  if (st.funAt < 0 && (st.jumped || st.struck)) st.funAt = a.time;
+  // Diegetic micro-prompts: appear exactly where the verb is needed, fade the moment it is learned
+  const vis = a.on && a.polish > 0.02 ? 0.25 + 0.75 * a.polish : 0;
+  const tMove = vis * (!st.moved ? 1 : 0);
+  const tJump = vis * (st.moved && !st.jumped && cx > FT_LEDGE.x - 240 ? 1 : 0);
+  const tStrike = vis * (!st.struck && cx > FT_CRYSTALS[0].x - 280 ? 1 : 0);
+  const k = Math.min(1, dt * 6);
+  st.pMove += (tMove - st.pMove) * k;
+  st.pJump += (tJump - st.pJump) * k;
+  st.pStrike += (tStrike - st.pStrike) * k;
+  // OFF baseline: the punishing spike strip right after the popups
+  let died = false;
+  if (!a.on && cx > FT_PIT.x && cx < FT_PIT.x + FT_PIT.w && p.y + p.h >= FT_FLOOR_Y - 6) {
+    died = true;
+    st.deaths += 1;
+    st.friction += 1;
+  }
+  return { shattered, died, goal };
+}
+
+// ── Social Presence ──
+
+const SP_WP: Vec2[] = [
+  { x: 70, y: 400 },
+  ...SP_LEDGES.map((l) => ({ x: l.x + l.w / 2, y: l.y - 20 })),
+  { x: 1600, y: 400 },
+];
+
+/** Deterministic asynchronous "recorded traveller": hops waypoint to waypoint, resting on each, ping-ponging the climb. */
+export function spGhostPos(i: number, t: number): Vec2 {
+  const n = SP_WP.length;
+  const cyc = 2 * (n - 1);
+  const rate = 0.32 + 0.045 * (i % 3);
+  const u = (((t * rate + (i * cyc) / SP_GHOST_MAX) % cyc) + cyc) % cyc;
+  const k = Math.floor(u);
+  const f = u - k;
+  const a = k < n - 1 ? SP_WP[k] : SP_WP[cyc - k];
+  const b = k < n - 1 ? SP_WP[k + 1] : SP_WP[cyc - k - 1];
+  const s = f < 0.35 ? 0 : (f - 0.35) / 0.65;
+  const e = s * s * (3 - 2 * s);
+  return { x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e - Math.sin(s * Math.PI) * 54 };
+}
+
+export function createSocial(): SocialState {
+  return {
+    on: false,
+    presence: 1,
+    ghostsOn: 0,
+    cairnsOn: 0,
+    ghosts: Array.from({ length: SP_GHOST_MAX }, () => ({ x: -999, y: -999, vis: false, ping: 0, cool: 0 })),
+    ripples: [],
+    cairnGot: new Array(SP_CAIRN_MAX).fill(false),
+    cairnPop: new Array(SP_CAIRN_MAX).fill(0),
+    resonances: 0,
+    found: 0,
+    chimeCool: 0,
+    nearest: -1,
+    nearestD: Infinity,
+  };
+}
+
+export function stepSocial(
+  st: SocialState,
+  a: { dt: number; time: number; on: boolean; presence: number; p: PlayerState; jumped: boolean; chime: boolean }
+): { pings: number; cairns: number[] } {
+  const { p, dt } = a;
+  st.on = a.on;
+  st.presence = a.presence;
+  const r = a.on ? a.presence : 0;
+  st.ghostsOn = Math.ceil(r * SP_GHOST_MAX - 1e-6);
+  st.cairnsOn = Math.ceil(r * SP_CAIRN_MAX - 1e-6);
+  const cx = p.x + p.w / 2;
+  const cy = p.y + p.h / 2;
+  st.chimeCool = Math.max(0, st.chimeCool - dt);
+  for (let i = 0; i < SP_CAIRN_MAX; i++) st.cairnPop[i] = Math.max(0, st.cairnPop[i] - dt * 1.4);
+  for (const rp of st.ripples) rp.t += dt * 1.3;
+  st.ripples = st.ripples.filter((rp) => rp.t < 1);
+  let pings = 0;
+  st.nearest = -1;
+  st.nearestD = Infinity;
+  const burst = a.jumped || a.chime;
+  for (let i = 0; i < st.ghosts.length; i++) {
+    const g = st.ghosts[i];
+    g.vis = i < st.ghostsOn;
+    g.ping = Math.max(0, g.ping - dt * 1.5);
+    g.cool = Math.max(0, g.cool - dt);
+    if (!g.vis) continue;
+    const pos = spGhostPos(i, a.time);
+    g.x = pos.x;
+    g.y = pos.y;
+    const d = Math.hypot(cx - g.x, cy - g.y);
+    if (d < st.nearestD) {
+      st.nearestD = d;
+      st.nearest = i;
+    }
+    if (g.cool <= 0 && (d < 90 || (burst && d < 300))) {
+      g.cool = d < 90 && !burst ? 2.4 : 0.9;
+      g.ping = 1;
+      st.resonances += 1;
+      st.ripples.push({ x: g.x, y: g.y, t: 0 });
+      pings += 1;
+    }
+  }
+  const cairns: number[] = [];
+  for (let i = 0; i < st.cairnsOn; i++) {
+    if (st.cairnGot[i]) continue;
+    const c = SP_CAIRNS[i];
+    if (Math.abs(cx - c.x) < 38 && Math.abs(cy - (c.y - 16)) < 40) {
+      st.cairnGot[i] = true;
+      st.cairnPop[i] = 1;
+      st.found += 1;
+      st.ripples.push({ x: c.x, y: c.y - 10, t: 0 });
+      cairns.push(i);
+    }
+  }
+  return { pings, cairns };
+}
+
+// ── Photo Mode ──
+
+export function createPhoto(): PhotoState {
+  return { on: false, frozen: false, zoom: 1.4, frame: 0.5, panX: 0, panY: 0, shots: 0, flash: 0, prevP: false, prevDown: false, modeT: 9 };
+}
+
+// ── Replayability ──
+
+function rpRng(seed: number) {
+  let a = (seed ^ 0x9e3779b9) >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function rpSeedOf(run: number): number {
+  return run <= 1 ? RP_SEED0 : (((RP_SEED0 ^ (run * 0x9e37)) + run * 0x1f3d) & 0xffff) || 0x1;
+}
+
+export function rpSeedLabel(seed: number): string {
+  return `#${seed.toString(16).toUpperCase().padStart(4, '0')}`;
+}
+
+export function rpGenerate(seed: number): RpLayout {
+  const rnd = rpRng(seed);
+  const ledges: Vec2[] = [];
+  let prevY = 330;
+  for (let i = 0; i < RP_LEDGE_N; i++) {
+    const y = w14Clamp(250 + rnd() * 100, prevY - 70, prevY + 70);
+    prevY = w14Clamp(y, 250, 350);
+    ledges.push({ x: Math.round(170 + i * 250 + (rnd() - 0.5) * 130), y: Math.round(prevY) });
+  }
+  const spikes: number[] = [];
+  for (let i = 0; i < 3; i++) spikes.push(Math.round(430 + i * 400 + (rnd() - 0.5) * 220));
+  const pads: number[] = [];
+  for (let i = 0; i < RP_PAD_N; i++) {
+    let x = 240 + i * 760 + (rnd() - 0.5) * 240;
+    for (const sx of spikes) if (Math.abs(x - sx) < 90) x += 130;
+    pads.push(Math.round(x));
+  }
+  return { ledges, pads, spikes };
+}
+
+export function rpLerpLayout(a: RpLayout, b: RpLayout, t: number): RpLayout {
+  const m = (x: number, y: number) => Math.round(x + (y - x) * t);
+  return {
+    ledges: a.ledges.map((l, i) => ({ x: m(l.x, b.ledges[i].x), y: m(l.y, b.ledges[i].y) })),
+    pads: a.pads.map((x, i) => m(x, b.pads[i])),
+    spikes: a.spikes.map((x, i) => m(x, b.spikes[i])),
+  };
+}
+
+/** Structural difference vs the Run 1 layout, 0–100%. */
+export function rpDiff(l: RpLayout): number {
+  let sum = 0;
+  let n = 0;
+  l.ledges.forEach((v, i) => {
+    sum += Math.min(1, Math.abs(v.x - RP_BASE.ledges[i].x) / 160) + Math.min(1, Math.abs(v.y - RP_BASE.ledges[i].y) / 70);
+    n += 2;
+  });
+  l.pads.forEach((x, i) => {
+    sum += Math.min(1, Math.abs(x - RP_BASE.pads[i]) / 220);
+    n += 1;
+  });
+  l.spikes.forEach((x, i) => {
+    sum += Math.min(1, Math.abs(x - RP_BASE.spikes[i]) / 220);
+    n += 1;
+  });
+  return Math.round((sum / n) * 100);
+}
+
+export function rpMutatorOf(seed: number): RpMutator {
+  return RP_MUTATORS[Math.floor(rpRng(seed ^ 0x55aa)() * RP_MUTATORS.length)];
+}
+
+export function rpShardPos(l: RpLayout): Vec2[] {
+  return [...l.ledges.map((v) => ({ x: v.x + 60, y: v.y - 34 })), { x: l.spikes[1], y: RP_FLOOR_Y - 84 }].slice(0, RP_SHARD_N);
+}
+
+export function createReplay(): ReplayState {
+  return {
+    on: false,
+    variety: 1,
+    run: 1,
+    seed: RP_SEED0,
+    mutator: 'NONE',
+    layout: RP_BASE,
+    layoutKey: '',
+    diff: 0,
+    shardGot: new Array(RP_SHARD_N).fill(false),
+    shardPop: new Array(RP_SHARD_N).fill(0),
+    shards: 0,
+    score: 0,
+    deaths: 0,
+    runT: 0,
+    flash: 0,
+    prevSpring: 0,
+    prevDown: false,
+  };
+}
+
+export function rpNewRun(st: ReplayState) {
+  st.run += 1;
+  st.seed = rpSeedOf(st.run);
+  st.shardGot.fill(false);
+  st.shards = 0;
+  st.runT = 0;
+  st.flash = 1;
+  st.layoutKey = '';
+}
+
+export function stepReplay(
+  st: ReplayState,
+  a: { dt: number; on: boolean; variety: number; p: PlayerState; plats: Platform[] }
+): { died: boolean; portal: boolean; shards: number[] } {
+  const { p, dt } = a;
+  st.on = a.on;
+  st.variety = a.variety;
+  const v = a.on ? a.variety : 0;
+  const key = `${st.run}|${Math.round(v * 20)}|${a.on ? 1 : 0}`;
+  if (key !== st.layoutKey) {
+    st.layoutKey = key;
+    st.layout = st.run <= 1 ? RP_BASE : rpLerpLayout(RP_BASE, rpGenerate(st.seed), v);
+    st.mutator = a.on && v >= 0.2 && st.run > 1 ? rpMutatorOf(st.seed) : 'NONE';
+    st.diff = rpDiff(st.layout);
+    let li = 0;
+    let pi = 0;
+    for (const pl of a.plats) {
+      if (pl.tag === 'rp-ledge' && li < st.layout.ledges.length) {
+        pl.x = st.layout.ledges[li].x;
+        pl.y = st.layout.ledges[li].y;
+        li += 1;
+      } else if (pl.tag === 'rp-pad' && pi < st.layout.pads.length) {
+        pl.x = st.layout.pads[pi];
+        pi += 1;
+      }
+    }
+  }
+  st.runT += dt;
+  st.flash = Math.max(0, st.flash - dt * 1.8);
+  for (let i = 0; i < st.shardPop.length; i++) st.shardPop[i] = Math.max(0, st.shardPop[i] - dt * 1.6);
+  const cx = p.x + p.w / 2;
+  const cy = p.y + p.h / 2;
+  const shards: number[] = [];
+  const pos = rpShardPos(st.layout);
+  for (let i = 0; i < pos.length; i++) {
+    if (st.shardGot[i]) continue;
+    if (Math.abs(cx - pos[i].x) < 30 && Math.abs(cy - pos[i].y) < 36) {
+      st.shardGot[i] = true;
+      st.shardPop[i] = 1;
+      st.shards += 1;
+      st.score += st.mutator === 'DOUBLE SHARDS' ? 2 : 1;
+      shards.push(i);
+    }
+  }
+  let died = false;
+  if (p.y + p.h >= RP_FLOOR_Y - 16) {
+    for (const sx of st.layout.spikes) {
+      if (Math.abs(cx - sx) < 20) died = true;
+    }
+  }
+  if (died) st.deaths += 1;
+  const portal = cx >= RP_PORTAL_X - 20;
+  return { died, portal, shards };
 }

@@ -2580,6 +2580,113 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <line x1="56" y1="52" x2="160" y2="20" stroke="#fef08a" strokeWidth="1.8" />
         </svg>
       )}
+
+      {/* Wave 15 · World 01 */}
+      {conceptId === 'intrinsic-vs-extrinsic-motivation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="16" width="66" height="40" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.4" />
+          <rect x="36" y="24" width="44" height="5" fill="#9896a0" />
+          <rect x="36" y="34" width="32" height="5" fill="#9896a0" />
+          <rect x="36" y="44" width="50" height="5" fill="#3a3a4a" />
+          <circle cx="152" cy="36" r="18" fill={accent} opacity="0.25" stroke={accent} strokeWidth="2" />
+          <polygon points="152,22 156,32 166,36 156,40 152,50 148,40 138,36 148,32" fill={accent} />
+        </svg>
+      )}
+
+      {conceptId === 'onboarding-first-time-user-experience-ftue' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3].map((i) => (
+            <g key={i}>
+              <rect x={28 + i * 44} y="24" width="32" height="24" fill={accent} opacity={0.3 + i * 0.22} stroke={accent} strokeWidth="1.6" />
+              {i < 3 && <path d={`M ${62 + i * 44} 36 L ${70 + i * 44} 36`} stroke="#ffffff" strokeWidth="2" />}
+            </g>
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'social-presence' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="64" y="24" width="16" height="28" fill={accent} opacity="0.35" stroke={accent} strokeWidth="1.4" strokeDasharray="3 2" />
+          <rect x="102" y="20" width="18" height="32" fill="#f4f2ee" />
+          <rect x="142" y="26" width="16" height="26" fill="#38bdf8" opacity="0.35" stroke="#38bdf8" strokeWidth="1.4" strokeDasharray="3 2" />
+          <circle cx="111" cy="36" r="28" fill="none" stroke={accent} strokeWidth="1.2" opacity="0.6" />
+        </svg>
+      )}
+
+      {conceptId === 'photo-mode' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="40" y="12" width="140" height="48" fill="#131318" stroke={accent} strokeWidth="1.8" />
+          <line x1="86" y1="12" x2="86" y2="60" stroke="#3a3a4a" strokeWidth="1" />
+          <line x1="134" y1="12" x2="134" y2="60" stroke="#3a3a4a" strokeWidth="1" />
+          <line x1="40" y1="28" x2="180" y2="28" stroke="#3a3a4a" strokeWidth="1" />
+          <line x1="40" y1="44" x2="180" y2="44" stroke="#3a3a4a" strokeWidth="1" />
+          <circle cx="110" cy="36" r="9" fill={accent} />
+        </svg>
+      )}
+
+      {conceptId === 'replayability' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="110" cy="36" r="22" fill="none" stroke={accent} strokeWidth="2.2" strokeDasharray="30 12" />
+          <rect x="98" y="24" width="24" height="24" fill="#1c1c24" stroke="#f4f2ee" strokeWidth="1.6" />
+          <circle cx="105" cy="31" r="2.2" fill={accent} />
+          <circle cx="115" cy="41" r="2.2" fill={accent} />
+          <circle cx="110" cy="36" r="2.2" fill="#ffffff" />
+        </svg>
+      )}
+
+      {/* Wave 15 · World 03 */}
+      {conceptId === 'emissive-surfaces' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="12" width="152" height="48" fill="#131318" stroke="#3a3a4a" strokeWidth="1.2" />
+          <rect x="64" y="24" width="92" height="10" fill={accent} opacity="0.32" />
+          <rect x="74" y="27" width="72" height="4" fill="#ffffff" />
+          <rect x="52" y="48" width="116" height="8" fill={accent} opacity="0.24" />
+        </svg>
+      )}
+
+      {conceptId === 'caustics' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="12" width="164" height="48" fill="#0c4a6e" opacity="0.6" />
+          <path d="M 36 22 Q 66 44 96 24 T 156 26 T 186 42" fill="none" stroke="#fef08a" strokeWidth="2" />
+          <path d="M 36 46 Q 76 18 116 44 T 184 22" fill="none" stroke="#38bdf8" strokeWidth="1.8" />
+        </svg>
+      )}
+
+      {conceptId === 'refraction' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="24" y="36" width="172" height="26" fill={accent} opacity="0.28" />
+          <line x1="24" y1="36" x2="196" y2="36" stroke={accent} strokeWidth="1.8" />
+          <line x1="76" y1="12" x2="110" y2="36" stroke="#ffffff" strokeWidth="3" />
+          <line x1="110" y1="36" x2="128" y2="62" stroke="#facc15" strokeWidth="3" />
+        </svg>
+      )}
+
+      {conceptId === 'foam-whitecaps' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 24 44 Q 68 20 110 40 T 196 36 L 196 60 L 24 60 Z" fill={accent} opacity="0.45" />
+          <path d="M 54 30 Q 68 22 82 32" fill="none" stroke="#ffffff" strokeWidth="3" />
+          <path d="M 140 34 Q 154 26 168 35" fill="none" stroke="#ffffff" strokeWidth="3" />
+          <ellipse cx="110" cy="48" rx="30" ry="6" fill="none" stroke="#ffffff" strokeWidth="2" strokeDasharray="4 3" />
+        </svg>
+      )}
+
+      {conceptId === 'underwater-scattering-absorption' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="18" width="24" height="40" fill="#ef4444" />
+          <rect x="74" y="22" width="24" height="36" fill="#991b1b" opacity="0.7" />
+          <rect x="114" y="26" width="24" height="32" fill="#0e7490" opacity="0.8" />
+          <rect x="154" y="30" width="24" height="28" fill="#0369a1" opacity="0.55" />
+        </svg>
+      )}
+
+      {conceptId === 'shoreline-wetness' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="24,58 196,58 196,18 24,50" fill="#a89070" opacity="0.45" />
+          <polygon points="24,58 144,58 124,36 24,50" fill="#44382b" />
+          <rect x="24" y="48" width="96" height="12" fill={accent} opacity="0.65" />
+          <line x1="120" y1="48" x2="144" y2="58" stroke="#ffffff" strokeWidth="1.6" />
+        </svg>
+      )}
     </div>
   );
 };

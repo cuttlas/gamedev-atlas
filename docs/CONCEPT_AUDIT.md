@@ -78,6 +78,11 @@ Status legend:
 | 225 | `points-of-interest-density` | POI Density | `Pending` | Added in Wave 14 |
 | 226 | `collections-completionism` | Collections & Completionism | `Pending` | Added in Wave 14 |
 | 227 | `daily-rhythm-day-night-routines` | Day/Night Rhythm | `Pending` | Added in Wave 14 |
+| 240 | `intrinsic-vs-extrinsic-motivation` | Intrinsic vs Extrinsic Motivation | `Pending` | Added in Wave 15 (completes World 01!) |
+| 241 | `onboarding-first-time-user-experience-ftue` | FTUE Onboarding | `Pending` | Added in Wave 15 (completes World 01!) |
+| 242 | `social-presence` | Social Presence | `Pending` | Added in Wave 15 (completes World 01!) |
+| 243 | `photo-mode` | Photo Mode | `Pending` | Added in Wave 15 (completes World 01!) |
+| 244 | `replayability` | Replayability | `Pending` | Added in Wave 15 (completes World 01!) |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -213,6 +218,12 @@ Status legend:
 | 237 | `displacement-tessellation` | Displacement & Tessellation | `Pending` | Added in Wave 14 |
 | 238 | `decals` | Projected Decals | `Pending` | Added in Wave 14 |
 | 239 | `foliage-translucency` | Foliage Translucency | `Pending` | Added in Wave 14 |
+| 245 | `emissive-surfaces` | Emissive Surfaces | `Pending` | Added in Wave 15 |
+| 246 | `caustics` | Water Caustics | `Pending` | Added in Wave 15 |
+| 247 | `refraction` | Refraction | `Pending` | Added in Wave 15 |
+| 248 | `foam-whitecaps` | Foam & Whitecaps | `Pending` | Added in Wave 15 |
+| 249 | `underwater-scattering-absorption` | Underwater Scattering & Absorption | `Pending` | Added in Wave 15 |
+| 250 | `shoreline-wetness` | Shoreline Wetness | `Pending` | Added in Wave 15 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 

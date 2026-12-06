@@ -2118,6 +2118,138 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'In the foliage fragment shader, render both faces, flip the normal for back faces, add front diffuse, then add trans = pow(saturate(dot(V, −L)), 3.0) × thicknessMask × vec3(0.6, 1.0, 0.2) × sunColour × translucency. Author a thickness map where veins and stems are dark.',
     },
   },
+  {
+    id: 'emissive-surfaces',
+    shortName: 'Emissive Light',
+    category: 'light',
+    color: '#FACC15',
+    stage: '3d-diorama',
+    params: [
+      { id: 'power', label: 'Emissive Power', min: 0.5, max: 6.0, step: 0.1, defaultValue: 3.2, unit: '×', format: (v) => v.toFixed(1) },
+      { id: 'radius', label: 'Bounce Radius', min: 1.0, max: 8.0, step: 0.5, defaultValue: 4.5, unit: ' m', format: (v) => v.toFixed(1) },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the neon strips and energy core are glowing stickers pasted into a pitch-black room — bright pixels, but the walls and glossy floor right next to them stay dead dark. ON, every strip bathes its neighbours in warm amber and cool cyan light and the polished floor pools with coloured reflections.',
+      whyItWorks:
+        'An emissive material only adds its own radiance to the pixels it covers — it is not a light source, so nothing else in a rasterised scene is lit by it. To make a surface genuinely illuminate its surroundings you pair it with a real light (area / point light, baked GI, or probe) of matching colour and intensity, and push the emissive value into HDR so bloom and tone-mapping can carry the glow.',
+      tryThis:
+        'Toggle OFF/ON and watch the wall beside the strips. Raise Emissive Power to 6× for blown-out HDR neon, stretch Bounce Radius to 8 m to flood the whole alcove, and enable X-Ray to see the isolated emissive mask and each bounce light’s influence sphere.',
+      examples: ['Cyberpunk 2077 neon signage', 'Control & Alan Wake 2 light panels', 'Unreal Lumen emissive GI', 'Tron-style racing games'],
+      promptTip:
+        'Use emissive materials with emissiveIntensity > 1 (HDR) plus tone-mapped bloom, and place a matching PointLight/RectAreaLight (or baked light probe) at each glowing surface with range = bounce radius so neon actually lights nearby geometry.',
+    },
+  },
+  {
+    id: 'caustics',
+    shortName: 'Water Caustics',
+    category: 'light',
+    color: '#FACC15',
+    stage: '3d-diorama',
+    params: [
+      { id: 'intensity', label: 'Caustic Intensity', min: 0, max: 2.5, step: 0.05, defaultValue: 1.4, unit: '', format: (v) => v.toFixed(2) },
+      { id: 'speed', label: 'Wave Speed', min: 0.2, max: 2.5, step: 0.1, defaultValue: 1.0, unit: '×', format: (v) => v.toFixed(1) },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the submerged ruins sit under flat, even blue light — a dull, dry-looking pool. ON, a shimmering web of bright cyan-gold lines dances across the tiles and columns, instantly selling the water above.',
+      whyItWorks:
+        'A rippled water surface acts like thousands of tiny lenses. Sunlight refracts at each wavelet and the rays converge into thin bright filaments (and diverge into dark patches) on the floor below. Real-time games fake this by projecting an animated focus pattern — here two Voronoi layers warped by a wave gradient — along the sun direction, with a slightly different scale per colour channel to mimic dispersion.',
+      tryThis:
+        'Toggle OFF/ON, then slide Caustic Intensity from 0 to 2.5 and Wave Speed from calm to choppy. Enable X-Ray to see the raw focus field with its red/green/blue dispersion split.',
+      examples: ['Uncharted 4 underwater ruins', 'Sea of Thieves shallows', 'Subnautica reef sunlight', 'Zelda: Wind Waker / BotW pools'],
+      promptTip:
+        'In the surface-lit material, project world position along the sun direction onto the water plane, evaluate a tiling animated Voronoi / wave-gradient caustic at that UV (sample R, G, B at slightly different scales for dispersion), and multiply the sun term by it, fading with depth.',
+    },
+  },
+  {
+    id: 'refraction',
+    shortName: 'Refraction',
+    category: 'sky-water',
+    color: '#0EA5E9',
+    stage: '3d-diorama',
+    params: [
+      { id: 'ior', label: 'Water IOR', min: 1.0, max: 1.8, step: 0.01, defaultValue: 1.33, unit: '', format: (v) => v.toFixed(2) },
+      { id: 'ripple', label: 'Ripple Distortion', min: 0, max: 2.0, step: 0.05, defaultValue: 1.0, unit: '', format: (v) => v.toFixed(2) },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF (IOR 1.0), the striped pole passes straight through the water as if it weren’t there. ON, the pole visibly snaps sideways at the waterline, the checkered floor swims and wobbles with the ripples, and the surface mirrors the sky at grazing angles.',
+      whyItWorks:
+        'Light slows in water, so a ray crossing the surface bends according to Snell’s law, n₁·sin θ₁ = n₂·sin θ₂. A ray from your eye refracts toward the normal on entering, so everything below appears displaced and shallower than it is. Games render the underwater scene to a texture first, then have the water surface sample it with a per-pixel UV offset from refract(V, N, 1/IOR), scaled by the depth behind the surface, plus a Schlick Fresnel sky reflection.',
+      tryThis:
+        'Toggle OFF/ON and watch the pole at the waterline. Sweep Water IOR from 1.0 to 1.8 (diamond-like bending), push Ripple Distortion to 2.0 for a rough surface, and enable X-Ray for the Snell diagram and the refraction UV-offset field.',
+      examples: ['Uncharted 4 & Sea of Thieves water', 'Half-Life 2 water surface', 'Subnautica shallows', 'Glass and lens materials in any PBR engine'],
+      promptTip:
+        'Render everything below the water plane into a colour+depth render target, then in the water shader compute R = refract(V, N, 1.0 / ior), offset the screen UV by the projected difference between R and V scaled by the water depth behind the surface, and add Schlick-Fresnel sky reflection.',
+    },
+  },
+  {
+    id: 'foam-whitecaps',
+    shortName: 'Foam & Whitecaps',
+    category: 'sky-water',
+    color: '#0EA5E9',
+    stage: '3d-diorama',
+    params: [
+      { id: 'threshold', label: 'Foam Threshold', min: 0, max: 100, step: 1, defaultValue: 65, unit: '%' },
+      { id: 'chop', label: 'Sea Chop', min: 0.3, max: 2.0, step: 0.05, defaultValue: 1.2, unit: '', format: (v) => v.toFixed(2) },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, smooth blue water slices cleanly through the rock and pier pilings — a glossy sheet with no sense of surf. ON, bubbling lace foam hugs every shoreline contact and bright whitecaps burst along the steepest wave crests, so the sea reads as alive and energetic.',
+      whyItWorks:
+        'Foam appears where water is churned. At shorelines that is wherever the water surface intersects geometry — found by comparing the water fragment’s depth to the scene depth beneath it. On open water it appears where waves pinch together: the Jacobian determinant of the Gerstner horizontal displacement drops below 1 (and toward 0 at breaking) on steep crests. Thresholding both fields and breaking them up with animated noise gives the lacy foam texture.',
+      tryThis:
+        'Toggle OFF/ON, raise Sea Chop to 2.0 for stormy whitecaps, and slide Foam Threshold to widen or shrink both foam types. Enable X-Ray to see the dual mask — cyan for shoreline contact, white for Jacobian crests.',
+      examples: ['Sea of Thieves', 'Assassin’s Creed Black Flag / Odyssey', 'Uncharted 4 coastlines', 'Unreal Water plugin shoreline foam'],
+      promptTip:
+        'Render opaque geometry to a depth texture, compare linear scene depth to the water fragment depth for an intersection foam band, compute the Jacobian of the Gerstner displacement for crest foam, and break both up with scrolling noise before mixing white over the water colour.',
+    },
+  },
+  {
+    id: 'underwater-scattering-absorption',
+    shortName: 'Underwater Light',
+    category: 'sky-water',
+    color: '#0EA5E9',
+    stage: '3d-diorama',
+    params: [
+      { id: 'turbidity', label: 'Water Turbidity', min: 0.2, max: 2.5, step: 0.05, defaultValue: 1.1, unit: '×', format: (v) => v.toFixed(2) },
+      { id: 'scatter', label: 'Scatter Glow', min: 0, max: 1.5, step: 0.05, defaultValue: 0.8, unit: '', format: (v) => v.toFixed(2) },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the red depth-marker pillar 25 m away is still bright crimson — as if you were standing in air. ON, red drains to brown within a few metres, yellow and green follow, and distant arches dissolve into a luminous emerald-blue haze.',
+      whyItWorks:
+        'Water absorbs wavelengths unequally: red is extinguished fastest, green slower, blue penetrates deepest. Each channel follows Beer–Lambert, T = exp(−σ·d), with σ ≈ (0.45, 0.14, 0.06) per metre. Suspended particles also scatter ambient light into the line of sight, adding a blue-green veil that grows with distance.',
+      tryThis:
+        'Toggle OFF/ON and compare the nearest and farthest red bands. Raise Water Turbidity to 2.5 for murky coastal water, add Scatter Glow for a hazy veil, and enable X-Ray to see the R/G/B transmittance curves and the depth-fog gradient.',
+      examples: ['Subnautica', 'Abzû', 'Finding Nemo-style reef rendering', 'Unreal / Unity underwater volume post-process'],
+      promptTip:
+        'For each fragment compute path length d to the camera, multiply albedo by exp(−d · vec3(0.45, 0.14, 0.06) · turbidity), and add a veiling colour (deep cyan × scatterGlow) weighted by 1 − average transmittance.',
+    },
+  },
+  {
+    id: 'shoreline-wetness',
+    shortName: 'Shore Wetness',
+    category: 'sky-water',
+    color: '#0EA5E9',
+    stage: '3d-diorama',
+    params: [
+      { id: 'swash', label: 'Swash Band Height', min: 0.1, max: 1.2, step: 0.05, defaultValue: 0.55, unit: ' m', format: (v) => v.toFixed(2) },
+      { id: 'gloss', label: 'Wetness Gloss', min: 0, max: 100, step: 1, defaultValue: 90, unit: '%' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, bone-dry sand runs right up to the water’s edge — it looks pasted on. ON, a dark, glistening swash band follows the lapping waves, mirroring the low sun where each wave recedes and drying gradually back to matte sand up the slope.',
+      whyItWorks:
+        'Wet sand is darker (water fills pores, cutting diffuse albedo by roughly half) and far smoother (a thin water film drops roughness from ≈0.90 toward ≈0.08), so it picks up sharp Fresnel and sun reflections. The wet region is set by the recent high-water mark, not the instantaneous waterline, and fades with height above it.',
+      tryThis:
+        'Toggle OFF/ON and watch the shoreline as waves lap in and out. Raise Swash Band Height for a broader damp zone, drag Wetness Gloss to 0% for darkening only, and enable X-Ray for the DRY → DAMP → MIRROR WET → SUBMERGED gradient.',
+      examples: ['Sea of Thieves beaches', 'Uncharted 4 Madagascar coast', 'Red Dead Redemption 2 riverbanks', 'Ghost of Tsushima shorelines'],
+      promptTip:
+        'Compute heightAboveWaterline = worldY − recentHighWater, wetness = 1 − smoothstep(0, swashHeight, heightAboveWaterline), then albedo *= mix(1, 0.5, wetness) and roughness = mix(0.9, 0.08, wetness · gloss).',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

@@ -2376,6 +2376,240 @@ export interface RhythmState {
   prevNight: boolean;
 }
 
+// ───────────────────────── Wave 15 · World 01 finale ─────────────────────────
+
+// ── Intrinsic vs Extrinsic Motivation: the trick park + checklist ──
+export const IM_FLOOR_Y = 420;
+export const IM_WORLD_W = 1900;
+export const IM_PADS: Rect[] = [
+  { x: 420, y: 410, w: 70, h: 10 },
+  { x: 980, y: 410, w: 70, h: 10 },
+  { x: 1480, y: 410, w: 70, h: 10 },
+];
+export const IM_LEDGES: Rect[] = [
+  { x: 640, y: 318, w: 130, h: 16 },
+  { x: 1180, y: 300, w: 130, h: 16 },
+  { x: 1700, y: 316, w: 130, h: 16 },
+];
+export const IM_RINGS: Vec2[] = [
+  { x: 455, y: 205 },
+  { x: 705, y: 276 },
+  { x: 1015, y: 200 },
+  { x: 1245, y: 258 },
+  { x: 1515, y: 200 },
+  { x: 1765, y: 274 },
+  { x: 830, y: 350 },
+  { x: 1340, y: 350 },
+];
+export const IM_MARKERS: number[] = [260, 700, 1120, 1500, 1800];
+export const IM_TASK_JUMPS = 10;
+export const IM_TASK_MARKERS = 5;
+export interface MotiveState {
+  on: boolean;
+  /** 0..1 Intrinsic Toy Richness. */
+  richness: number;
+  padsOn: number;
+  ledgesOn: number;
+  ringsOn: number;
+  ringGot: boolean[];
+  ringPop: number[];
+  tricks: number;
+  chain: number;
+  chainT: number;
+  airTrick: boolean;
+  /** 0..1 gauges that drive the engagement score. */
+  intrinsic: number;
+  extrinsic: number;
+  engagement: number;
+  /** Seconds spent in voluntary toy play vs. ticking the checklist. */
+  playT: number;
+  taskT: number;
+  jumps: number;
+  markerGot: boolean[];
+  markers: number;
+  xp: number;
+  taskFlash: number;
+  prevSpring: number;
+}
+
+// ── Onboarding / FTUE: the opening vista ──
+export const FT_FLOOR_Y = 420;
+export const FT_WORLD_W = 1900;
+export const FT_LEDGE: Rect = { x: 560, y: 340, w: 150, h: 16 };
+export const FT_PIT = { x: 230, w: 120 };
+export const FT_CRYSTALS: Vec2[] = [
+  { x: 980, y: 398 },
+  { x: 1090, y: 398 },
+  { x: 1200, y: 398 },
+];
+export const FT_GOAL_X = 1760;
+export const FT_POPUPS = ['TERMS OF SERVICE', 'CONTROL WALL', 'HUD TOUR'];
+export interface FtueState {
+  on: boolean;
+  /** 0..1 FTUE Polish. */
+  polish: number;
+  /** Index of the open popup (OFF), 3 = all dismissed. */
+  popup: number;
+  /** Seconds of logo splash still blocking input (ON with low polish). */
+  introLeft: number;
+  startX: number;
+  moved: boolean;
+  jumped: boolean;
+  struck: boolean;
+  goal: boolean;
+  /** world.time of the first moment of fun (−1 until it happens). */
+  funAt: number;
+  friction: number;
+  deaths: number;
+  crystalGot: boolean[];
+  crystalPop: number[];
+  /** 0..1 fade amounts of the three diegetic prompts. */
+  pMove: number;
+  pJump: number;
+  pStrike: number;
+  flash: number;
+}
+
+// ── Social Presence: the shared-world shrine ──
+export const SP_FLOOR_Y = 420;
+export const SP_WORLD_W = 1700;
+export const SP_LEDGES: Rect[] = [
+  { x: 130, y: 352, w: 120, h: 16 },
+  { x: 330, y: 304, w: 120, h: 16 },
+  { x: 540, y: 256, w: 120, h: 16 },
+  { x: 760, y: 208, w: 130, h: 16 },
+  { x: 990, y: 252, w: 120, h: 16 },
+  { x: 1200, y: 204, w: 120, h: 16 },
+  { x: 1410, y: 262, w: 120, h: 16 },
+];
+export const SP_GHOST_MAX = 6;
+export const SP_CAIRN_MAX = 6;
+/** Cairns sit on ledges 1..6. */
+export const SP_CAIRNS: Vec2[] = SP_LEDGES.slice(1).map((l) => ({ x: l.x + l.w / 2, y: l.y }));
+export interface SocialGhost {
+  x: number;
+  y: number;
+  vis: boolean;
+  /** Ripple clock 0..1 (1 = just pinged). */
+  ping: number;
+  cool: number;
+}
+export interface SocialRipple {
+  x: number;
+  y: number;
+  t: number;
+}
+export interface SocialState {
+  on: boolean;
+  /** 0..1 Ghost Presence. */
+  presence: number;
+  ghostsOn: number;
+  cairnsOn: number;
+  ghosts: SocialGhost[];
+  ripples: SocialRipple[];
+  cairnGot: boolean[];
+  cairnPop: number[];
+  resonances: number;
+  found: number;
+  chimeCool: number;
+  nearest: number;
+  nearestD: number;
+}
+
+// ── Photo Mode: the action vista ──
+export const PH_FLOOR_Y = 420;
+export const PH_WORLD_W = 1700;
+export const PH_PADS: Rect[] = [
+  { x: 380, y: 410, w: 70, h: 10 },
+  { x: 1000, y: 410, w: 70, h: 10 },
+];
+export const PH_LEDGES: Rect[] = [
+  { x: 600, y: 292, w: 260, h: 16 },
+  { x: 1210, y: 286, w: 280, h: 16 },
+];
+export interface PhotoState {
+  on: boolean;
+  frozen: boolean;
+  /** Camera zoom 1..2.5. */
+  zoom: number;
+  /** 0..1 Frame Tilt / Letterbox. */
+  frame: number;
+  panX: number;
+  panY: number;
+  shots: number;
+  flash: number;
+  prevP: boolean;
+  prevDown: boolean;
+  /** Seconds since the last mode change (fade-in of the photo chrome). */
+  modeT: number;
+}
+/** Camera-relative (world px) button rects for the on-canvas Photo Mode chrome. */
+export function photoButtons(viewW: number): { enter: Rect; capture: Rect; exit: Rect } {
+  return {
+    enter: { x: viewW - 176, y: 490, w: 162, h: 30 },
+    capture: { x: viewW / 2 - 100, y: 484, w: 200, h: 34 },
+    exit: { x: viewW - 128, y: 490, w: 114, h: 30 },
+  };
+}
+
+// ── Replayability: the roguelite micro-run chamber ──
+export const RP_FLOOR_Y = 420;
+export const RP_WORLD_W = 1600;
+export const RP_PORTAL_X = 1510;
+export const RP_LEDGE_N = 5;
+export const RP_PAD_N = 2;
+export const RP_SPIKE_N = 3;
+export const RP_SHARD_N = 6;
+export const RP_SEED0 = 0x4a9f;
+export type RpMutator = 'NONE' | 'LOW GRAVITY' | 'TURBO SPEED' | 'HIGH BOUNCE' | 'DOUBLE SHARDS';
+export const RP_MUTATORS: Exclude<RpMutator, 'NONE'>[] = ['LOW GRAVITY', 'TURBO SPEED', 'HIGH BOUNCE', 'DOUBLE SHARDS'];
+export const RP_MUT_COLOR: Record<RpMutator, string> = {
+  NONE: '#9CA3AF',
+  'LOW GRAVITY': '#38D9E8',
+  'TURBO SPEED': '#FF3366',
+  'HIGH BOUNCE': '#34D399',
+  'DOUBLE SHARDS': '#F59E0B',
+};
+export interface RpLayout {
+  ledges: Vec2[];
+  pads: number[];
+  spikes: number[];
+}
+export const RP_BASE: RpLayout = {
+  ledges: [
+    { x: 230, y: 338 },
+    { x: 470, y: 300 },
+    { x: 720, y: 262 },
+    { x: 980, y: 300 },
+    { x: 1230, y: 338 },
+  ],
+  pads: [340, 1100],
+  spikes: [560, 880, 1330],
+};
+export const RP_LEDGE_W = 120;
+export interface ReplayState {
+  on: boolean;
+  /** 0..1 Seed Variety. */
+  variety: number;
+  run: number;
+  seed: number;
+  mutator: RpMutator;
+  layout: RpLayout;
+  /** Cache key of the layout currently applied to the platforms. */
+  layoutKey: string;
+  diff: number;
+  shardGot: boolean[];
+  shardPop: number[];
+  shards: number;
+  score: number;
+  deaths: number;
+  runT: number;
+  flash: number;
+  prevSpring: number;
+  prevDown: boolean;
+}
+export const RP_BTN_NEW: Rect = { x: 14, y: 488, w: 132, h: 30 };
+
 export interface PlayerState {
   x: number;
   y: number;
@@ -2533,6 +2767,16 @@ export interface WorldSnapshot {
   collect: CollectState | null;
   /** Day/Night Rhythm village terrace state, else null. */
   rhythm: RhythmState | null;
+  /** Intrinsic vs Extrinsic Motivation trick-park state, else null. */
+  motive: MotiveState | null;
+  /** FTUE opening-vista state, else null. */
+  ftue: FtueState | null;
+  /** Social Presence shrine state, else null. */
+  social: SocialState | null;
+  /** Photo Mode vista state, else null. */
+  photo: PhotoState | null;
+  /** Replayability run-chamber state, else null. */
+  replay: ReplayState | null;
 }
 
 /** Everything a concept needs to re-integrate horizontal velocity for one fixed tick. */

@@ -381,6 +381,42 @@ const SCENE_META: Record<string, { code: string; title: string; hint: string; ac
     hint: 'Look toward the low sun — OFF turns leaves into dead olive cards, ON lets light pour through them (X-Ray: thickness & back-scatter mask)',
     accent: '#22C55E',
   },
+  'emissive-surfaces': {
+    code: 'SCENE · EMISSIVE SURFACES',
+    title: 'NEON CYBER-ALCOVE',
+    hint: 'Toggle OFF for glowing stickers in a dark room — ON lets every neon strip genuinely light its walls and glossy floor (X-Ray: emissive mask + bounce spheres)',
+    accent: '#FACC15',
+  },
+  caustics: {
+    code: 'SCENE · WATER CAUSTICS',
+    title: 'SUNLIT SUBMERGED RUINS',
+    hint: 'Orbit the pool — OFF is flat dull lighting, ON focuses sunlight into dancing caustic webs (X-Ray: raw Voronoi focus field + RGB dispersion)',
+    accent: '#FACC15',
+  },
+  refraction: {
+    code: 'SCENE · REFRACTION',
+    title: 'SNELL LAGOON',
+    hint: 'Watch the striped pole at the waterline — OFF is IOR 1.0 (no bending), ON bends & ripples it (X-Ray: Snell diagram + UV-offset field)',
+    accent: '#0EA5E9',
+  },
+  'foam-whitecaps': {
+    code: 'SCENE · FOAM & WHITECAPS',
+    title: 'SEA STACK & PIER',
+    hint: 'Orbit the coast — ON adds shoreline contact foam and Jacobian crest whitecaps (X-Ray: cyan = shoreline, white = crests)',
+    accent: '#0EA5E9',
+  },
+  'underwater-scattering-absorption': {
+    code: 'SCENE · UNDERWATER LIGHT',
+    title: 'DEPTH-MARKER ARCHWAY',
+    hint: 'Compare near and far red bands — OFF is air, ON absorbs red within metres and fogs the distance cyan (X-Ray: spectral transmittance curves)',
+    accent: '#0EA5E9',
+  },
+  'shoreline-wetness': {
+    code: 'SCENE · SHORELINE WETNESS',
+    title: 'LAPPING SWASH ZONE',
+    hint: 'Watch the waterline as waves lap — OFF is dry pasted-on sand, ON darkens and glosses the swash band (X-Ray: DRY → DAMP → MIRROR WET → SUBMERGED)',
+    accent: '#0EA5E9',
+  },
 };
 
 const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
@@ -440,6 +476,12 @@ const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
   'displacement-tessellation': { radius: 9.5, targetY: 1.6 },
   decals: { radius: 9, targetY: 1.6 },
   'foliage-translucency': { radius: 7.5, targetY: 2.4 },
+  'emissive-surfaces': { radius: 10.5, targetY: 1.9 },
+  caustics: { radius: 12, targetY: -1.2 },
+  refraction: { radius: 11, targetY: -0.5 },
+  'foam-whitecaps': { radius: 20, targetY: 1.5 },
+  'underwater-scattering-absorption': { radius: 12, targetY: 2.2 },
+  'shoreline-wetness': { radius: 9, targetY: 0.3 },
 };
 
 const FSQ_VERT = `
@@ -2031,6 +2073,63 @@ function buildLeafGeometry(specs: LeafSpec[], segU: number, segV: number): THREE
   geo.setIndex(idx);
   geo.computeVertexNormals();
   return geo;
+}
+
+/** Orbit camera placement that clamps yaw around +Z (and optionally pitch) and looks at a custom centre. */
+function makeClampedPlacer(
+  camera: THREE.PerspectiveCamera,
+  orbit: { theta: number; phi: number; radius: number; targetY: number },
+  center: THREE.Vector3,
+  thetaRange: number,
+  maxPhi = 1.48
+) {
+  return () => {
+    orbit.theta = Math.max(Math.PI / 2 - thetaRange, Math.min(Math.PI / 2 + thetaRange, orbit.theta));
+    orbit.phi = Math.min(orbit.phi, maxPhi);
+    camera.position.set(
+      center.x + Math.sin(orbit.phi) * Math.cos(orbit.theta) * orbit.radius,
+      center.y + Math.cos(orbit.phi) * orbit.radius,
+      center.z + Math.sin(orbit.phi) * Math.sin(orbit.theta) * orbit.radius
+    );
+    camera.lookAt(center);
+  };
+}
+
+/** Free-form canvas panel for the screen-space overlay pass (texture freed by disposeObject). */
+function createCanvasPanel(width: number, height: number, pxW: number, pxH: number) {
+  const canvas = document.createElement('canvas');
+  canvas.width = pxW;
+  canvas.height = pxH;
+  const ctx = canvas.getContext('2d');
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, height),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, toneMapped: false })
+  );
+  return { mesh, ctx, canvas, tex };
+}
+
+/** Camera-following inverted sky sphere drawn behind everything (depth-free). */
+function createSkyDome(uniforms: Record<string, THREE.IUniform>, fragmentShader: string): THREE.Mesh {
+  const mat = new THREE.ShaderMaterial({
+    uniforms,
+    side: THREE.BackSide,
+    depthWrite: false,
+    depthTest: false,
+    vertexShader: `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * viewMatrix * vec4(position + cameraPosition, 1.0);
+      }
+    `,
+    fragmentShader,
+  });
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(80, 32, 16), mat);
+  dome.renderOrder = -100;
+  dome.frustumCulled = false;
+  return dome;
 }
 
 export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
@@ -15845,6 +15944,1569 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         camDir.copy(camera.position).sub(V3(0, orbit.targetY, 0)).normalize();
         const glow = Math.pow(Math.max(0, Math.min(1, camDir.dot(sunDir.clone().negate()))), 3) * 100;
         return `Translucency ${on ? tr.toFixed(2) : '0.00'} · Backlit Glow ${glow.toFixed(0)}% · Shading ${on ? 'TWO-SIDED SSS' : 'OPAQUE'}`;
+      };
+    } else if (conceptId === 'emissive-surfaces') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x020308);
+      floorGrid.visible = false;
+      hemi.visible = false;
+      keyLight.visible = false;
+      autoOrbit = false;
+      orbit.theta = Math.PI / 2;
+      orbit.phi = 1.2;
+      placeCamera = makeClampedPlacer(camera, orbit, new THREE.Vector3(0, 1.9, -1), 0.9);
+      scene.add(new THREE.AmbientLight(0xffffff, 0.04));
+
+      const CYAN = 0x22d3ee;
+      const AMBER = 0xfbbf24;
+      const floorMat = new THREE.MeshStandardMaterial({ color: 0x1a1e2a, roughness: 0.14, metalness: 0.55 });
+      const wallMat = new THREE.MeshStandardMaterial({ color: 0x4a5162, roughness: 0.88, metalness: 0.0 });
+      const pillarMat = new THREE.MeshStandardMaterial({ color: 0x3c4356, roughness: 0.32, metalness: 0.45 });
+      const xrayBlack = new THREE.MeshBasicMaterial({ color: 0x000000 });
+      const solids: Array<[THREE.Mesh, THREE.Material]> = [];
+      const addSolid = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z);
+        m.castShadow = true;
+        m.receiveShadow = true;
+        scene.add(m);
+        solids.push([m, mat]);
+        return m;
+      };
+      addSolid(new THREE.BoxGeometry(14, 0.3, 11.5), floorMat, 0, -0.15, 0.25);
+      addSolid(new THREE.BoxGeometry(14, 6.5, 0.4), wallMat, 0, 3.25, -5.7);
+      addSolid(new THREE.BoxGeometry(0.4, 6.5, 11.5), wallMat, -7, 3.25, 0.25);
+      addSolid(new THREE.BoxGeometry(0.4, 6.5, 11.5), wallMat, 7, 3.25, 0.25);
+      const pillarGeo = new THREE.CylinderGeometry(0.45, 0.5, 3.6, 20);
+      for (const [px, pz] of [[-3.6, -3.0], [3.6, -3.0], [-3.6, 1.2], [3.6, 1.2]] as Array<[number, number]>) {
+        addSolid(pillarGeo, pillarMat, px, 1.8, pz);
+      }
+      addSolid(new THREE.CylinderGeometry(1.0, 1.2, 0.4, 32), pillarMat, 0, 0.2, -1.5);
+
+      // Neon strips: [x, y, z, w, h, d, colour]
+      const stripDefs: Array<[number, number, number, number, number, number, number]> = [
+        [0, 1.0, -5.45, 10, 0.12, 0.1, CYAN],
+        [0, 4.6, -5.45, 10, 0.12, 0.1, CYAN],
+        [-2.5, 2.8, -5.45, 0.12, 3.6, 0.1, AMBER],
+        [2.5, 2.8, -5.45, 0.12, 3.6, 0.1, AMBER],
+        [-6.75, 1.6, -0.5, 0.1, 0.12, 9, AMBER],
+        [-6.75, 3.6, -0.5, 0.1, 0.12, 9, AMBER],
+        [6.75, 1.6, -0.5, 0.1, 0.12, 9, CYAN],
+        [6.75, 3.6, -0.5, 0.1, 0.12, 9, CYAN],
+      ];
+      const cyanMat = new THREE.MeshStandardMaterial({ color: 0x050608, emissive: CYAN, emissiveIntensity: 1 });
+      const amberMat = new THREE.MeshStandardMaterial({ color: 0x050608, emissive: AMBER, emissiveIntensity: 1 });
+      const coreMat = new THREE.MeshStandardMaterial({ color: 0x050608, emissive: 0xcffafe, emissiveIntensity: 1, roughness: 0.2 });
+      const haloCyan = new THREE.MeshBasicMaterial({ color: CYAN, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+      const haloAmber = new THREE.MeshBasicMaterial({ color: AMBER, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+      const haloCore = new THREE.MeshBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+
+      const bounceLights: Array<{ light: THREE.PointLight; sphere: THREE.Mesh; gain: number }> = [];
+      const sphereGeo = new THREE.SphereGeometry(1, 24, 14);
+      const addBounce = (hex: number, x: number, y: number, z: number, gain: number, shadow: boolean) => {
+        const light = new THREE.PointLight(hex, 0, 4.5, 2);
+        light.position.set(x, y, z);
+        if (shadow) {
+          light.castShadow = true;
+          light.shadow.mapSize.set(512, 512);
+          light.shadow.bias = -0.003;
+          light.shadow.camera.near = 0.2;
+        }
+        scene.add(light);
+        const sphere = new THREE.Mesh(
+          sphereGeo,
+          new THREE.MeshBasicMaterial({ color: hex, wireframe: true, transparent: true, opacity: 0.22, depthWrite: false })
+        );
+        sphere.position.copy(light.position);
+        sphere.visible = false;
+        scene.add(sphere);
+        bounceLights.push({ light, sphere, gain });
+      };
+      for (const [x, y, z, w, h, d, hex] of stripDefs) {
+        addSolid(new THREE.BoxGeometry(w, h, d), hex === CYAN ? cyanMat : amberMat, x, y, z);
+        solids.pop(); // strips stay emissive in X-Ray
+        const last = scene.children[scene.children.length - 1] as THREE.Mesh;
+        last.castShadow = false;
+        const halo = new THREE.Mesh(new THREE.BoxGeometry(w + 0.22, h + 0.22, d + 0.22), hex === CYAN ? haloCyan : haloAmber);
+        halo.position.set(x, y, z);
+        scene.add(halo);
+        // Synced bounce light: pulled off the wall towards the room centre
+        const lx = x < -6 ? x + 0.8 : x > 6 ? x - 0.8 : x;
+        const lz = Math.abs(z + 5.45) < 0.01 ? z + 0.8 : z;
+        if (w > 5) {
+          for (const f of [-0.28, 0.28]) addBounce(hex, lx + f * w, y, lz, 1, false);
+        } else {
+          addBounce(hex, lx, y, lz, d > 5 ? 1.7 : 0.9, false);
+        }
+      }
+      // Hovering energy core + rings, with the only shadow-casting light
+      const core = new THREE.Mesh(new THREE.IcosahedronGeometry(0.6, 2), coreMat);
+      core.castShadow = false;
+      scene.add(core);
+      const coreHalo = new THREE.Mesh(new THREE.SphereGeometry(1.05, 24, 16), haloCore);
+      scene.add(coreHalo);
+      const ringGeo = new THREE.TorusGeometry(1.0, 0.04, 10, 64);
+      const rings = [0, 1].map((i) => {
+        const r = new THREE.Mesh(ringGeo, i === 0 ? amberMat : cyanMat);
+        scene.add(r);
+        return r;
+      });
+      addBounce(0xa5f3fc, 0, 2.4, -1.5, 1.6, true);
+      const coreLight = bounceLights[bounceLights.length - 1].light;
+
+      disposeExtra = () => {
+        for (const [m, orig] of solids) m.material = orig;
+        xrayBlack.dispose();
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const power = p.power ?? 3.2;
+        const radius = p.radius ?? 4.5;
+        const eI = on ? power : 1.0;
+        cyanMat.emissiveIntensity = eI;
+        amberMat.emissiveIntensity = eI;
+        coreMat.emissiveIntensity = eI * 1.1;
+        const haloK = on ? 0.2 * Math.min(1.6, power / 3.2) : 0;
+        haloCyan.opacity = haloK;
+        haloAmber.opacity = haloK;
+        haloCore.opacity = on ? 0.16 * Math.min(1.6, power / 3.2) : 0;
+        const coreY = 2.4 + Math.sin(t * 1.3) * 0.18;
+        core.position.set(0, coreY, -1.5);
+        coreHalo.position.copy(core.position);
+        core.rotation.y = t * 0.6;
+        rings[0].position.copy(core.position);
+        rings[1].position.copy(core.position);
+        rings[0].rotation.set(t * 0.7, t * 0.4, 0);
+        rings[1].rotation.set(Math.PI / 2 + Math.sin(t * 0.5) * 0.4, t * -0.6, 0);
+        coreLight.position.copy(core.position);
+        for (const b of bounceLights) {
+          b.light.intensity = on && !xOn ? power * 8 * b.gain : 0;
+          b.light.distance = b === bounceLights[bounceLights.length - 1] ? radius * 1.3 : radius;
+          b.sphere.visible = xOn && on;
+          b.sphere.scale.setScalar(b.light.distance);
+          if (b.light === coreLight) b.sphere.position.copy(core.position);
+        }
+        for (const [m, orig] of solids) m.material = xOn ? xrayBlack : orig;
+        return `Emissive Power ${eI.toFixed(1)}× · Bounce Lights ${on ? bounceLights.length : 0} · ${on ? 'SELF + BOUNCE' : 'UNLIT STICKER'}`;
+      };
+    }
+ else if (conceptId === 'caustics') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x0a1620);
+      floorGrid.visible = false;
+      hemi.visible = false;
+      keyLight.visible = false;
+      orbit.phi = 0.95;
+
+      const WATER_Y = 0;
+      const sunDir = new THREE.Vector3(0.4, 1.0, 0.3).normalize();
+      const causticU = {
+        uTime: { value: 0 },
+        uIntensity: { value: 1.4 },
+        uOn: { value: 1 },
+        uXray: { value: 0 },
+        uWaterY: { value: WATER_Y },
+        uSunDir: { value: sunDir },
+      };
+      const makeCausticMat = (base: number, tile: number) =>
+        new THREE.ShaderMaterial({
+          uniforms: { ...causticU, uBase: { value: new THREE.Color(base) }, uTile: { value: tile } },
+          vertexShader: `
+            varying vec3 vWP;
+            varying vec3 vN;
+            void main() {
+              vec4 wp = modelMatrix * vec4(position, 1.0);
+              vWP = wp.xyz;
+              vN = normalize(mat3(modelMatrix) * normal);
+              gl_Position = projectionMatrix * viewMatrix * wp;
+            }
+          `,
+          fragmentShader: `
+            uniform float uTime, uIntensity, uOn, uXray, uWaterY, uTile;
+            uniform vec3 uSunDir, uBase;
+            varying vec3 vWP;
+            varying vec3 vN;
+            vec2 hash2(vec2 p) {
+              p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+              return fract(sin(p) * 43758.5453);
+            }
+            // F2 - F1 Voronoi edge distance with animated feature points
+            float vor(vec2 x, float t) {
+              vec2 n = floor(x);
+              vec2 f = fract(x);
+              float d1 = 8.0, d2 = 8.0;
+              for (int j = -1; j <= 1; j++) {
+                for (int i = -1; i <= 1; i++) {
+                  vec2 g = vec2(float(i), float(j));
+                  vec2 o = hash2(n + g);
+                  o = 0.5 + 0.5 * sin(t + 6.2831853 * o);
+                  vec2 r = g + o - f;
+                  float d = dot(r, r);
+                  if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
+                }
+              }
+              return sqrt(d2) - sqrt(d1);
+            }
+            float webLayer(vec2 p, float t) {
+              return 1.0 - smoothstep(0.0, 0.22, vor(p, t));
+            }
+            // Dual-layer Voronoi focus field warped by a wave gradient (one colour channel)
+            float causChannel(vec2 uv, float t, float scale) {
+              vec2 w = vec2(sin(uv.y * 1.7 + t * 0.9) + 0.5 * sin(uv.y * 3.1 - t * 1.3),
+                            sin(uv.x * 1.9 - t * 1.1) + 0.5 * sin(uv.x * 2.7 + t * 0.7)) * 0.14;
+              vec2 p = (uv + w) * scale;
+              float a = webLayer(p * 0.8, t * 0.55);
+              float b = webLayer(p * 1.35 + vec2(7.3, 2.1), -t * 0.45 + 2.0);
+              float c = 0.65 * a + 0.65 * b;
+              return c * c;
+            }
+            void main() {
+              vec3 N = normalize(vN);
+              vec3 L = normalize(uSunDir);
+              float ndl = max(dot(N, L), 0.0);
+              vec3 an = abs(N);
+              vec2 tuv = an.y > 0.5 ? vWP.xz : (an.x > an.z ? vWP.zy : vWP.xy);
+              tuv *= uTile;
+              vec2 g = abs(fract(tuv) - 0.5);
+              float grout = smoothstep(0.455, 0.485, max(g.x, g.y));
+              float chk = mod(floor(tuv.x) + floor(tuv.y), 2.0);
+              vec3 base = uBase * (0.82 + 0.18 * chk);
+              base = mix(base, vec3(0.07, 0.09, 0.11), grout * 0.85);
+
+              float depth = max(uWaterY - vWP.y, 0.0);
+              float sub = step(vWP.y, uWaterY);
+              vec3 sunC = vec3(1.0, 0.95, 0.8);
+              vec3 col;
+
+              float spread = mix(0.03, 0.09, uXray);
+              vec2 puv = vWP.xz + L.xz / L.y * (uWaterY - vWP.y);
+              vec3 caus = vec3(causChannel(puv, uTime, 1.0 - spread),
+                               causChannel(puv, uTime, 1.0),
+                               causChannel(puv, uTime, 1.0 + spread)) * sub;
+              vec3 absorb = exp(-depth * vec3(0.30, 0.09, 0.05) * 0.6);
+              vec3 amb = vec3(0.10, 0.22, 0.30);
+
+              if (sub < 0.5) {
+                col = base * (0.3 + 0.9 * ndl * sunC);
+              } else if (uOn > 0.5) {
+                vec3 focus = caus * uIntensity;
+                col = base * (amb + sunC * ndl * absorb * (0.16 + 1.9 * focus));
+                col += focus * ndl * absorb * vec3(0.20, 0.30, 0.26);
+              } else {
+                col = base * (amb + vec3(0.45, 0.62, 0.70) * (0.5 + 0.5 * ndl) * absorb * 0.8);
+              }
+              col = mix(col, vec3(0.02, 0.2, 0.3), (1.0 - exp(-depth * 0.12)) * sub);
+
+              gl_FragColor = vec4(col, 1.0);
+              #include <tonemapping_fragment>
+              #include <colorspace_fragment>
+              if (uXray > 0.5) {
+                gl_FragColor = vec4(caus * max(uIntensity, 0.35) * 1.15, 1.0);
+              }
+            }
+          `,
+        });
+
+      const stoneMat = makeCausticMat(0xcdbf9f, 1.6);
+      const tileMat = makeCausticMat(0x8fb4c0, 1.7);
+      const rimMat = makeCausticMat(0xb9b2a2, 1.2);
+
+      // Basin: tiled floor + four low rim walls (top just above the waterline)
+      const addBox = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material) => {
+        const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+        m.position.set(x, y, z);
+        scene.add(m);
+        return m;
+      };
+      addBox(10.8, 0.4, 10.8, 0, -3.2, 0, tileMat);
+      addBox(10.8, 3.75, 0.5, 0, -1.525, 5.25, rimMat);
+      addBox(10.8, 3.75, 0.5, 0, -1.525, -5.25, rimMat);
+      addBox(0.5, 3.75, 10.8, 5.25, -1.525, 0, rimMat);
+      addBox(0.5, 3.75, 10.8, -5.25, -1.525, 0, rimMat);
+
+      // Submerged ruin: broken columns, a toppled drum, an altar and a lintel
+      const colDefs: Array<[number, number, number, number]> = [
+        [-2.5, -1.5, 2.7, 0.5],
+        [2.2, -2.2, 2.1, 0.5],
+        [-1.2, 1.8, 2.0, 0.45],
+        [3.0, 2.4, 2.9, 0.5],
+        [-3.4, 2.6, 1.4, 0.45],
+      ];
+      for (const [x, z, h, r] of colDefs) {
+        const c = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.9, r, h, 20), stoneMat);
+        c.position.set(x, -3 + h / 2, z);
+        scene.add(c);
+      }
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 3.0, 20), stoneMat);
+      drum.rotation.z = Math.PI / 2;
+      drum.rotation.y = 0.5;
+      drum.position.set(0.3, -2.5, 0.2);
+      scene.add(drum);
+      addBox(1.5, 0.8, 1.5, -0.2, -2.6, -3.2, stoneMat);
+      addBox(3.4, 0.45, 0.9, 1.8, -1.0, 3.1, stoneMat);
+      addBox(0.8, 1.5, 0.8, 0.7, -2.25, 3.1, stoneMat);
+      addBox(0.8, 1.5, 0.8, 3.1, -2.25, 3.1, stoneMat);
+
+      // Rippling translucent water surface
+      const waterMat = new THREE.ShaderMaterial({
+        uniforms: { uTime: causticU.uTime, uSunDir: causticU.uSunDir },
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        vertexShader: `
+          uniform float uTime;
+          varying vec3 vWP;
+          varying vec3 vN;
+          float h(vec2 p) {
+            return 0.05 * sin(p.x * 1.6 + uTime * 1.1) + 0.04 * sin(p.y * 2.1 - uTime * 1.4 + p.x * 0.7)
+                 + 0.025 * sin((p.x + p.y) * 3.3 + uTime * 2.0);
+          }
+          void main() {
+            vec2 q = position.xz;
+            float e = 0.05;
+            vN = normalize(vec3(h(q - vec2(e, 0.0)) - h(q + vec2(e, 0.0)), 2.0 * e, h(q - vec2(0.0, e)) - h(q + vec2(0.0, e))));
+            vec3 p = position;
+            p.y += h(q);
+            vec4 wp = modelMatrix * vec4(p, 1.0);
+            vWP = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uSunDir;
+          varying vec3 vWP;
+          varying vec3 vN;
+          void main() {
+            vec3 N = normalize(vN);
+            vec3 V = normalize(cameraPosition - vWP);
+            float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+            vec3 R = reflect(-V, N);
+            vec3 sky = mix(vec3(0.55, 0.75, 0.95), vec3(0.2, 0.45, 0.85), clamp(R.y, 0.0, 1.0));
+            float spec = pow(max(dot(R, normalize(uSunDir)), 0.0), 300.0) * 3.0;
+            vec3 col = mix(vec3(0.05, 0.35, 0.45), sky, fres) + spec;
+            gl_FragColor = vec4(col, clamp(0.16 + fres * 0.8 + spec, 0.0, 1.0));
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `,
+      });
+      const water = new THREE.Mesh(new THREE.PlaneGeometry(10, 10, 96, 96).rotateX(-Math.PI / 2), waterMat);
+      water.position.y = WATER_Y;
+      water.renderOrder = 5;
+      scene.add(water);
+
+      let causticTime = 0;
+      updateScene = (_t, dt) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const inten = p.intensity ?? 1.4;
+        const speed = p.speed ?? 1.0;
+        causticTime += dt * speed;
+        causticU.uTime.value = causticTime;
+        causticU.uIntensity.value = inten;
+        causticU.uOn.value = on ? 1 : 0;
+        causticU.uXray.value = xOn ? 1 : 0;
+        water.visible = !xOn;
+        return `Caustic Gain ${on ? inten.toFixed(2) : '0.00'} · Dispersion ${on ? 'RGB' : 'NONE'} · Projection ${on ? 'ACTIVE' : 'OFF'}`;
+      };
+    }
+ else if (conceptId === 'refraction') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x6fa8cf);
+      floorGrid.visible = false;
+      hemi.visible = true;
+      hemi.color.set(0xdbeeff);
+      hemi.groundColor.set(0x6b7a80);
+      hemi.intensity = 1.1;
+      keyLight.color.set(0xfff4e0);
+      keyLight.intensity = 2.4;
+      keyLight.castShadow = false;
+      autoOrbit = false;
+      orbit.theta = Math.PI / 2 + 0.35;
+      orbit.phi = 1.0;
+      placeCamera = makeClampedPlacer(camera, orbit, new THREE.Vector3(0, -0.5, 0), 1.1, 1.15);
+      camera.near = 0.5;
+      camera.far = 60;
+      camera.updateProjectionMatrix();
+
+      const FLOOR_Y = -2.2;
+      // Bold checker + pebble floor texture
+      const fc = document.createElement('canvas');
+      fc.width = 1024;
+      fc.height = 1024;
+      const fctx = fc.getContext('2d');
+      if (fctx) {
+        const n = 10;
+        const s = 1024 / n;
+        for (let j = 0; j < n; j++) {
+          for (let i = 0; i < n; i++) {
+            fctx.fillStyle = (i + j) % 2 === 0 ? '#f5e6c8' : '#1d3557';
+            fctx.fillRect(i * s, j * s, s, s);
+          }
+        }
+        fctx.strokeStyle = 'rgba(0,0,0,0.35)';
+        fctx.lineWidth = 3;
+        for (let i = 0; i <= n; i++) {
+          fctx.beginPath();
+          fctx.moveTo(i * s, 0);
+          fctx.lineTo(i * s, 1024);
+          fctx.moveTo(0, i * s);
+          fctx.lineTo(1024, i * s);
+          fctx.stroke();
+        }
+      }
+      const floorTex = new THREE.CanvasTexture(fc);
+      floorTex.colorSpace = THREE.SRGBColorSpace;
+      floorTex.anisotropy = 8;
+      const floor = new THREE.Mesh(
+        new THREE.BoxGeometry(10.4, 0.3, 10.4),
+        new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.8 })
+      );
+      floor.position.y = FLOOR_Y - 0.15;
+      scene.add(floor);
+
+      const wallMat = new THREE.MeshStandardMaterial({ color: 0xb8b2a4, roughness: 0.9 });
+      const wallH = 2.85;
+      const wallY = FLOOR_Y + wallH / 2 - 0.3;
+      for (const [w, d, x, z] of [[10.8, 0.4, 0, 5.2], [10.8, 0.4, 0, -5.2], [0.4, 10.4, 5.2, 0], [0.4, 10.4, -5.2, 0]] as Array<[number, number, number, number]>) {
+        const wall = new THREE.Mesh(new THREE.BoxGeometry(w, wallH, d), wallMat);
+        wall.position.set(x, wallY, z);
+        scene.add(wall);
+      }
+
+      // Scattered pebbles
+      const pebbles = new THREE.InstancedMesh(new THREE.SphereGeometry(0.14, 10, 8), new THREE.MeshStandardMaterial({ roughness: 0.6 }), 70);
+      {
+        const rnd = mulberry32(77);
+        const dummy = new THREE.Object3D();
+        const col = new THREE.Color();
+        for (let i = 0; i < 70; i++) {
+          dummy.position.set((rnd() - 0.5) * 9.2, FLOOR_Y + 0.04, (rnd() - 0.5) * 9.2);
+          dummy.rotation.set(rnd() * 3, rnd() * 3, 0);
+          dummy.scale.set(0.8 + rnd() * 1.1, 0.4 + rnd() * 0.4, 0.8 + rnd() * 0.9);
+          dummy.updateMatrix();
+          pebbles.setMatrixAt(i, dummy.matrix);
+          col.setHSL(0.05 + rnd() * 0.12, 0.35 + rnd() * 0.3, 0.3 + rnd() * 0.3);
+          pebbles.setColorAt(i, col);
+        }
+      }
+      scene.add(pebbles);
+
+      // Striped pole plunging diagonally through the surface
+      const stripeCanvas = (a: string, b: string) => {
+        const c = document.createElement('canvas');
+        c.width = 32;
+        c.height = 64;
+        const cx = c.getContext('2d');
+        if (cx) {
+          cx.fillStyle = a;
+          cx.fillRect(0, 0, 32, 32);
+          cx.fillStyle = b;
+          cx.fillRect(0, 32, 32, 32);
+        }
+        const tx = new THREE.CanvasTexture(c);
+        tx.colorSpace = THREE.SRGBColorSpace;
+        tx.wrapT = THREE.RepeatWrapping;
+        tx.repeat.set(1, 9);
+        return tx;
+      };
+      const poleBottom = new THREE.Vector3(1.2, FLOOR_Y, -0.9);
+      const poleTop = new THREE.Vector3(-1.5, 2.8, 1.2);
+      const poleDir = new THREE.Vector3().subVectors(poleTop, poleBottom);
+      const poleLen = poleDir.length();
+      const pole = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.1, 0.1, poleLen, 18, 1),
+        new THREE.MeshStandardMaterial({ map: stripeCanvas('#ef233c', '#ffffff'), roughness: 0.5 })
+      );
+      pole.position.copy(poleBottom).addScaledVector(poleDir, 0.5);
+      pole.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), poleDir.clone().normalize());
+      scene.add(pole);
+      const post = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.08, 0.08, 3.8, 14, 1),
+        new THREE.MeshStandardMaterial({ map: stripeCanvas('#2563eb', '#ffffff'), roughness: 0.5 })
+      );
+      post.position.set(2.8, FLOOR_Y + 1.9, -2.0);
+      scene.add(post);
+
+      const sunDir = new THREE.Vector3(-0.35, 0.75, 0.55).normalize();
+      const refrU = {
+        tUnder: { value: null as THREE.Texture | null },
+        tDepth: { value: null as THREE.Texture | null },
+        uRes: { value: new THREE.Vector2(1, 1) },
+        uViewProj: { value: new THREE.Matrix4() },
+        uIor: { value: 1.33 },
+        uRipple: { value: 1.0 },
+        uTime: { value: 0 },
+        uXray: { value: 0 },
+        uNear: { value: 0.5 },
+        uFar: { value: 60 },
+        uSunDir: { value: sunDir },
+      };
+      const waterMat = new THREE.ShaderMaterial({
+        uniforms: refrU,
+        vertexShader: `
+          varying vec3 vWP;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWP = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          #include <packing>
+          uniform sampler2D tUnder, tDepth;
+          uniform vec2 uRes;
+          uniform mat4 uViewProj;
+          uniform float uIor, uRipple, uTime, uXray, uNear, uFar;
+          uniform vec3 uSunDir;
+          varying vec3 vWP;
+          vec3 skyCol(vec3 d) {
+            float h = clamp(d.y, 0.0, 1.0);
+            vec3 c = mix(vec3(0.78, 0.88, 0.95), vec3(0.18, 0.42, 0.82), pow(h, 0.55));
+            float s = max(dot(d, normalize(uSunDir)), 0.0);
+            return c + vec3(1.0, 0.9, 0.7) * (pow(s, 600.0) * 12.0 + pow(s, 24.0) * 0.25);
+          }
+          vec3 rippleNormal(vec2 p, float t) {
+            vec2 s = vec2(0.0);
+            s += vec2(0.8, 0.6) * (0.05 * 2.3 * cos(2.3 * dot(vec2(0.8, 0.6), p) - 1.3 * t));
+            s += vec2(-0.5, 0.85) * (0.03 * 3.7 * cos(3.7 * dot(vec2(-0.5, 0.85), p) - 1.9 * t));
+            s += vec2(0.95, -0.3) * (0.016 * 5.9 * cos(5.9 * dot(vec2(0.95, -0.3), p) - 2.6 * t));
+            s += vec2(-0.2, -0.98) * (0.01 * 8.1 * cos(8.1 * dot(vec2(-0.2, -0.98), p) - 3.1 * t));
+            return normalize(vec3(-s.x * uRipple * 0.4, 1.0, -s.y * uRipple * 0.4));
+          }
+          void main() {
+            vec3 V = normalize(vWP - cameraPosition);
+            vec3 N = rippleNormal(vWP.xz, uTime);
+            vec3 R = refract(V, N, 1.0 / uIor);
+            vec2 suv = gl_FragCoord.xy / uRes;
+            float sd = texture2D(tDepth, suv).x;
+            float viewDepth = -perspectiveDepthToViewZ(sd, uNear, uFar);
+            vec3 fwd = -vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]);
+            float tUnderRay = viewDepth / max(dot(V, fwd), 0.05);
+            float D = clamp(tUnderRay - length(vWP - cameraPosition), 0.0, 8.0);
+            vec4 clip = uViewProj * vec4(vWP + R * D, 1.0);
+            vec2 uvR = clamp(clip.xy / clip.w * 0.5 + 0.5, vec2(0.002), vec2(0.998));
+            vec2 off = uvR - suv;
+            vec3 under = texture2D(tUnder, uvR).rgb;
+            float k = clamp((uIor - 1.0) * 3.0, 0.0, 1.0);
+            under = mix(under, under * vec3(0.5, 0.82, 0.92), (1.0 - exp(-D * 0.2)) * k * 0.85);
+            float F0 = pow((uIor - 1.0) / (uIor + 1.0), 2.0);
+            float cosi = max(dot(N, -V), 0.0);
+            float F = F0 + (1.0 - F0) * pow(1.0 - cosi, 5.0);
+            vec3 col = mix(under, skyCol(reflect(V, N)), F);
+            gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            if (uXray > 0.5) {
+              vec2 px = off * uRes;
+              float mag = length(px);
+              vec3 x = vec3(0.5 + 0.5 * clamp(px.x / 60.0, -1.0, 1.0), 0.5 + 0.5 * clamp(px.y / 60.0, -1.0, 1.0), 0.35);
+              gl_FragColor = vec4(x * (0.3 + 0.7 * clamp(mag / 40.0, 0.0, 1.0)), 1.0);
+            }
+          }
+        `,
+      });
+      const water = new THREE.Mesh(new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2), waterMat);
+      scene.add(water);
+
+      // Underwater pass: colour + real depth texture, clipped at the water plane
+      const buildRT = (w: number, h: number) =>
+        makePostRT(w, h, { samples: 4, depth: true, depthTexture: new THREE.DepthTexture(Math.max(1, w), Math.max(1, h)) });
+      let underRT = buildRT(2, 2);
+      refrU.tUnder.value = underRT.texture;
+      refrU.tDepth.value = underRT.depthTexture;
+      resizePost = (pw, ph) => {
+        underRT.dispose();
+        underRT.depthTexture?.dispose();
+        underRT = buildRT(pw, ph);
+        refrU.tUnder.value = underRT.texture;
+        refrU.tDepth.value = underRT.depthTexture;
+        refrU.uRes.value.set(pw, ph);
+      };
+      disposePost = () => {
+        underRT.dispose();
+        underRT.depthTexture?.dispose();
+      };
+      disposeExtra = () => {
+        pebbles.dispose();
+      };
+      const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+      renderFrame = () => {
+        water.visible = false;
+        renderer.clippingPlanes = [clipPlane];
+        renderer.setRenderTarget(underRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        renderer.clippingPlanes = [];
+        water.visible = true;
+        refrU.uViewProj.value.copy(camera.projectionMatrix).multiply(camera.matrixWorldInverse);
+        refrU.uNear.value = camera.near;
+        refrU.uFar.value = camera.far;
+        renderer.clear();
+        renderer.render(scene, camera);
+      };
+
+      // X-Ray overlay: Snell's-law diagram
+      overlayScene = new THREE.Scene();
+      const diagram = createCanvasPanel(1.0, 1.0, 512, 512);
+      diagram.mesh.visible = false;
+      overlayScene.add(diagram.mesh);
+      layoutOverlay = (aspect) => diagram.mesh.position.set(aspect - 0.58, -0.46, 0);
+      let lastKey = '';
+      const drawDiagram = (th1: number, th2: number, ior: number) => {
+        const ctx = diagram.ctx;
+        if (!ctx) return;
+        const W = 512;
+        ctx.clearRect(0, 0, W, W);
+        ctx.fillStyle = 'rgba(5,5,8,0.88)';
+        ctx.fillRect(0, 0, W, W);
+        ctx.fillStyle = 'rgba(14,165,233,0.22)';
+        ctx.fillRect(0, 250, W, 262);
+        ctx.strokeStyle = '#0EA5E9';
+        ctx.lineWidth = 6;
+        ctx.strokeRect(3, 3, W - 6, W - 6);
+        ctx.fillStyle = '#0EA5E9';
+        ctx.font = 'bold 26px ui-monospace, Menlo, monospace';
+        ctx.fillText("SNELL'S LAW", 20, 40);
+        // surface + normal
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(20, 250);
+        ctx.lineTo(W - 20, 250);
+        ctx.stroke();
+        ctx.setLineDash([10, 8]);
+        ctx.strokeStyle = '#94a3b8';
+        ctx.beginPath();
+        ctx.moveTo(256, 70);
+        ctx.lineTo(256, 490);
+        ctx.stroke();
+        const len = 170;
+        // incident (above) — arrives from the upper left
+        const ix = 256 - Math.sin(th1) * len;
+        const iy = 250 - Math.cos(th1) * len;
+        // straight-through continuation (what IOR 1.0 would do)
+        ctx.strokeStyle = 'rgba(148,163,184,0.8)';
+        ctx.beginPath();
+        ctx.moveTo(256, 250);
+        ctx.lineTo(256 + Math.sin(th1) * len, 250 + Math.cos(th1) * len);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = '#FACC15';
+        ctx.beginPath();
+        ctx.moveTo(ix, iy);
+        ctx.lineTo(256, 250);
+        ctx.stroke();
+        ctx.strokeStyle = '#22d3ee';
+        ctx.beginPath();
+        ctx.moveTo(256, 250);
+        ctx.lineTo(256 + Math.sin(th2) * len, 250 + Math.cos(th2) * len);
+        ctx.stroke();
+        ctx.font = '22px ui-monospace, Menlo, monospace';
+        ctx.fillStyle = '#FACC15';
+        ctx.fillText(`θ1 ${((th1 * 180) / Math.PI).toFixed(1)}°`, 30, 100);
+        ctx.fillStyle = '#22d3ee';
+        ctx.fillText(`θ2 ${((th2 * 180) / Math.PI).toFixed(1)}°`, 330, 440);
+        ctx.fillStyle = '#c9c9d6';
+        ctx.fillText('n1·sinθ1 = n2·sinθ2', 20, 475);
+        ctx.fillText(`1.00·sin ${((th1 * 180) / Math.PI).toFixed(0)}° = ${ior.toFixed(2)}·sin ${((th2 * 180) / Math.PI).toFixed(0)}°`, 20, 502);
+        diagram.tex.needsUpdate = true;
+      };
+
+      const viewVec = new THREE.Vector3();
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const ior = on ? (p.ior ?? 1.33) : 1.0;
+        const ripple = on ? (p.ripple ?? 1.0) : 0;
+        refrU.uIor.value = ior;
+        refrU.uRipple.value = ripple;
+        refrU.uTime.value = t;
+        refrU.uXray.value = xOn ? 1 : 0;
+        // Incident angle of the central view ray, measured from the water normal
+        viewVec.copy(camera.position).setY(0);
+        const horiz = viewVec.length();
+        const th1 = Math.atan2(horiz, Math.max(0.01, camera.position.y));
+        const th2 = Math.asin(Math.min(1, Math.sin(th1) / ior));
+        diagram.mesh.visible = xOn;
+        if (xOn) {
+          const key = `${th1.toFixed(2)}|${ior.toFixed(2)}`;
+          if (key !== lastKey) {
+            lastKey = key;
+            drawDiagram(th1, th2, ior);
+          }
+        }
+        const nm = ior <= 1.001 ? 'None' : Math.abs(ior - 1.33) < 0.015 ? 'Water' : ior < 1.45 ? 'Fluid' : ior < 1.6 ? 'Glass' : 'Dense';
+        return `IOR ${ior.toFixed(2)} ${nm} · Snell ${((th1 * 180) / Math.PI).toFixed(0)}°→${((th2 * 180) / Math.PI).toFixed(0)}° · Distortion ${ripple.toFixed(2)}×`;
+      };
+    }
+ else if (conceptId === 'foam-whitecaps') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x8fb4cf);
+      floorGrid.visible = false;
+      hemi.visible = true;
+      hemi.color.set(0xcfe3f5);
+      hemi.groundColor.set(0x3a4a58);
+      hemi.intensity = 0.9;
+      keyLight.color.set(0xfff0d8);
+      keyLight.intensity = 2.6;
+      keyLight.position.set(-6, 10, 8);
+      keyLight.castShadow = false;
+      orbit.phi = 1.25;
+      camera.near = 0.5;
+      camera.far = 200;
+      camera.updateProjectionMatrix();
+
+      const sunDir = new THREE.Vector3(-0.45, 0.55, 0.7).normalize();
+      // Gerstner components: dir.x, dir.z, k, A | omega, steepness share
+      const WAVES = [
+        { ang: 0.0, L: 22, A: 0.45, share: 0.35 },
+        { ang: 0.5, L: 14, A: 0.28, share: 0.25 },
+        { ang: -0.6, L: 9, A: 0.16, share: 0.18 },
+        { ang: 1.2, L: 6, A: 0.09, share: 0.12 },
+        { ang: -1.1, L: 4.2, A: 0.05, share: 0.1 },
+      ];
+      const uWA = WAVES.map((w) => new THREE.Vector4(Math.cos(w.ang), Math.sin(w.ang), (Math.PI * 2) / w.L, w.A));
+      const uWB = WAVES.map((w, i) => new THREE.Vector4(Math.sqrt(9.81 * uWA[i].z), w.share, 0, 0));
+
+      const seaU = {
+        tDepth: { value: null as THREE.Texture | null },
+        uRes: { value: new THREE.Vector2(1, 1) },
+        uNear: { value: 0.5 },
+        uFar: { value: 200 },
+        uTime: { value: 0 },
+        uChop: { value: 1.2 },
+        uThr: { value: 0.65 },
+        uOn: { value: 1 },
+        uXray: { value: 0 },
+        uWA: { value: uWA },
+        uWB: { value: uWB },
+        uSunDir: { value: sunDir },
+      };
+      const SEA_SKY = `
+        vec3 skyCol(vec3 d, vec3 sunDir) {
+          float h = clamp(d.y, 0.0, 1.0);
+          vec3 c = mix(vec3(0.72, 0.82, 0.9), vec3(0.22, 0.42, 0.75), pow(h, 0.5));
+          float s = max(dot(d, normalize(sunDir)), 0.0);
+          return c + vec3(1.0, 0.9, 0.7) * (pow(s, 500.0) * 10.0 + pow(s, 20.0) * 0.2);
+        }
+      `;
+      const seaMat = new THREE.ShaderMaterial({
+        uniforms: seaU,
+        vertexShader: `
+          uniform float uTime, uChop;
+          uniform vec4 uWA[5];
+          uniform vec4 uWB[5];
+          varying vec3 vWP;
+          varying vec3 vN;
+          varying float vJ;
+          varying float vH;
+          varying float vViewDepth;
+          void main() {
+            vec3 p = position;
+            vec2 x0 = p.xz;
+            vec3 d = vec3(0.0);
+            float dxx = 0.0, dzz = 0.0, dxz = 0.0;
+            vec3 nrm = vec3(0.0, 1.0, 0.0);
+            float steep = min(0.7 * uChop, 0.95);
+            for (int i = 0; i < 5; i++) {
+              vec2 dir = uWA[i].xy;
+              float k = uWA[i].z;
+              float A = uWA[i].w * uChop;
+              float th = k * dot(dir, x0) - uWB[i].x * uTime;
+              float c = cos(th);
+              float s = sin(th);
+              float QAk = steep * uWB[i].y;
+              float QA = QAk / k;
+              d.x += QA * dir.x * c;
+              d.z += QA * dir.y * c;
+              d.y += A * s;
+              dxx -= QAk * dir.x * dir.x * s;
+              dzz -= QAk * dir.y * dir.y * s;
+              dxz -= QAk * dir.x * dir.y * s;
+              nrm.x -= dir.x * k * A * c;
+              nrm.z -= dir.y * k * A * c;
+              nrm.y -= QAk * s;
+            }
+            vJ = (1.0 + dxx) * (1.0 + dzz) - dxz * dxz;
+            vH = d.y;
+            p += d;
+            vec4 wp = modelMatrix * vec4(p, 1.0);
+            vWP = wp.xyz;
+            vN = normalize(nrm);
+            vec4 mv = viewMatrix * wp;
+            vViewDepth = -mv.z;
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: `
+          #include <packing>
+          uniform sampler2D tDepth;
+          uniform vec2 uRes;
+          uniform float uNear, uFar, uTime, uThr, uOn, uXray, uChop;
+          uniform vec3 uSunDir;
+          varying vec3 vWP;
+          varying vec3 vN;
+          varying float vJ;
+          varying float vH;
+          varying float vViewDepth;
+          ${SEA_SKY}
+          float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+          float vnoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+          }
+          void main() {
+            vec3 N = normalize(vN);
+            vec3 V = normalize(cameraPosition - vWP);
+            float ndv = max(dot(N, V), 0.0);
+
+            // Intersection-depth foam: scene depth (rocks / pilings) vs this water fragment
+            vec2 suv = gl_FragCoord.xy / uRes;
+            float sceneD = -perspectiveDepthToViewZ(texture2D(tDepth, suv).x, uNear, uFar);
+            float diff = max(sceneD - vViewDepth, 0.0);
+            float width = mix(0.1, 1.2, uThr);
+            float band = 1.0 - smoothstep(0.0, width, diff);
+            float lace = vnoise(vWP.xz * 3.0 + vec2(uTime * 0.25, 0.0)) * 0.5
+                       + vnoise(vWP.xz * 7.0 - vec2(0.0, uTime * 0.35)) * 0.32
+                       + vnoise(vWP.xz * 16.0 + uTime * 0.2) * 0.18;
+            float ring = 0.5 + 0.5 * sin(diff * 10.0 - uTime * 2.2 + lace * 5.0);
+            float lacy = smoothstep(0.55 - 0.5 * band, 0.66 - 0.5 * band, lace) * smoothstep(0.02, 0.3, band);
+            float foamS = clamp(max(lacy, ring * band * band * 0.7), 0.0, 1.0);
+
+            // Jacobian crest whitecaps: J < threshold marks wave compression / breaking
+            float jt = mix(0.2, 0.95, uThr);
+            float crest = 1.0 - smoothstep(jt - 0.25, jt, vJ);
+            float n2 = vnoise(vWP.xz * 2.2 + vec2(uTime * 0.15, uTime * 0.08)) * 0.6 + vnoise(vWP.xz * 6.0 - uTime * 0.2) * 0.4;
+            float foamC = smoothstep(0.25, 0.7, crest * 1.25 + (n2 - 0.5) * 0.9) * smoothstep(0.02, 0.2, crest);
+
+            vec3 deep = vec3(0.012, 0.12, 0.2);
+            vec3 shallow = vec3(0.04, 0.36, 0.42);
+            vec3 base = mix(deep, shallow, exp(-diff * 1.2) * 0.6 + clamp(vH * 0.8, 0.0, 1.0) * 0.25);
+            float F = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+            vec3 R = reflect(-V, N);
+            vec3 col = mix(base, skyCol(R, uSunDir), F) + pow(max(dot(R, normalize(uSunDir)), 0.0), 400.0) * 4.0;
+            float foam = clamp(foamS + foamC, 0.0, 1.0) * uOn;
+            vec3 foamCol = vec3(0.93, 0.97, 1.0) * (0.72 + 0.28 * max(dot(N, normalize(uSunDir)), 0.0));
+            col = mix(col, foamCol, foam * 0.95);
+            float dist = length(vWP - cameraPosition);
+            col = mix(col, skyCol(vec3(normalize(vec3(V.x, 0.0, V.z)) * -1.0), uSunDir), smoothstep(55.0, 110.0, dist));
+            gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            if (uXray > 0.5) {
+              vec3 x = vec3(0.015, 0.03, 0.06) + vec3(0.0, 0.95, 1.0) * foamS + vec3(1.0) * foamC;
+              gl_FragColor = vec4(x, 1.0);
+            }
+          }
+        `,
+      });
+      const ocean = new THREE.Mesh(new THREE.PlaneGeometry(160, 160, 320, 320).rotateX(-Math.PI / 2), seaMat);
+      ocean.frustumCulled = false;
+      scene.add(ocean);
+
+      const dome = createSkyDome(
+        { uSunDir: seaU.uSunDir },
+        `
+          uniform vec3 uSunDir;
+          varying vec3 vDir;
+          ${SEA_SKY}
+          void main() {
+            gl_FragColor = vec4(skyCol(normalize(vDir), uSunDir), 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `
+      );
+      scene.add(dome);
+
+      // Rock sea-stack + pier pilings
+      const rockU = (a: number, y: number, s: number) =>
+        Math.sin(a * 3 + y * 1.7 + s) * 0.5 + Math.sin(a * 5 - y * 2.3 + s * 2) * 0.3 + Math.sin(a * 9 + y * 4 + s * 3) * 0.15;
+      const makeRock = (rt: number, rb: number, h: number, seed: number) => {
+        const g = new THREE.CylinderGeometry(rt, rb, h, 28, 16, false);
+        const pos = g.attributes.position;
+        const cols = new Float32Array(pos.count * 3);
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i);
+          const y = pos.getY(i);
+          const z = pos.getZ(i);
+          const a = Math.atan2(z, x);
+          const k = 1 + 0.22 * rockU(a, y, seed) + 0.06 * Math.sin(y * 2.0 + seed);
+          pos.setXYZ(i, x * k, y, z * k);
+          const hy = y / h + 0.5;
+          const shade = 0.5 + 0.35 * hy + 0.1 * rockU(a * 2, y * 2, seed + 4);
+          cols[i * 3] = 0.42 * shade;
+          cols[i * 3 + 1] = 0.39 * shade;
+          cols[i * 3 + 2] = 0.34 * shade;
+        }
+        g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+        g.computeVertexNormals();
+        return g;
+      };
+      const rockMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true });
+      const rockDefs: Array<[number, number, number, number, number, number, number]> = [
+        [1.5, 2.6, 7.5, -3, 1.2, -2, 3],
+        [0.9, 1.6, 4.5, -0.6, 0.2, -3.6, 11],
+        [0.7, 1.2, 3.0, -5.6, 0.0, -0.4, 21],
+        [0.6, 1.0, 2.4, 1.0, -0.3, -0.2, 31],
+      ];
+      for (const [rt, rb, h, x, y, z, seed] of rockDefs) {
+        const m = new THREE.Mesh(makeRock(rt, rb, h, seed), rockMat);
+        m.position.set(x, y, z);
+        scene.add(m);
+      }
+      const woodMat = new THREE.MeshStandardMaterial({ color: 0x4a3a2c, roughness: 0.9 });
+      const pileGeo = new THREE.CylinderGeometry(0.28, 0.32, 6.5, 12);
+      for (const px of [3.6, 5.6, 7.6]) {
+        for (const pz of [1.1, 2.9]) {
+          const pile = new THREE.Mesh(pileGeo, woodMat);
+          pile.position.set(px, 0.25, pz);
+          scene.add(pile);
+        }
+      }
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.25, 2.6), woodMat);
+      deck.position.set(5.6, 3.1, 2.0);
+      scene.add(deck);
+
+      // Depth pass target (rocks + pilings only; ocean hidden)
+      const buildRT = (w: number, h: number) =>
+        makePostRT(w, h, { samples: 4, depth: true, depthTexture: new THREE.DepthTexture(Math.max(1, w), Math.max(1, h)) });
+      let depthRT = buildRT(2, 2);
+      seaU.tDepth.value = depthRT.depthTexture;
+      resizePost = (pw, ph) => {
+        depthRT.dispose();
+        depthRT.depthTexture?.dispose();
+        depthRT = buildRT(pw, ph);
+        seaU.tDepth.value = depthRT.depthTexture;
+        seaU.uRes.value.set(pw, ph);
+      };
+      disposePost = () => {
+        depthRT.dispose();
+        depthRT.depthTexture?.dispose();
+      };
+      renderFrame = () => {
+        ocean.visible = false;
+        renderer.setRenderTarget(depthRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        ocean.visible = true;
+        seaU.uNear.value = camera.near;
+        seaU.uFar.value = camera.far;
+        renderer.clear();
+        renderer.render(scene, camera);
+      };
+
+      // CPU mirror of the Jacobian to report real whitecap coverage
+      const jacobianAt = (x: number, z: number, t: number, chop: number) => {
+        let dxx = 0;
+        let dzz = 0;
+        let dxz = 0;
+        const steep = Math.min(0.7 * chop, 0.95);
+        for (let i = 0; i < WAVES.length; i++) {
+          const k = uWA[i].z;
+          const th = k * (uWA[i].x * x + uWA[i].y * z) - uWB[i].x * t;
+          const s = Math.sin(th);
+          const q = steep * uWB[i].y;
+          dxx -= q * uWA[i].x * uWA[i].x * s;
+          dzz -= q * uWA[i].y * uWA[i].y * s;
+          dxz -= q * uWA[i].x * uWA[i].y * s;
+        }
+        return (1 + dxx) * (1 + dzz) - dxz * dxz;
+      };
+      const stateNames = ['', 'CALM', 'SMOOTH', 'SLIGHT', 'MODERATE', 'ROUGH', 'VERY ROUGH', 'HIGH'];
+      let crestPct = 0;
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const thr = (p.threshold ?? 65) / 100;
+        const chop = p.chop ?? 1.2;
+        seaU.uTime.value = t;
+        seaU.uChop.value = chop;
+        seaU.uThr.value = thr;
+        seaU.uOn.value = on ? 1 : 0;
+        seaU.uXray.value = xOn ? 1 : 0;
+        const jt = 0.2 + 0.75 * thr;
+        let hit = 0;
+        const N = 18;
+        for (let j = 0; j < N; j++) {
+          for (let i = 0; i < N; i++) {
+            if (jacobianAt(-30 + (i / (N - 1)) * 60, -30 + (j / (N - 1)) * 60, t, chop) < jt) hit++;
+          }
+        }
+        crestPct = (hit / (N * N)) * 100;
+        const state = Math.max(1, Math.min(7, Math.round(1 + ((chop - 0.3) / 1.7) * 6)));
+        const width = 0.1 + 1.1 * thr;
+        return `Shoreline Foam ${on ? width.toFixed(1) + ' m' : 'OFF'} · Crest Whitecaps ${on ? crestPct.toFixed(0) + '%' : 'OFF'} · Sea State ${state} ${stateNames[state]}`;
+      };
+    }
+ else if (conceptId === 'underwater-scattering-absorption') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x000000);
+      floorGrid.visible = false;
+      hemi.visible = false;
+      keyLight.visible = false;
+      autoOrbit = false;
+      orbit.theta = Math.PI / 2 + 0.25;
+      orbit.phi = 1.38;
+      placeCamera = makeClampedPlacer(camera, orbit, new THREE.Vector3(0, 2.2, -3), 0.9, 1.45);
+      camera.far = 150;
+      camera.updateProjectionMatrix();
+
+      const SURF_Y = 7;
+      const SIG = new THREE.Vector3(0.45, 0.14, 0.06);
+      const uwU = {
+        uOn: { value: 1 },
+        uTurb: { value: 1.1 },
+        uScatter: { value: 0.8 },
+        uXray: { value: 0 },
+        uSurfY: { value: SURF_Y },
+      };
+      const UW_GLSL = `
+        const vec3 SIG = vec3(0.45, 0.14, 0.06);
+        vec3 veilColor(float yDir, float scatter) {
+          return vec3(0.03, 0.42, 0.58) * scatter * (0.8 + 0.3 * yDir);
+        }
+      `;
+      const makeUwMat = (base: number, grid: number) =>
+        new THREE.ShaderMaterial({
+          uniforms: { ...uwU, uBase: { value: new THREE.Color(base) }, uGrid: { value: grid } },
+          vertexShader: `
+            varying vec3 vWP;
+            varying vec3 vN;
+            void main() {
+              vec4 wp = modelMatrix * vec4(position, 1.0);
+              vWP = wp.xyz;
+              vN = normalize(mat3(modelMatrix) * normal);
+              gl_Position = projectionMatrix * viewMatrix * wp;
+            }
+          `,
+          fragmentShader: `
+            uniform float uOn, uTurb, uScatter, uXray, uSurfY, uGrid;
+            uniform vec3 uBase;
+            varying vec3 vWP;
+            varying vec3 vN;
+            ${UW_GLSL}
+            void main() {
+              vec3 N = normalize(vN);
+              vec3 L = normalize(vec3(0.25, 1.0, 0.2));
+              float ndl = max(dot(N, L), 0.0);
+              vec3 base = uBase;
+              if (uGrid > 0.5) {
+                vec2 q = vWP.xz / 2.0;
+                float chk = mod(floor(q.x) + floor(q.y), 2.0);
+                vec2 g = abs(fract(q) - 0.5);
+                float line = smoothstep(0.47, 0.5, max(g.x, g.y));
+                base *= 0.88 + 0.12 * chk;
+                base = mix(base, base * 0.55, line);
+              }
+              float depthBelow = max(uSurfY - vWP.y, 0.0);
+              vec3 sunT = uOn > 0.5 ? exp(-depthBelow * SIG * uTurb * 0.25) : vec3(1.0);
+              vec3 lit = base * (vec3(0.38, 0.42, 0.46) + vec3(1.0, 0.97, 0.9) * ndl * 0.95 * sunT);
+              vec3 toCam = vWP - cameraPosition;
+              float dist = length(toCam);
+              vec3 T = exp(-dist * SIG * uTurb);
+              vec3 col = lit;
+              if (uOn > 0.5) {
+                float avgT = dot(T, vec3(0.25, 0.35, 0.4));
+                col = lit * T + veilColor(toCam.y / dist, uScatter) * (1.0 - avgT);
+              }
+              gl_FragColor = vec4(col, 1.0);
+              #include <tonemapping_fragment>
+              #include <colorspace_fragment>
+              if (uXray > 0.5) {
+                gl_FragColor = vec4(uOn > 0.5 ? T : vec3(1.0), 1.0);
+              }
+            }
+          `,
+        });
+
+      const dome = createSkyDome(
+        { ...uwU },
+        `
+          uniform float uOn, uTurb, uScatter, uXray;
+          varying vec3 vDir;
+          ${UW_GLSL}
+          void main() {
+            vec3 d = normalize(vDir);
+            vec3 col = uOn > 0.5 ? veilColor(d.y, uScatter) : mix(vec3(0.78, 0.88, 0.95), vec3(0.3, 0.55, 0.9), pow(clamp(d.y, 0.0, 1.0), 0.5));
+            if (uXray > 0.5) col = vec3(0.02, 0.03, 0.05);
+            gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `
+      );
+      scene.add(dome);
+
+      // Seabed with metre grid
+      const seabed = new THREE.Mesh(new THREE.PlaneGeometry(90, 90).rotateX(-Math.PI / 2), makeUwMat(0xd2bd8f, 1));
+      seabed.position.set(0, 0, -25);
+      scene.add(seabed);
+
+      // Painted depth-marker pillars (red / yellow / green / blue bands) receding from near to far
+      const bandMats = [0xe11d2e, 0xfacc15, 0x22c55e, 0x2563eb].map((c) => makeUwMat(c, 0));
+      const capMat = makeUwMat(0xf1f5f9, 0);
+      const bandGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.9, 22);
+      const capGeo = new THREE.CylinderGeometry(0.5, 0.5, 0.18, 22);
+      const pillarZs = [1, -3, -7, -9, -16, -21, -27];
+      pillarZs.forEach((z, i) => {
+        const x = i % 2 === 0 ? -3.2 : 3.2;
+        bandMats.forEach((mat, b) => {
+          const m = new THREE.Mesh(bandGeo, mat);
+          m.position.set(x, 0.45 + b * 0.9, z);
+          scene.add(m);
+        });
+        const cap = new THREE.Mesh(capGeo, capMat);
+        cap.position.set(x, 3.69, z);
+        scene.add(cap);
+      });
+
+      // Stone archway
+      const stoneMat = makeUwMat(0xb4a487, 0);
+      const archZ = -12;
+      for (const sx of [-3.4, 3.4]) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.8, 3.0, 20), stoneMat);
+        col.position.set(sx, 1.5, archZ);
+        scene.add(col);
+      }
+      const arch = new THREE.Mesh(new THREE.TorusGeometry(3.4, 0.7, 14, 36, Math.PI), stoneMat);
+      arch.position.set(0, 3.0, archZ);
+      scene.add(arch);
+
+      // Coral clumps (reds / oranges / pinks)
+      const coralColors = [0xdc2626, 0xf97316, 0xdb2777, 0xea580c, 0xbe185d];
+      const coralMats = coralColors.map((c) => makeUwMat(c, 0));
+      const rndC = mulberry32(512);
+      const coralGeo = new THREE.IcosahedronGeometry(0.6, 1);
+      for (let i = 0; i < 16; i++) {
+        const m = new THREE.Mesh(coralGeo, coralMats[i % coralMats.length]);
+        const z = 2 - rndC() * 24;
+        m.position.set((rndC() - 0.5) * 11, 0.25, z);
+        m.scale.set(0.7 + rndC() * 0.9, 0.5 + rndC() * 0.9, 0.7 + rndC() * 0.9);
+        scene.add(m);
+      }
+
+      // Suspended particulate
+      const pCount = 700;
+      const pPos = new Float32Array(pCount * 3);
+      const rndP = mulberry32(900);
+      for (let i = 0; i < pCount; i++) {
+        pPos[i * 3] = (rndP() - 0.5) * 22;
+        pPos[i * 3 + 1] = rndP() * 6.5;
+        pPos[i * 3 + 2] = 6 - rndP() * 36;
+      }
+      const pGeo = new THREE.BufferGeometry();
+      pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+      const pMat = new THREE.PointsMaterial({ color: 0xaee9f5, size: 0.07, transparent: true, opacity: 0.5, depthWrite: false, blending: THREE.AdditiveBlending });
+      const particles = new THREE.Points(pGeo, pMat);
+      scene.add(particles);
+
+      // X-Ray overlay: spectral transmittance curves + depth-fog gradient
+      overlayScene = new THREE.Scene();
+      const panel = createCanvasPanel(1.3, 0.8, 650, 400);
+      panel.mesh.visible = false;
+      overlayScene.add(panel.mesh);
+      layoutOverlay = (aspect) => panel.mesh.position.set(aspect - 0.76, -0.5, 0);
+      let lastKey = '';
+      const drawPanel = (turb: number, scatter: number, on: boolean) => {
+        const ctx = panel.ctx;
+        if (!ctx) return;
+        const W = 650;
+        const H = 400;
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = 'rgba(5,5,8,0.9)';
+        ctx.fillRect(0, 0, W, H);
+        ctx.strokeStyle = '#0EA5E9';
+        ctx.lineWidth = 5;
+        ctx.strokeRect(3, 3, W - 6, H - 6);
+        ctx.fillStyle = '#0EA5E9';
+        ctx.font = 'bold 24px ui-monospace, Menlo, monospace';
+        ctx.fillText('T(d) = exp(-σ·d)  BEER–LAMBERT', 20, 36);
+        const x0 = 60;
+        const x1 = 620;
+        const y0 = 70;
+        const y1 = 290;
+        const maxD = 30;
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 1;
+        ctx.font = '16px ui-monospace, Menlo, monospace';
+        ctx.fillStyle = '#94a3b8';
+        for (let g = 0; g <= 4; g++) {
+          const gy = y1 - (g / 4) * (y1 - y0);
+          ctx.beginPath();
+          ctx.moveTo(x0, gy);
+          ctx.lineTo(x1, gy);
+          ctx.stroke();
+          ctx.fillText((g / 4).toFixed(2), 8, gy + 5);
+        }
+        for (let g = 0; g <= 6; g++) {
+          const gx = x0 + (g / 6) * (x1 - x0);
+          ctx.fillText(`${g * 5}m`, gx - 12, y1 + 22);
+        }
+        const chans: Array<[string, string, number]> = [['R', '#ef4444', SIG.x], ['G', '#22c55e', SIG.y], ['B', '#3b82f6', SIG.z]];
+        for (const [name, color, sg] of chans) {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          for (let i = 0; i <= 120; i++) {
+            const d = (i / 120) * maxD;
+            const T = on ? Math.exp(-d * sg * turb) : 1;
+            const px = x0 + (i / 120) * (x1 - x0);
+            const py = y1 - T * (y1 - y0);
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+          ctx.fillStyle = color;
+          ctx.font = 'bold 20px ui-monospace, Menlo, monospace';
+          ctx.fillText(name, x1 - 20, on ? y1 - Math.exp(-maxD * sg * turb) * (y1 - y0) - 8 : y0 - 6);
+        }
+        // Depth-fog gradient strip: colour a white target takes on at each distance
+        const grad = ctx.createLinearGradient(x0, 0, x1, 0);
+        for (let i = 0; i <= 12; i++) {
+          const d = (i / 12) * maxD;
+          const T = [Math.exp(-d * SIG.x * turb), Math.exp(-d * SIG.y * turb), Math.exp(-d * SIG.z * turb)];
+          const a = on ? 1 - (T[0] * 0.25 + T[1] * 0.35 + T[2] * 0.4) : 0;
+          const rgb = [0.03, 0.42, 0.58].map((v, c) => (on ? 0.9 * T[c] + v * scatter * a : 0.9));
+          const sr = rgb.map((v) => Math.round(255 * Math.min(1, Math.pow(Math.max(v, 0), 1 / 2.2))));
+          grad.addColorStop(i / 12, `rgb(${sr[0]},${sr[1]},${sr[2]})`);
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(x0, 322, x1 - x0, 34);
+        ctx.fillStyle = '#c9c9d6';
+        ctx.font = '16px ui-monospace, Menlo, monospace';
+        ctx.fillText('DEPTH FOG: white target seen through 0 → 30 m of water', x0, 378);
+        panel.tex.needsUpdate = true;
+      };
+
+      const rndWob = particles.position;
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const turb = p.turbidity ?? 1.1;
+        const scatter = p.scatter ?? 0.8;
+        uwU.uOn.value = on ? 1 : 0;
+        uwU.uTurb.value = turb;
+        uwU.uScatter.value = scatter;
+        uwU.uXray.value = xOn ? 1 : 0;
+        particles.visible = on && !xOn;
+        pMat.opacity = Math.min(0.9, 0.1 + 0.4 * scatter);
+        rndWob.set(Math.sin(t * 0.13) * 0.6, Math.sin(t * 0.21) * 0.3, Math.cos(t * 0.09) * 0.5);
+        panel.mesh.visible = xOn;
+        if (xOn) {
+          const key = `${turb.toFixed(2)}|${scatter.toFixed(2)}|${on}`;
+          if (key !== lastKey) {
+            lastKey = key;
+            drawPanel(turb, scatter, on);
+          }
+        }
+        if (!on) return `Red Extinction ∞ m · Blue Penetration ∞ m · AIR (0.00×)`;
+        const rExt = Math.log(10) / (SIG.x * turb);
+        const bPen = Math.log(10) / (SIG.z * turb);
+        return `Red Extinction ${rExt.toFixed(1)} m · Blue Penetration ${bPen.toFixed(0)} m · Turbidity ${turb.toFixed(2)}×`;
+      };
+    }
+ else if (conceptId === 'shoreline-wetness') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x000000);
+      floorGrid.visible = false;
+      hemi.visible = false;
+      keyLight.visible = false;
+      autoOrbit = false;
+      orbit.theta = Math.PI / 2 + 0.2;
+      orbit.phi = 1.0;
+      placeCamera = makeClampedPlacer(camera, orbit, new THREE.Vector3(0, 0.1, 0.4), 1.0, 1.3);
+      camera.far = 200;
+      camera.updateProjectionMatrix();
+
+      // Beach profile — mirrored in GLSL below
+      const terrainH = (x: number, z: number) =>
+        0.16 * z + 0.03 * Math.sin(1.9 * x + 1.3 * Math.sin(1.3 * z)) + 0.018 * Math.sin(0.7 * z - 0.9 * x) + 0.012 * Math.pow(Math.max(z - 5, 0), 2);
+      const TERRAIN_GLSL = `
+        float terrainH(vec2 p) {
+          return 0.16 * p.y + 0.03 * sin(1.9 * p.x + 1.3 * sin(1.3 * p.y)) + 0.018 * sin(0.7 * p.y - 0.9 * p.x)
+               + 0.012 * pow(max(p.y - 5.0, 0.0), 2.0);
+        }
+      `;
+      const SKY_SHORE = `
+        vec3 skyCol(vec3 d, vec3 sunDir) {
+          float h = clamp(d.y, 0.0, 1.0);
+          vec3 c = mix(vec3(1.0, 0.62, 0.38), vec3(0.22, 0.4, 0.72), pow(h, 0.45));
+          float s = max(dot(d, normalize(sunDir)), 0.0);
+          return c + vec3(1.0, 0.8, 0.5) * (pow(s, 700.0) * 25.0 + pow(s, 24.0) * 0.7 + pow(s, 4.0) * 0.18);
+        }
+      `;
+      const sunDir = new THREE.Vector3(0.15, 0.28, -0.95).normalize();
+      const shoreU = {
+        uWL: { value: 0 },
+        uWetLevel: { value: 0 },
+        uSwash: { value: 0.55 },
+        uGloss: { value: 0.9 },
+        uOn: { value: 1 },
+        uXray: { value: 0 },
+        uTime: { value: 0 },
+        uSunDir: { value: sunDir },
+      };
+      const makeShoreMat = (albedo: number, grain: number) =>
+        new THREE.ShaderMaterial({
+          uniforms: { ...shoreU, uAlbedo: { value: new THREE.Color(albedo) }, uGrain: { value: grain } },
+          vertexShader: `
+            varying vec3 vWP;
+            varying vec3 vN;
+            void main() {
+              vec4 wp = modelMatrix * vec4(position, 1.0);
+              vWP = wp.xyz;
+              vN = normalize(mat3(modelMatrix) * normal);
+              gl_Position = projectionMatrix * viewMatrix * wp;
+            }
+          `,
+          fragmentShader: `
+            uniform float uWL, uWetLevel, uSwash, uGloss, uOn, uXray, uGrain;
+            uniform vec3 uSunDir, uAlbedo;
+            varying vec3 vWP;
+            varying vec3 vN;
+            ${SKY_SHORE}
+            float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+            float vnoise(vec2 p) {
+              vec2 i = floor(p);
+              vec2 f = fract(p);
+              f = f * f * (3.0 - 2.0 * f);
+              return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+            }
+            float ggxD(float ndh, float a) {
+              float a2 = a * a;
+              float d = ndh * ndh * (a2 - 1.0) + 1.0;
+              return a2 / (3.14159265 * d * d);
+            }
+            void main() {
+              float y = vWP.y;
+              float grainN = vnoise(vWP.xz * uGrain) * 0.5 + vnoise(vWP.xz * uGrain * 2.7) * 0.5;
+              vec3 N = normalize(vN + 0.1 * vec3(grainN - 0.5, 0.0, vnoise(vWP.xz * uGrain + 9.0) - 0.5));
+              vec3 V = normalize(cameraPosition - vWP);
+              vec3 L = normalize(uSunDir);
+
+              // Swash band: wet below the recent high-water mark, fading over the swash height above it
+              float above = y - uWetLevel;
+              float wet = (1.0 - smoothstep(0.3 * uSwash, uSwash, above)) * uOn;
+              // Sheen is strongest right at the live waterline (thin water film) and eases off up the slope
+              float sheen = wet * (0.3 + 0.7 * (1.0 - smoothstep(0.0, uSwash * 0.7, y - uWL)));
+              float gl = smoothstep(0.0, 0.9, uGloss);
+              float rough = mix(0.90, 0.08, sheen * gl);
+              vec3 albedo = uAlbedo * (0.82 + 0.36 * grainN);
+              albedo = mix(albedo, albedo * 0.45, wet);
+
+              vec3 H = normalize(L + V);
+              float ndl = max(dot(N, L), 0.0);
+              float ndv = max(dot(N, V), 0.001);
+              float ndh = max(dot(N, H), 0.0);
+              float vdh = max(dot(V, H), 0.0);
+              float a = rough * rough;
+              float k = (rough + 1.0) * (rough + 1.0) / 8.0;
+              float G = (ndl / (ndl * (1.0 - k) + k)) * (ndv / (ndv * (1.0 - k) + k));
+              float F0 = mix(0.03, 0.045, wet);
+              float Fs = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
+              vec3 sunC = vec3(1.0, 0.82, 0.58) * 2.6;
+              vec3 spec = sunC * min(ggxD(ndh, max(a, 0.004)) * G * Fs / (4.0 * ndl * ndv + 0.001), 40.0) * ndl;
+
+              vec3 R = reflect(-V, N);
+              vec3 skyAvg = vec3(0.62, 0.52, 0.52);
+              vec3 refl = mix(skyCol(R, uSunDir), skyAvg, smoothstep(0.1, 0.8, rough));
+              float Fr = F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0);
+              vec3 diff = albedo * (sunC * ndl * 0.55 + vec3(0.30, 0.32, 0.38) + vec3(0.2, 0.12, 0.06) * (N.y * 0.5 + 0.5));
+              vec3 col = diff * mix(1.0, 0.8, wet) + refl * Fr * (1.0 - rough * 0.85) * 0.5 + spec * 0.6;
+
+              gl_FragColor = vec4(col, 1.0);
+              #include <tonemapping_fragment>
+              #include <colorspace_fragment>
+              if (uXray > 0.5) {
+                float hh = y - uWL;
+                float u = clamp(hh / uSwash, 0.0, 1.0);
+                vec3 c = mix(vec3(0.1, 0.95, 0.95), vec3(0.95, 0.62, 0.1), smoothstep(0.08, 0.5, u));
+                c = mix(c, vec3(0.2, 0.19, 0.18), smoothstep(0.5, 1.0, u));
+                c = mix(c, vec3(0.05, 0.25, 0.95), 1.0 - smoothstep(-0.06, 0.0, hh));
+                gl_FragColor = vec4(c, 1.0);
+              }
+            }
+          `,
+        });
+
+      const sandMat = makeShoreMat(0xe6cf9c, 38);
+      const rockMat = makeShoreMat(0x6a6460, 22);
+
+      // Sloping beach mesh
+      const tGeo = new THREE.PlaneGeometry(26, 44, 130, 220).rotateX(-Math.PI / 2);
+      {
+        const pos = tGeo.attributes.position;
+        for (let i = 0; i < pos.count; i++) pos.setY(i, terrainH(pos.getX(i), pos.getZ(i)));
+        tGeo.computeVertexNormals();
+      }
+      scene.add(new THREE.Mesh(tGeo, sandMat));
+
+      // Boulders half-buried around the waterline
+      const rndB = mulberry32(31);
+      const boulderGeo = new THREE.IcosahedronGeometry(1, 3);
+      {
+        const pos = boulderGeo.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i);
+          const y = pos.getY(i);
+          const z = pos.getZ(i);
+          const k = 1 + 0.18 * Math.sin(x * 3.1 + z * 1.7) + 0.12 * Math.sin(y * 4.3 - x * 2.2) + 0.07 * Math.sin(z * 7.1 + y * 5.0);
+          pos.setXYZ(i, x * k, y * k, z * k);
+        }
+        boulderGeo.computeVertexNormals();
+      }
+      const boulderDefs: Array<[number, number, number]> = [
+        [-5.5, -0.8, 0.9],
+        [-7.2, 0.6, 0.65],
+        [5.2, -1.5, 1.0],
+        [6.8, 0.2, 0.7],
+        [-3.4, -2.6, 0.55],
+        [8.4, -1.0, 0.5],
+      ];
+      for (const [bx, bz, br] of boulderDefs) {
+        const m = new THREE.Mesh(boulderGeo, rockMat);
+        m.position.set(bx, terrainH(bx, bz) + br * 0.1, bz);
+        m.scale.set(br * (1.1 + rndB() * 0.3), br * 0.7, br * (0.9 + rndB() * 0.3));
+        m.rotation.y = rndB() * 6;
+        scene.add(m);
+      }
+
+      // Lapping water surface at y = waveHeight(t)
+      const waterMat = new THREE.ShaderMaterial({
+        uniforms: { uTime: shoreU.uTime, uSunDir: shoreU.uSunDir },
+        transparent: true,
+        depthWrite: false,
+        vertexShader: `
+          varying vec3 vWP;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWP = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          uniform vec3 uSunDir;
+          varying vec3 vWP;
+          ${SKY_SHORE}
+          ${TERRAIN_GLSL}
+          void main() {
+            vec2 p = vWP.xz;
+            vec2 s = vec2(0.0);
+            s += vec2(0.2, 0.98) * (0.035 * 1.9 * cos(1.9 * dot(vec2(0.2, 0.98), p) - 1.6 * uTime));
+            s += vec2(-0.5, 0.86) * (0.02 * 3.4 * cos(3.4 * dot(vec2(-0.5, 0.86), p) - 2.3 * uTime));
+            s += vec2(0.9, 0.4) * (0.012 * 6.0 * cos(6.0 * dot(vec2(0.9, 0.4), p) - 3.1 * uTime));
+            vec3 N = normalize(vec3(-s.x, 1.0, -s.y));
+            vec3 V = normalize(cameraPosition - vWP);
+            float depthW = vWP.y - terrainH(p);
+            float F = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+            vec3 R = reflect(-V, N);
+            vec3 shallow = vec3(0.1, 0.42, 0.42);
+            vec3 deep = vec3(0.01, 0.1, 0.2);
+            vec3 body = mix(shallow, deep, 1.0 - exp(-max(depthW, 0.0) * 0.7));
+            vec3 col = mix(body, skyCol(R, uSunDir), F) + pow(max(dot(R, normalize(uSunDir)), 0.0), 350.0) * 4.0;
+            float alpha = mix(clamp(0.2 + depthW * 4.0, 0.0, 0.93), 1.0, smoothstep(2.0, 3.0, depthW));
+            gl_FragColor = vec4(col, alpha);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `,
+      });
+      const water = new THREE.Mesh(new THREE.PlaneGeometry(60, 80).rotateX(-Math.PI / 2), waterMat);
+      water.position.z = -30;
+      water.renderOrder = 5;
+      scene.add(water);
+
+      const dome = createSkyDome(
+        { uSunDir: shoreU.uSunDir },
+        `
+          uniform vec3 uSunDir;
+          varying vec3 vDir;
+          ${SKY_SHORE}
+          void main() {
+            gl_FragColor = vec4(skyCol(normalize(vDir), uSunDir), 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `
+      );
+      scene.add(dome);
+
+      // X-Ray legend
+      overlayScene = new THREE.Scene();
+      const legend = createCanvasPanel(1.25, 0.46, 625, 230);
+      legend.mesh.visible = false;
+      overlayScene.add(legend.mesh);
+      layoutOverlay = (aspect) => legend.mesh.position.set(aspect - 0.72, -0.72, 0);
+      {
+        const ctx = legend.ctx;
+        if (ctx) {
+          ctx.fillStyle = 'rgba(5,5,8,0.9)';
+          ctx.fillRect(0, 0, 625, 230);
+          ctx.strokeStyle = '#0EA5E9';
+          ctx.lineWidth = 5;
+          ctx.strokeRect(3, 3, 619, 224);
+          ctx.fillStyle = '#0EA5E9';
+          ctx.font = 'bold 24px ui-monospace, Menlo, monospace';
+          ctx.fillText('HEIGHT ABOVE WATERLINE', 20, 38);
+          const grad = ctx.createLinearGradient(30, 0, 595, 0);
+          grad.addColorStop(0, '#0d40f2');
+          grad.addColorStop(0.25, '#0d40f2');
+          grad.addColorStop(0.36, '#1af2f2');
+          grad.addColorStop(0.58, '#f29e1a');
+          grad.addColorStop(0.8, '#333130');
+          grad.addColorStop(1, '#333130');
+          ctx.fillStyle = grad;
+          ctx.fillRect(30, 62, 565, 54);
+          ctx.font = '18px ui-monospace, Menlo, monospace';
+          ctx.fillStyle = '#93c5fd';
+          ctx.fillText('SUBMERGED', 30, 148);
+          ctx.fillStyle = '#67e8f9';
+          ctx.fillText('MIRROR WET', 190, 148);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillText('DAMP', 380, 148);
+          ctx.fillStyle = '#a8a29e';
+          ctx.fillText('DRY', 520, 148);
+          ctx.fillStyle = '#c9c9d6';
+          ctx.fillText('y < 0   →   y = swash band height   →   dry slope', 30, 190);
+          legend.tex.needsUpdate = true;
+        }
+      }
+
+      let wetMark = -1;
+      const waveHeight = (t: number) => 0.22 * Math.sin(0.55 * t) + 0.1 * Math.sin(1.13 * t + 1.3) + 0.05 * Math.sin(2.3 * t);
+      updateScene = (t, dt) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const swash = p.swash ?? 0.55;
+        const gloss = (p.gloss ?? 90) / 100;
+        const wl = waveHeight(t);
+        if (wetMark < -0.9) wetMark = wl;
+        // Wet mark = recent run-up high-water level, drying slowly as the sand dries
+        wetMark = Math.max(wl, wetMark - 0.06 * dt);
+        water.position.y = wl;
+        shoreU.uWL.value = wl;
+        shoreU.uWetLevel.value = wetMark;
+        shoreU.uSwash.value = swash;
+        shoreU.uGloss.value = gloss;
+        shoreU.uOn.value = on ? 1 : 0;
+        shoreU.uXray.value = xOn ? 1 : 0;
+        shoreU.uTime.value = t;
+        water.visible = !xOn;
+        legend.mesh.visible = xOn;
+        const gl = Math.min(1, Math.max(0, gloss / 0.9));
+        const sm = gl * gl * (3 - 2 * gl);
+        const wetRough = 0.9 + (0.08 - 0.9) * sm;
+        return `Swash Height ${swash.toFixed(2)} m · Wet Roughness ${on ? wetRough.toFixed(2) : '0.90'} · Albedo Darkening ${on ? '−50%' : '0%'}`;
       };
     }
 
