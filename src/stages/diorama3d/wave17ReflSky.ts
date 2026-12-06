@@ -43,7 +43,7 @@ function ownLighting(ctx: Diorama3DSceneContext) {
 }
 
 const FS_VERT = /* glsl */ `
-varying vec2 vUv;
+out vec2 vUv;
 void main() {
   vUv = uv;
   gl_Position = vec4(position.xy, 0.0, 1.0);
@@ -56,7 +56,9 @@ uniform mat4 uCamWorld;
 uniform mat4 uProjInv;
 uniform mat4 uViewProj;
 uniform float uTime;
-varying vec2 vUv;
+in vec2 vUv;
+layout(location = 0) out vec4 _fragColor;
+#define gl_FragColor _fragColor
 
 #define PI 3.14159265
 

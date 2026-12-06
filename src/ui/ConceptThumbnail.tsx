@@ -3169,6 +3169,200 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <polygon points="46,34 96,16 62,56" fill="#22c55e" opacity="0.75" stroke="#131318" strokeWidth="1.4" />
         </svg>
       )}
+
+      {/* Wave 18 · Final 19 World 03 Concepts (309/309 — 100%!) */}
+      {conceptId === 'restir-di-gi' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[42, 68, 94, 120, 146, 172].map((x, i) => (
+            <circle key={i} cx={x} cy={20 + (i % 2) * 10} r={i === 2 ? 6.5 : 3.5} fill={i === 2 ? accent : '#38bdf8'} opacity={i === 2 ? 1 : 0.45} />
+          ))}
+          <line x1="94" y1="20" x2="110" y2="54" stroke={accent} strokeWidth="2.2" />
+          <circle cx="110" cy="54" r="5" fill="#ffffff" stroke={accent} strokeWidth="1.6" />
+        </svg>
+      )}
+
+      {conceptId === 'importance-sampling' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 52 54 A 58 44 0 0 1 168 54" fill="none" stroke="#3a3a4a" strokeWidth="1.4" strokeDasharray="3 3" />
+          <polygon points="110,54 134,14 160,26" fill={accent} opacity="0.28" stroke={accent} strokeWidth="1.6" />
+          {[0, 1, 2, 3, 4].map((i) => (
+            <line key={i} x1="110" y1="54" x2={132 + i * 6} y2={16 + i * 3} stroke={accent} strokeWidth="1.4" />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'next-event-estimation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="98" y="10" width="24" height="6" fill="#ffffff" />
+          <line x1="56" y1="54" x2="110" y2="16" stroke={accent} strokeWidth="2" />
+          <line x1="110" y1="54" x2="110" y2="16" stroke={accent} strokeWidth="2" />
+          <line x1="164" y1="54" x2="110" y2="16" stroke={accent} strokeWidth="2" />
+          <line x1="36" y1="54" x2="184" y2="54" stroke="#3a3a4a" strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'russian-roulette' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polyline points="30,52 68,22 106,52 144,24" fill="none" stroke={accent} strokeWidth="2.2" />
+          <line x1="144" y1="24" x2="184" y2="52" stroke="#ef4444" strokeWidth="1.6" strokeDasharray="3 3" />
+          <circle cx="144" cy="24" r="5" fill="#ef4444" stroke="#ffffff" strokeWidth="1.4" />
+        </svg>
+      )}
+
+      {conceptId === 'light-probes-reflection-probes' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="30" y="14" width="76" height="44" fill="#f59e0b" opacity="0.16" stroke="#f59e0b" strokeWidth="1.4" />
+          <rect x="114" y="14" width="76" height="44" fill="#38bdf8" opacity="0.16" stroke="#38bdf8" strokeWidth="1.4" />
+          <circle cx="68" cy="36" r="10" fill="#f59e0b" stroke="#ffffff" strokeWidth="1.4" />
+          <circle cx="152" cy="36" r="10" fill="#38bdf8" stroke="#ffffff" strokeWidth="1.4" />
+        </svg>
+      )}
+
+      {conceptId === 'photometric-lights-ies-profiles' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[58, 110, 162].map((x, i) => (
+            <g key={i}>
+              <rect x={x - 10} y="10" width="20" height="5" fill="#ffffff" />
+              <path d={`M ${x} 16 C ${x - 24} 36, ${x - 18} 58, ${x} 52 C ${x + 18} 58, ${x + 24} 36, ${x} 16 Z`} fill={accent} opacity="0.32" stroke={accent} strokeWidth="1.4" />
+            </g>
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'light-clustering-tiled-lighting' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5].map((c) =>
+            [0, 1, 2].map((r) => {
+              const heat = (c === 2 || c === 3) && r === 1 ? '#ef4444' : c === 1 || c === 4 ? '#f59e0b' : '#22c55e';
+              return (
+                <rect key={`${c}-${r}`} x={38 + c * 24} y={14 + r * 15} width="22" height="13" fill={heat} opacity="0.55" stroke="#131318" strokeWidth="1" />
+              );
+            })
+          )}
+        </svg>
+      )}
+
+      {conceptId === 'physically-based-sun-and-sky-intensity' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="14" width="84" height="44" fill={accent} opacity="0.28" stroke={accent} strokeWidth="1.4" />
+          <circle cx="56" cy="28" r="9" fill="#ffffff" />
+          <rect x="116" y="14" width="76" height="44" fill="#131318" stroke="#3a3a4a" strokeWidth="1.4" />
+          <circle cx="154" cy="36" r="4" fill="#f59e0b" />
+        </svg>
+      )}
+
+      {conceptId === 'mesh-shaders' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="40,52 76,16 112,52" fill={accent} opacity="0.7" stroke="#ffffff" strokeWidth="1.2" />
+          <polygon points="76,16 144,16 112,52" fill="#38bdf8" opacity="0.7" stroke="#ffffff" strokeWidth="1.2" />
+          <polygon points="144,16 180,52 112,52" fill="none" stroke="#ef4444" strokeWidth="1.4" strokeDasharray="3 2" />
+        </svg>
+      )}
+
+      {conceptId === 'alpha-to-coverage' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3].map((c) =>
+            [0, 1].map((r) => (
+              <rect key={`l-${c}-${r}`} x={34 + c * 18} y={18 + r * 18} width="16" height="16" fill={c + r < 3 ? '#9896a0' : '#131318'} stroke="#3a3a4a" strokeWidth="1" />
+            ))
+          )}
+          {[0, 1, 2, 3].map((c) =>
+            [0, 1].map((r) => (
+              <rect key={`r-${c}-${r}`} x={118 + c * 18} y={18 + r * 18} width="16" height="16" fill={accent} opacity={Math.max(0.15, 1 - (c + r) * 0.22)} stroke={accent} strokeWidth="1" />
+            ))
+          )}
+        </svg>
+      )}
+
+      {conceptId === 'order-independent-transparency' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="88" cy="36" r="20" fill="#ec4899" opacity="0.48" stroke="#ec4899" strokeWidth="1.6" />
+          <circle cx="110" cy="36" r="20" fill={accent} opacity="0.48" stroke={accent} strokeWidth="1.6" />
+          <circle cx="132" cy="36" r="20" fill="#38bdf8" opacity="0.48" stroke="#38bdf8" strokeWidth="1.6" />
+        </svg>
+      )}
+
+      {conceptId === 'hair-and-fur-strands' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5, 6].map((i) => (
+            <path key={i} d={`M ${44 + i * 20} 58 Q ${56 + i * 20} 34, ${68 + i * 20} 14`} fill="none" stroke={i % 2 === 0 ? accent : '#f4f2ee'} strokeWidth="2.2" opacity={0.55 + (i % 3) * 0.15} />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'skinning-blend-shapes' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 42 52 Q 96 52 118 32 T 174 18" fill="none" stroke={accent} strokeWidth="14" opacity="0.28" strokeLinecap="round" />
+          <polyline points="42,52 108,42 174,18" fill="none" stroke="#ffffff" strokeWidth="2.4" />
+          <circle cx="42" cy="52" r="4" fill={accent} />
+          <circle cx="108" cy="42" r="4.5" fill="#22c55e" />
+          <circle cx="174" cy="18" r="4" fill={accent} />
+        </svg>
+      )}
+
+      {conceptId === 'procedural-scattering' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[
+            [52, 26],
+            [88, 44],
+            [116, 22],
+            [148, 46],
+            [172, 24],
+            [68, 52],
+          ].map(([cx, cy], i) => (
+            <g key={i}>
+              <circle cx={cx} cy={cy} r="11" fill="none" stroke={accent} strokeWidth="1" opacity="0.4" strokeDasharray="2 2" />
+              <circle cx={cx} cy={cy} r="3.5" fill={accent} />
+            </g>
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'biome-ecotope-rules' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="24,58 70,34 110,14 156,36 196,58" fill="#22c55e" opacity="0.55" />
+          <polygon points="78,30 110,14 142,30" fill="#f4f2ee" opacity="0.88" />
+          <rect x="24" y="50" width="172" height="8" fill="#f59e0b" opacity="0.65" />
+        </svg>
+      )}
+
+      {conceptId === 'tree-growth-models-space-colonization-l-systems' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="110" y1="60" x2="110" y2="34" stroke="#a16207" strokeWidth="4" />
+          <line x1="110" y1="36" x2="84" y2="20" stroke={accent} strokeWidth="2.4" />
+          <line x1="110" y1="36" x2="136" y2="20" stroke={accent} strokeWidth="2.4" />
+          <line x1="84" y1="20" x2="68" y2="12" stroke={accent} strokeWidth="1.6" />
+          <line x1="84" y1="20" x2="94" y2="10" stroke={accent} strokeWidth="1.6" />
+          <line x1="136" y1="20" x2="126" y2="10" stroke={accent} strokeWidth="1.6" />
+          <line x1="136" y1="20" x2="152" y2="12" stroke={accent} strokeWidth="1.6" />
+        </svg>
+      )}
+
+      {conceptId === 'leaf-litter' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="28" y1="54" x2="192" y2="54" stroke="#3a3a4a" strokeWidth="2" />
+          {[46, 62, 78, 94, 112, 126, 144, 162, 176].map((x, i) => (
+            <ellipse key={i} cx={x} cy={46 - (i % 3) * 5} rx="7" ry="3" fill={i % 2 === 0 ? '#f59e0b' : accent} opacity="0.82" transform={`rotate(${(i - 4) * 14} ${x} ${46 - (i % 3) * 5})`} />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'terrain-blending-objects-into-ground' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="44" width="164" height="16" fill={accent} opacity="0.45" />
+          <polygon points="74,48 92,16 132,16 148,48" fill="#64748b" stroke="#94a3b8" strokeWidth="1.4" />
+          <rect x="72" y="38" width="78" height="12" fill={accent} opacity="0.7" />
+        </svg>
+      )}
+
+      {conceptId === 'erosion-hydrology' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="24,58 76,20 116,32 152,16 196,58" fill="#23222b" stroke="#3a3a4a" strokeWidth="1.4" />
+          <path d="M 76 20 Q 94 38 112 58" fill="none" stroke="#38bdf8" strokeWidth="2.4" />
+          <path d="M 152 16 Q 134 38 112 58" fill="none" stroke="#38bdf8" strokeWidth="2.4" />
+          <path d="M 116 32 L 112 58" fill="none" stroke={accent} strokeWidth="1.8" />
+        </svg>
+      )}
     </div>
   );
 };

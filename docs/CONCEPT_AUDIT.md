@@ -264,6 +264,25 @@ Status legend:
 | 288 | `scanned-photogrammetry-materials` | Photogrammetry Materials | `Pending` | Added in Wave 17 (completes Materials!) |
 | 289 | `material-layering-blending` | Material Layering & Blending | `Pending` | Added in Wave 17 (completes Materials!) |
 | 290 | `virtualized-geometry-meshlets` | Meshlets & Virtualized Geo | `Pending` | Added in Wave 17 |
+| 291 | `restir-di-gi` | ReSTIR DI / GI | `Pending` | Added in Wave 18 |
+| 292 | `importance-sampling` | Importance Sampling | `Pending` | Added in Wave 18 |
+| 293 | `next-event-estimation` | Next-Event Estimation | `Pending` | Added in Wave 18 |
+| 294 | `russian-roulette` | Russian Roulette | `Pending` | Added in Wave 18 |
+| 295 | `light-probes-reflection-probes` | Light & Reflection Probes | `Pending` | Added in Wave 18 (completes Light!) |
+| 296 | `photometric-lights-ies-profiles` | IES Photometric Lights | `Pending` | Added in Wave 18 (completes Light!) |
+| 297 | `light-clustering-tiled-lighting` | Clustered / Tiled Lighting | `Pending` | Added in Wave 18 (completes Light!) |
+| 298 | `physically-based-sun-and-sky-intensity` | Physical Sun & Sky (Lux) | `Pending` | Added in Wave 18 (completes Light!) |
+| 299 | `mesh-shaders` | Mesh Shaders | `Pending` | Added in Wave 18 (completes Geometry!) |
+| 300 | `alpha-to-coverage` | Alpha-to-Coverage | `Pending` | Added in Wave 18 (completes Geometry!) |
+| 301 | `order-independent-transparency` | Order-Independent Transparency | `Pending` | Added in Wave 18 (completes Geometry!) |
+| 302 | `hair-and-fur-strands` | Hair & Fur Strands | `Pending` | Added in Wave 18 (completes Geometry!) |
+| 303 | `skinning-blend-shapes` | Skinning & Blend Shapes | `Pending` | Added in Wave 18 (completes Geometry!) |
+| 304 | `procedural-scattering` | Procedural Scattering | `Pending` | Added in Wave 18 (completes Nature & 309/309!) |
+| 305 | `biome-ecotope-rules` | Biome & Ecotope Rules | `Pending` | Added in Wave 18 (completes Nature & 309/309!) |
+| 306 | `tree-growth-models-space-colonization-l-systems` | Tree Growth (L-Systems) | `Pending` | Added in Wave 18 (completes Nature & 309/309!) |
+| 307 | `leaf-litter` | Leaf Litter & Detritus | `Pending` | Added in Wave 18 (completes Nature & 309/309!) |
+| 308 | `terrain-blending-objects-into-ground` | Terrain Blending | `Pending` | Added in Wave 18 (completes Nature & 309/309!) |
+| 309 | `erosion-hydrology` | Erosion & Hydrology | `Pending` | Added in Wave 18 (completes Nature & 309/309!) |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 

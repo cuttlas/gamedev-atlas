@@ -494,7 +494,7 @@ function setupMultiBounce(ctx: Diorama3DSceneContext): Diorama3DSceneHooks {
 /* ═══════════════════════ 3. PATH TRACING (progressive GLSL) ═══════════════════════ */
 
 const PT_VERT = /* glsl */ `
-varying vec2 vUv;
+out vec2 vUv;
 void main() {
   vUv = uv;
   gl_Position = vec4(position.xy, 0.0, 1.0);
@@ -504,6 +504,8 @@ void main() {
 const PT_FRAG = /* glsl */ `
 precision highp float;
 precision highp sampler2D;
+layout(location = 0) out vec4 _fragColor;
+#define gl_FragColor _fragColor
 uniform sampler2D tPrev;
 uniform vec2 uRes;
 uniform mat4 uCamWorld;
@@ -695,7 +697,9 @@ uniform sampler2D tAcc;
 uniform float uXray;
 uniform float uCount;
 uniform float uExposure;
-varying vec2 vUv;
+in vec2 vUv;
+layout(location = 0) out vec4 _fragColor;
+#define gl_FragColor _fragColor
 vec3 aces(vec3 x) {
   x *= 0.6;
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);

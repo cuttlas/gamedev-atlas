@@ -7,6 +7,10 @@ import { WAVE17_LIGHT_A_CONCEPTS } from './wave17LightA';
 import { WAVE17_REFL_SKY_CONCEPTS } from './wave17ReflSky';
 import { WAVE17_CAMERA_CONCEPTS } from './wave17Camera';
 import { WAVE17_MAT_GEO_CONCEPTS } from './wave17MatGeo';
+import { WAVE18_LIGHT_B_CONCEPTS } from './wave18LightB';
+import { WAVE18_LIGHT_C_CONCEPTS } from './wave18LightC';
+import { WAVE18_GEOMETRY_CONCEPTS } from './wave18Geometry';
+import { WAVE18_NATURE_CONCEPTS } from './wave18Nature';
 
 export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
   {
@@ -2266,6 +2270,10 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
   ...WAVE17_REFL_SKY_CONCEPTS,
   ...WAVE17_CAMERA_CONCEPTS,
   ...WAVE17_MAT_GEO_CONCEPTS,
+  ...WAVE18_LIGHT_B_CONCEPTS,
+  ...WAVE18_LIGHT_C_CONCEPTS,
+  ...WAVE18_GEOMETRY_CONCEPTS,
+  ...WAVE18_NATURE_CONCEPTS,
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(
