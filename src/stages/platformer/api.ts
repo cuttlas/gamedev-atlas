@@ -1636,6 +1636,182 @@ export interface Particle {
   color: string;
 }
 
+// ───────────────────────── Wave 12 study scenes ─────────────────────────
+
+// ── Systemic design: the elemental chemistry room ──
+
+export const SYS_FLOOR_Y = 420;
+export const SYS_WORLD_W = 1160;
+export const SYS_COIL = { x: 230, y: 326, w: 40, h: 94 };
+export const SYS_PUDDLE = { x: 420, y: 408, w: 120, h: 12 };
+export const SYS_RECEIVER = { x: 566, y: 360, w: 22, h: 60 };
+export const SYS_GATE_HOME = { x: 700, y: 0, w: 26, h: 420 };
+export const SYS_GOAL = { x: 880, y: 340, w: 200, h: 80 };
+export const SYS_CRATE_SIZE = 38;
+export const SYS_CRATE_START_X = 120;
+export const SYS_CRATE_MAX_X = SYS_GATE_HOME.x - SYS_CRATE_SIZE - 4;
+export const SYS_FRICTION = 1100;
+
+export type SysNode = 'coil' | 'crate' | 'puddle' | 'receiver';
+export const SYS_NODES: SysNode[] = ['coil', 'crate', 'puddle', 'receiver'];
+
+export interface SystemicEdge {
+  a: SysNode;
+  b: SysNode;
+}
+
+export interface SystemicState {
+  on: boolean;
+  /** Conductivity range (px of edge-to-edge gap a charge can jump). */
+  range: number;
+  crateX: number;
+  crateVx: number;
+  crateFlash: number;
+  powered: Record<SysNode, boolean>;
+  edges: SystemicEdge[];
+  /** 0..1 visual lift of the gate (collision flips once ≥ 0.5). */
+  gateAmt: number;
+  gateOpen: boolean;
+  zapCooldown: number;
+  zapFlash: number;
+  goals: number;
+  inGoal: boolean;
+  pushes: number;
+}
+
+// ── Sandbox toybox: the physics playpen ──
+
+export const TOY_FLOOR_Y = 420;
+export const TOY_WORLD_W = 1500;
+export const TOY_TRAMP = { x: 250, y: 410, w: 120, h: 10 };
+export const TOY_BUMPER = { x: 1000, y: 396, w: 74, h: 24 };
+export const TOY_CHIME = { x: 1240, y: 150, r: 26 };
+export const TOY_CRATE = 38;
+
+export interface ToyBody {
+  id: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  vx: number;
+  vy: number;
+  squash: number;
+  flash: number;
+}
+
+export interface ToyboxState {
+  on: boolean;
+  /** Elasticity / chaos multiplier (0.5 .. 1.8). */
+  k: number;
+  bodies: ToyBody[];
+  trampSquash: number;
+  bumperSquash: number;
+  chimeSwing: number;
+  chimeRing: number;
+  triggered: number;
+  trampHits: number;
+  bumperHits: number;
+  chimeHits: number;
+  crateHits: number;
+  /** Per-toy cooldown (s) so one overlap fires once. */
+  trampCd: number;
+  bumperCd: number;
+  chimeCd: number;
+  lastEvent: string;
+  eventFlash: number;
+}
+
+// ── Environmental storytelling: the ruined sanctuary ──
+
+export const STORY_FLOOR_Y = 420;
+export const STORY_WORLD_W = 2700;
+export interface StoryBeat {
+  id: number;
+  name: string;
+  x: number;
+  y: number;
+  /** Half-width (px) of the "walked past" discovery zone. */
+  reach: number;
+}
+export const STORY_BEATS: StoryBeat[] = [
+  { id: 1, name: 'CRACKED ARCHWAY', x: 270, y: 300, reach: 170 },
+  { id: 2, name: 'SCORCH & SHIELD', x: 700, y: 392, reach: 170 },
+  { id: 3, name: 'TOPPLED GUARDIAN', x: 1290, y: 360, reach: 210 },
+  { id: 4, name: 'SHATTERED CORE', x: 1900, y: 370, reach: 170 },
+  { id: 5, name: 'LONE BANNER', x: 2420, y: 290, reach: 190 },
+];
+
+export interface StoryState {
+  on: boolean;
+  /** 0..1 slider value. */
+  detail: number;
+  seen: boolean[];
+  /** 0..1 pulse per beat when it is first discovered. */
+  pulse: number[];
+  seenCount: number;
+}
+
+// ── Ambient life: the terraced courtyard ──
+
+export const AMB_FLOOR_Y = 420;
+export const AMB_WORLD_W = 2300;
+export const AMB_STARTLE_R = 118;
+export const AMB_MAX_BIRDS = 16;
+export const AMB_MAX_FLIES = 80;
+export const AMB_MAX_FAR = 12;
+export const AMB_LANTERN_L = 72;
+
+export type BirdMode = 'perched' | 'flee' | 'return';
+export interface AmbientBird {
+  id: number;
+  /** Perch slot (feet position). */
+  px: number;
+  py: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  mode: BirdMode;
+  timer: number;
+  dir: 1 | -1;
+  flap: number;
+}
+export interface AmbientFly {
+  id: number;
+  hx: number;
+  hy: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  phase: number;
+}
+export interface AmbientLantern {
+  id: number;
+  /** Rope anchor. */
+  ax: number;
+  ay: number;
+  theta: number;
+  omega: number;
+}
+
+export interface AmbientState {
+  on: boolean;
+  /** Life density multiplier (0 .. 2). */
+  density: number;
+  birds: AmbientBird[];
+  flies: AmbientFly[];
+  lanterns: AmbientLantern[];
+  /** Active counts at the current density. */
+  nBirds: number;
+  nFlies: number;
+  nFar: number;
+  startled: number;
+  swaying: number;
+  totalStartles: number;
+}
+
 export interface PlayerState {
   x: number;
   y: number;
@@ -1765,6 +1941,14 @@ export interface WorldSnapshot {
   turn: TurnState | null;
   /** Four-stage gauntlet state (Difficulty Pacing scene), else null. */
   pacing: PacingState | null;
+  /** Elemental chemistry room state (Systemic Design scene), else null. */
+  systemic: SystemicState | null;
+  /** Physics playpen state (Sandbox Toybox scene), else null. */
+  toybox: ToyboxState | null;
+  /** Ruined sanctuary state (Environmental Storytelling scene), else null. */
+  story: StoryState | null;
+  /** Terraced courtyard state (Ambient Life scene), else null. */
+  ambient: AmbientState | null;
 }
 
 /** Everything a concept needs to re-integrate horizontal velocity for one fixed tick. */

@@ -1438,6 +1438,151 @@ export const BUILT_UINET_CONCEPTS: UiNetConceptModule[] = [
         'Harden the multiplayer server: keep it authoritative, cull entities the player cannot see before serialising snapshots, validate inputs against physical limits (max aim angular velocity, fire rate, movement speed) with a scored anomaly threshold, and attach an HMAC-signed incrementing sequence nonce to every client packet to reject replays.',
     },
   },
+  {
+    id: 'fixed-timestep',
+    shortName: 'Fixed Timestep',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'fps',
+        label: 'Simulated FPS',
+        min: 15,
+        max: 120,
+        step: 1,
+        defaultValue: 24,
+        unit: 'FPS',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: at 24 FPS the live jumper lands on a visibly different arc than the 60 Hz ghost, and a 180 ms lag spike lets it tunnel straight through the floor. ON: the live jumper sits exactly on the ghost at every frame rate and a lag spike just costs a few catch-up steps.',
+      whyItWorks:
+        'Integrating physics with the raw frame delta makes the result depend on frame rate: semi-implicit Euler has a different error per step size, and one huge dt moves the body further than the floor is thick. A fixed-timestep accumulator adds frame time into a bucket and drains it in exact 1/60 s steps (with a clamped max frame time to avoid the spiral of death), then renders with alpha = acc / FIXED_DT so motion stays smooth between steps.',
+      tryThis:
+        'Drop Simulated FPS to 15–24 with the concept OFF and watch the peak height drift, then press TRIGGER 180ms LAG SPIKE to see the ball clip through the floor. Turn the concept ON and repeat: drift stays at 0 px. Enable X-Ray to watch the accumulator bucket fill and drain.',
+      examples: ['Unity FixedUpdate', 'Box2D / Bullet step loops', 'Quake III and Source engine simulation', 'Gaffer On Games "Fix Your Timestep"'],
+      promptTip:
+        'Decouple simulation from rendering: accumulate clamped frame time, run physics in fixed 1/60 s steps while acc >= FIXED_DT, then render with interpolation alpha = acc / FIXED_DT between the previous and current physics states.',
+    },
+  },
+  {
+    id: 'determinism',
+    shortName: 'Determinism',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'entities',
+        label: 'Chaos / Entities',
+        min: 6,
+        max: 24,
+        step: 1,
+        defaultValue: 14,
+        unit: '',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: two peers fed the exact same inputs start identical, then within about two seconds their particles drift apart until the DESYNC banner fires. ON: both screens stay pixel-identical with 0.00 px divergence and matching checksums every tick.',
+      whyItWorks:
+        'Lockstep netcode sends only inputs, so every peer must compute bit-identical state. Unseeded Math.random(), wall-clock reads and unstable iteration order each inject tiny per-peer differences that chaotic collisions amplify. A shared seeded PRNG (Mulberry32), a canonical ID-sorted update order and an integer tick clock remove every hidden input.',
+      tryThis:
+        'Press RESET & REPLAY with the concept OFF and watch Peer B peel away from Peer A. Turn it ON and replay: checksums stay equal. Raise Chaos / Entities to 24 to speed the divergence up when OFF, and enable X-Ray to see both state hashes and the divergence lines.',
+      examples: ['StarCraft / Age of Empires lockstep', 'Factorio multiplayer', 'Fighting-game rollback netcode', 'Replay systems in racing sims'],
+      promptTip:
+        'Make the simulation deterministic: drive it only from (state, input stream, tick number), use a seeded PRNG instance owned by the sim, iterate entities in a stable ID order, never read wall-clock time, and hash the state each tick to detect desyncs early.',
+    },
+  },
+  {
+    id: 'eventual-consistency',
+    shortName: 'Eventual Consist',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'gossip',
+        label: 'Gossip Latency',
+        min: 100,
+        max: 900,
+        step: 20,
+        defaultValue: 380,
+        unit: 'ms',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: write in two regions or cut the network and the three regions settle on three different truths forever. ON: every region accepts writes instantly, and once the partition heals all three silently converge on the same score and flag owner.',
+      whyItWorks:
+        'With replicas that accept writes locally you trade immediate agreement for availability. CRDTs make merging safe: a PN-Counter keeps one monotonic slot per region (merge = per-slot max, value = sum) and an LWW-Register keeps the write with the highest (timestamp, region) pair. Merge is commutative, associative and idempotent, so gossip order, duplication and delay cannot change the final state.',
+      tryThis:
+        'With the concept OFF, press WRITE US and WRITE EU a few times while the partition is toggled and watch the values stay split. Turn it ON and repeat; after you heal the partition the packets fly and the state reads CONVERGED. Raise Gossip Latency to stretch the convergence window and enable X-Ray for version vectors.',
+      examples: ['Amazon Dynamo / DynamoDB', 'Redis CRDT (Active-Active)', 'Riak and Cassandra', 'Guild or leaderboard counters in MMOs'],
+      promptTip:
+        'Model shared game state as CRDTs: use a PN-Counter for scores and an LWW-Register (timestamp + node id tie-break) for ownership, let every region write locally, and gossip full or delta state periodically with a merge that is commutative, associative and idempotent.',
+    },
+  },
+  {
+    id: 'livelock',
+    shortName: 'Livelock',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'tempo',
+        label: 'Retry Tempo',
+        min: 2,
+        max: 12,
+        step: 1,
+        defaultValue: 6,
+        unit: 'Hz',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: two overly polite agents meet in a corridor, both step aside to the same lane on the same tick, collide again and dance forever: CPU activity pegged at 100% while throughput stays at zero. ON: random backoff makes one agent wait longer, symmetry breaks and both pass.',
+      whyItWorks:
+        'Livelock is deadlock with motion: every participant keeps reacting, but a perfectly symmetric deterministic policy means they keep reacting identically. Randomised exponential backoff gives each retry a different, growing wait, so one party almost always acts first and the other sees a clear path. This is how Ethernet CSMA/CD and lock retry loops escape contention.',
+      tryThis:
+        'Press RESET CORRIDOR with the concept OFF and watch Wasted Retries climb while Useful Passes stays at 0. Turn the concept ON and reset: passes start flowing. Raise Retry Tempo to burn more CPU for nothing when OFF, and enable X-Ray to see the backoff timers and the activity vs throughput plot.',
+      examples: ['Ethernet CSMA/CD backoff', 'Optimistic lock and CAS retry loops', 'Matchmaking retry storms', 'Two NPCs blocking each other in a doorway'],
+      promptTip:
+        'Break symmetry in retry logic: on conflict wait a random interval from an exponentially growing window (with jitter and a cap) instead of a fixed or identical delay, and give agents unique priorities or IDs so ties resolve deterministically.',
+    },
+  },
+  {
+    id: 'atomicity',
+    shortName: 'Atomicity',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'delay',
+        label: 'Step Delay',
+        min: 150,
+        max: 600,
+        step: 50,
+        defaultValue: 300,
+        unit: 'ms',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: crash the server mid-trade and the player is left 100g poorer and without their Ore, but with no Relic Sword — value has vanished. ON: the same crash rolls back automatically and the player is exactly where they started, with zero lost items.',
+      whyItWorks:
+        'A trade is three writes that only make sense together. Without a transaction each write is durable on its own, so a crash exposes a half-applied world. A write-ahead log stages the changes and commits them as one unit; if the process dies before COMMIT, recovery discards the staged entries and replays nothing, preserving the conservation-of-value invariant.',
+      tryThis:
+        'With the crash armed (default) and the concept OFF, press EXECUTE TRADE and check Value Integrity. Turn the concept ON and run it again: the WAL shows BEGIN, STAGE 1, STAGE 2, ROLLBACK and your inventory is untouched. Click the crash button to disarm it and see a clean COMMIT. Enable X-Ray for the log and invariant check.',
+      examples: ['Database transactions (ACID)', 'Auction-house and player trading systems', 'Save-game write-to-temp-then-rename', 'Steam / console purchase flows'],
+      promptTip:
+        'Make multi-step state changes atomic: write intent to a transaction log or staging copy, apply all steps against it, commit with a single atomic swap, and on crash or error roll back to the pre-transaction state. Assert that total value is conserved before and after.',
+    },
+  },
 ];
 
 export const BUILT_UINET_MAP = new Map<string, UiNetConceptModule>(

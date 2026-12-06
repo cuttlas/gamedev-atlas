@@ -64,6 +64,10 @@ Status legend:
 | 182 | `adaptive-triggers` | Adaptive Triggers | `Pending` | Added in Wave 11 (completes Game Feel 100%!) |
 | 183 | `turn-rate-sensitivity-curves` | Turn Rate & Sensitivity Curves | `Pending` | Added in Wave 11 (completes Game Feel 100%!) |
 | 184 | `difficulty-curve-pacing` | Difficulty Curve & Pacing | `Pending` | Added in Wave 11 |
+| 194 | `systemic-design` | Systemic Design | `Pending` | Added in Wave 12 |
+| 195 | `sandbox-toybox` | Sandbox Toybox | `Pending` | Added in Wave 12 |
+| 196 | `environmental-storytelling` | Environmental Storytelling | `Pending` | Added in Wave 12 |
+| 197 | `ambient-life` | Ambient Life | `Pending` | Added in Wave 12 |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -116,6 +120,11 @@ Status legend:
 | 186 | `mental-model` | Mental Model | `Pending` | Added in Wave 11 (completes Interface 100%!) |
 | 187 | `localization` | Localization | `Pending` | Added in Wave 11 (completes Interface 100%!) |
 | 188 | `cheat-resistance` | Cheat Resistance | `Pending` | Added in Wave 11 |
+| 198 | `fixed-timestep` | Fixed Timestep | `Pending` | Added in Wave 12 |
+| 199 | `determinism` | Determinism | `Pending` | Added in Wave 12 |
+| 200 | `eventual-consistency` | Eventual Consistency | `Pending` | Added in Wave 12 |
+| 201 | `livelock` | Livelock | `Pending` | Added in Wave 12 |
+| 202 | `atomicity` | Atomicity | `Pending` | Added in Wave 12 |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
@@ -167,6 +176,11 @@ Status legend:
 | 191 | `rain-rain-streaks-splashes` | Rain, Streaks & Splashes | `Pending` | Added in Wave 11 |
 | 192 | `halation` | Film Halation | `Pending` | Added in Wave 11 |
 | 193 | `silhouette-detail` | Silhouette Detail | `Pending` | Added in Wave 11 |
+| 203 | `translucency-transmission` | Translucency & Transmission | `Pending` | Added in Wave 12 |
+| 204 | `texture-bombing-anti-tiling` | Texture Bombing & Anti-Tiling | `Pending` | Added in Wave 12 |
+| 205 | `wetness-puddles` | Wetness & Puddles | `Pending` | Added in Wave 12 |
+| 206 | `contact-shadows` | Contact Shadows | `Pending` | Added in Wave 12 |
+| 207 | `bevelled-edges-edge-wear` | Bevelled Edges & Edge Wear | `Pending` | Added in Wave 12 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 

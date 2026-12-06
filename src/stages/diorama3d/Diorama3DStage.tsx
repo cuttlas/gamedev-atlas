@@ -284,6 +284,36 @@ const SCENE_META: Record<string, { code: string; title: string; hint: string; ac
     hint: 'Drag to look around — OFF is a blobby box, ON adds crest, pauldron, antenna & negative-space gaps (X-Ray: pure black-on-white silhouette test)',
     accent: '#A855F7',
   },
+  'translucency-transmission': {
+    code: 'SCENE · GLASS TRANSMISSION',
+    title: 'CRYSTAL & NEON STUDIO',
+    hint: 'Drag to orbit — ON refracts the checkered wall & neon pillars through real physical glass, OFF is naive alpha wrap that never bends (X-Ray: Fresnel + bend-angle rings)',
+    accent: '#EC4899',
+  },
+  'texture-bombing-anti-tiling': {
+    code: 'SCENE · ANTI-TILING',
+    title: 'ENDLESS STONE COURTYARD',
+    hint: 'Look toward the horizon — OFF repeats the same pebbles in a glaring grid, ON stochastic Voronoi bombing eliminates all repetition (X-Ray: cell borders + rotations)',
+    accent: '#EC4899',
+  },
+  'wetness-puddles': {
+    code: 'SCENE · WET COBBLESTONES',
+    title: 'LAMPLIT RAIN PLAZA',
+    hint: 'Drag to orbit — ON pools water in the low spots as mirror puddles reflecting the lamps, with damp porous stone around them (X-Ray: water / damp / dry masks)',
+    accent: '#EC4899',
+  },
+  'contact-shadows': {
+    code: 'SCENE · CONTACT SHADOWS',
+    title: 'STUDIO TABLETOP DETAIL',
+    hint: 'Orbit in close — OFF leaves coins, bolts and tripod feet floating on shadow-map bias, ON screen-space raymarching pins them down (X-Ray: contact-shadow mask)',
+    accent: '#8B5CF6',
+  },
+  'bevelled-edges-edge-wear': {
+    code: 'SCENE · BEVELS & EDGE WEAR',
+    title: 'ARMOURED CONTAINER & ANVIL',
+    hint: 'Drag to orbit — OFF is razor-sharp 90° boxes with flat paint, ON chamfers every edge and wears it to bare metal that catches the rim lights (X-Ray: edge-wear mask)',
+    accent: '#A855F7',
+  },
   'grass-blades': {
     code: 'SCENE · INSTANCED GRASS',
     title: 'WIND-ORB MEADOW',
@@ -334,6 +364,11 @@ const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
   'rain-rain-streaks-splashes': { radius: 7.5, targetY: 1.8 },
   halation: { radius: 11.5, targetY: 4.3 },
   'silhouette-detail': { radius: 14, targetY: 3.1 },
+  'translucency-transmission': { radius: 9.5, targetY: 2.0 },
+  'texture-bombing-anti-tiling': { radius: 8, targetY: 0.8 },
+  'wetness-puddles': { radius: 11, targetY: 0.9 },
+  'contact-shadows': { radius: 5.4, targetY: 0.3 },
+  'bevelled-edges-edge-wear': { radius: 11, targetY: 1.6 },
 };
 
 const FSQ_VERT = `
@@ -961,6 +996,316 @@ function whiteBalanceMatrix(srcXYZ: number[]): number[] {
 }
 
 /** Twilight sky gradient with a low sun, shared by the sky dome and the ocean's reflection lookup. */
+/**
+ * Procedural, tileable pebble/stone/moss courtyard texture set (albedo + tangent-space normal).
+ * Each tile holds exactly one bright quartz pebble and one rust-red pebble so repetition is obvious.
+ */
+function makeStoneTextures(size: number): { albedo: THREE.DataTexture; normal: THREE.DataTexture; avg: THREE.Color } {
+  const CELLS = 7;
+  const wrapC = (n: number) => ((n % CELLS) + CELLS) % CELLS;
+  const H = new Float32Array(size * size);
+  const rgb = new Float32Array(size * size * 3);
+  let ar = 0;
+  let ag = 0;
+  let ab = 0;
+  for (let j = 0; j < size; j++) {
+    for (let i = 0; i < size; i++) {
+      const u = ((i + 0.5) / size) * CELLS;
+      const v = ((j + 0.5) / size) * CELLS;
+      const ix = Math.floor(u);
+      const iy = Math.floor(v);
+      let f1 = 9;
+      let f2 = 9;
+      let wx1 = 0;
+      let wy1 = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const cx = ix + dx;
+          const cy = iy + dy;
+          const wx = wrapC(cx);
+          const wy = wrapC(cy);
+          const px = cx + 0.15 + 0.7 * hash21(wx, wy);
+          const py = cy + 0.15 + 0.7 * hash21(wx + 37, wy + 91);
+          const dist = Math.hypot(u - px, v - py);
+          if (dist < f1) {
+            f2 = f1;
+            f1 = dist;
+            wx1 = wx;
+            wy1 = wy;
+          } else if (dist < f2) {
+            f2 = dist;
+          }
+        }
+      }
+      const edge = f2 - f1;
+      const r1 = hash21(wx1 + 11, wy1 + 23);
+      const r2 = hash21(wx1 + 71, wy1 + 5);
+      let col: [number, number, number];
+      if (wx1 === 3 && wy1 === 2) col = [248, 247, 240]; // landmark: bright quartz pebble
+      else if (wx1 === 5 && wy1 === 5) col = [176, 70, 38]; // landmark: rust-red pebble
+      else if (r1 < 0.22) col = [52, 56, 64];
+      else if (r1 < 0.5) col = [128, 126, 122];
+      else if (r1 < 0.78) col = [178, 160, 130];
+      else col = [214, 206, 186];
+      const bright = 0.82 + 0.3 * r2;
+      const speck = 1 + (tileNoise((i / size) * 32, (j / size) * 32, 32) - 0.5) * 0.3;
+      const dome = sstepJS(0, 0.2, edge);
+      let r = col[0] * bright * speck;
+      let g = col[1] * bright * speck;
+      let b = col[2] * bright * speck;
+      // Dark mortar + moss in the crevices and moss patches on pebble tops
+      const gap = 1 - sstepJS(0.02, 0.2, edge);
+      const mossPatch = sstepJS(0.6, 0.78, tileNoise((i / size) * 6, (j / size) * 6, 6));
+      const moss = Math.min(1, gap * (0.65 + 0.35 * tileNoise((i / size) * 12, (j / size) * 12, 12)) + mossPatch * 0.55 * dome);
+      r = r * (1 - gap * 0.7) + (62 - r * (1 - gap * 0.7)) * moss;
+      g = g * (1 - gap * 0.7) + (100 - g * (1 - gap * 0.7)) * moss;
+      b = b * (1 - gap * 0.7) + (34 - b * (1 - gap * 0.7)) * moss;
+      const o = j * size + i;
+      H[o] = dome * (0.7 + 0.3 * r2);
+      rgb[o * 3] = r;
+      rgb[o * 3 + 1] = g;
+      rgb[o * 3 + 2] = b;
+      ar += Math.pow(Math.min(255, r) / 255, 2.2);
+      ag += Math.pow(Math.min(255, g) / 255, 2.2);
+      ab += Math.pow(Math.min(255, b) / 255, 2.2);
+    }
+  }
+  const n = size * size;
+  const albedo = makeDataTexture(
+    size,
+    size,
+    (i, j, out) => {
+      const o = (j * size + i) * 3;
+      out[0] = rgb[o];
+      out[1] = rgb[o + 1];
+      out[2] = rgb[o + 2];
+    },
+    THREE.RepeatWrapping
+  );
+  albedo.colorSpace = THREE.SRGBColorSpace;
+  const normal = makeNormalTexture(
+    size,
+    (uu, vv) => H[Math.min(size - 1, Math.floor(vv * size)) * size + Math.min(size - 1, Math.floor(uu * size))],
+    5,
+    THREE.RepeatWrapping
+  );
+  return { albedo, normal, avg: new THREE.Color(ar / n, ag / n, ab / n) };
+}
+
+/**
+ * Chamfered box with a per-vertex curvature / edge-wear mask (`aEdge`): 0 on flat-face interiors,
+ * ≈0.9 on the flat-face rim, 1.0 along the convex bevel crest and corner facets.
+ * Non-indexed so each facet is flat-shaded. userData carries per-triangle area+mask for telemetry.
+ */
+function makeBevelBox(w: number, h: number, d: number, bevel: number, rim: number): THREE.BufferGeometry {
+  const Hh = [w / 2, h / 2, d / 2];
+  const b = Math.min(bevel, Math.min(w, h, d) * 0.3);
+  const e = Math.min(rim, Math.min(w, h, d) / 2 - b - 0.01);
+  const pos: number[] = [];
+  const mask: number[] = [];
+  const areas: number[] = [];
+  const tmask: number[] = [];
+  type V3 = [number, number, number];
+  const tri = (a: V3, bb: V3, c: V3, ma: number, mb: number, mc: number) => {
+    const ux = bb[0] - a[0];
+    const uy = bb[1] - a[1];
+    const uz = bb[2] - a[2];
+    const vx = c[0] - a[0];
+    const vy = c[1] - a[1];
+    const vz = c[2] - a[2];
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    const cx = (a[0] + bb[0] + c[0]) / 3;
+    const cy = (a[1] + bb[1] + c[1]) / 3;
+    const cz = (a[2] + bb[2] + c[2]) / 3;
+    if (nx * cx + ny * cy + nz * cz >= 0) {
+      pos.push(...a, ...bb, ...c);
+      mask.push(ma, mb, mc);
+    } else {
+      pos.push(...a, ...c, ...bb);
+      mask.push(ma, mc, mb);
+    }
+    areas.push(0.5 * Math.hypot(nx, ny, nz));
+    tmask.push((ma + mb + mc) / 3);
+  };
+  const mk = (k: number, kv: number, iAx: number, iv: number, jAx: number, jv: number): V3 => {
+    const p: V3 = [0, 0, 0];
+    p[k] = kv;
+    p[iAx] = iv;
+    p[jAx] = jv;
+    return p;
+  };
+  const RIM = 0.9;
+  // Flat faces: outer rim ring (mask RIM) fading to a flat interior (mask 0)
+  for (let k = 0; k < 3; k++) {
+    const iAx = (k + 1) % 3;
+    const jAx = (k + 2) % 3;
+    for (const s of [-1, 1]) {
+      const kv = s * Hh[k];
+      const oi = Hh[iAx] - b;
+      const oj = Hh[jAx] - b;
+      const ii = Math.max(oi - e, 0.001);
+      const ij = Math.max(oj - e, 0.001);
+      const O = (a: number, c: number) => mk(k, kv, iAx, a * oi, jAx, c * oj);
+      const I = (a: number, c: number) => mk(k, kv, iAx, a * ii, jAx, c * ij);
+      const sides: Array<[[number, number], [number, number]]> = [
+        [[-1, -1], [1, -1]],
+        [[1, -1], [1, 1]],
+        [[1, 1], [-1, 1]],
+        [[-1, 1], [-1, -1]],
+      ];
+      for (const [p0, p1] of sides) {
+        tri(O(p0[0], p0[1]), O(p1[0], p1[1]), I(p1[0], p1[1]), RIM, RIM, 0);
+        tri(O(p0[0], p0[1]), I(p1[0], p1[1]), I(p0[0], p0[1]), RIM, 0, 0);
+      }
+      tri(I(-1, -1), I(1, -1), I(1, 1), 0, 0, 0);
+      tri(I(-1, -1), I(1, 1), I(-1, 1), 0, 0, 0);
+    }
+  }
+  // 12 bevel strips (two facets each, crest mask 1.0 along the middle)
+  for (let k = 0; k < 3; k++) {
+    const iAx = (k + 1) % 3;
+    const jAx = (k + 2) % 3;
+    for (const si of [-1, 1]) {
+      for (const sj of [-1, 1]) {
+        const A = (t: number) => mk(k, t * (Hh[k] - b), iAx, si * Hh[iAx], jAx, sj * (Hh[jAx] - b));
+        const B = (t: number) => mk(k, t * (Hh[k] - b), iAx, si * (Hh[iAx] - b), jAx, sj * Hh[jAx]);
+        const M = (t: number): V3 => {
+          const a = A(t);
+          const c = B(t);
+          return [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2, (a[2] + c[2]) / 2];
+        };
+        tri(A(-1), A(1), M(1), RIM, RIM, 1);
+        tri(A(-1), M(1), M(-1), RIM, 1, 1);
+        tri(M(-1), M(1), B(1), 1, 1, RIM);
+        tri(M(-1), B(1), B(-1), 1, RIM, RIM);
+      }
+    }
+  }
+  // 8 corner facets
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        tri(
+          [sx * Hh[0], sy * (Hh[1] - b), sz * (Hh[2] - b)],
+          [sx * (Hh[0] - b), sy * Hh[1], sz * (Hh[2] - b)],
+          [sx * (Hh[0] - b), sy * (Hh[1] - b), sz * Hh[2]],
+          1,
+          1,
+          1
+        );
+      }
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('aEdge', new THREE.Float32BufferAttribute(mask, 1));
+  geo.computeVertexNormals();
+  geo.userData.triArea = new Float32Array(areas);
+  geo.userData.triMask = new Float32Array(tmask);
+  return geo;
+}
+
+/**
+ * Baked cobblestone + basin heightfield (RGBA half-float): R = height, G = per-stone random,
+ * B = stone dome (0 mortar → 1 stone interior). Also returns a cumulative height histogram so the
+ * HUD can report real puddle coverage for any water level.
+ */
+function makeCobbleField(res: number, worldSize: number) {
+  const CS = 1.35;
+  const range = Math.ceil((worldSize / 2) * CS) + 2;
+  const N = range * 2 + 1;
+  const jx = new Float32Array(N * N);
+  const jy = new Float32Array(N * N);
+  const rr1 = new Float32Array(N * N);
+  const rr2 = new Float32Array(N * N);
+  for (let cy = -range; cy <= range; cy++) {
+    for (let cx = -range; cx <= range; cx++) {
+      const o = (cy + range) * N + (cx + range);
+      jx[o] = 0.12 + 0.76 * hash21(cx, cy);
+      jy[o] = 0.12 + 0.76 * hash21(cx + 101, cy - 57);
+      rr1[o] = hash21(cx - 13, cy + 29);
+      rr2[o] = hash21(cx + 55, cy + 7);
+    }
+  }
+  const dishes: Array<[number, number, number, number]> = [
+    [-2.4, 1.0, 2.3, 0.62],
+    [2.9, -1.7, 2.7, 0.7],
+    [0.4, 3.5, 1.9, 0.55],
+    [-5.0, -3.4, 2.1, 0.6],
+    [5.2, 3.1, 1.7, 0.5],
+    [-0.8, -4.4, 2.0, 0.55],
+  ];
+  const data = new Uint16Array(res * res * 4);
+  const BINS = 512;
+  const hist = new Float32Array(BINS + 1);
+  const toH = THREE.DataUtils.toHalfFloat;
+  for (let j = 0; j < res; j++) {
+    for (let i = 0; i < res; i++) {
+      const wx = ((i + 0.5) / res - 0.5) * worldSize;
+      const wz = ((j + 0.5) / res - 0.5) * worldSize;
+      const px = wx * CS;
+      const pz = wz * CS;
+      const ix = Math.floor(px);
+      const iy = Math.floor(pz);
+      let f1 = 9;
+      let f2 = 9;
+      let b1 = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const cx = ix + dx;
+          const cy = iy + dy;
+          const o = (cy + range) * N + (cx + range);
+          const dist = Math.hypot(px - (cx + jx[o]), pz - (cy + jy[o]));
+          if (dist < f1) {
+            f2 = f1;
+            f1 = dist;
+            b1 = o;
+          } else if (dist < f2) {
+            f2 = dist;
+          }
+        }
+      }
+      const dome = sstepJS(0, 0.2, f2 - f1);
+      const r1 = rr1[b1];
+      const r2 = rr2[b1];
+      const fbm =
+        tileNoise(wx * 0.17 + 64, wz * 0.17 + 64, 4096) * 0.6 +
+        tileNoise(wx * 0.43 + 17, wz * 0.43 + 91, 4096) * 0.3 +
+        tileNoise(wx * 1.1 + 5, wz * 1.1 + 33, 4096) * 0.1;
+      let dish = 0;
+      for (const [cx, cz, rad, depth] of dishes) {
+        const dd = (wx - cx) * (wx - cx) + (wz - cz) * (wz - cz);
+        dish += depth * Math.exp(-dd / (rad * rad));
+      }
+      const basin = Math.min(1, Math.max(0, (fbm - 0.25) * 1.9 - dish));
+      const hgt = 0.3 * dome * (0.85 + 0.15 * r2) + 0.7 * basin;
+      const o = (j * res + i) * 4;
+      data[o] = toH(hgt);
+      data[o + 1] = toH(r1);
+      data[o + 2] = toH(dome);
+      data[o + 3] = toH(1);
+      hist[Math.min(BINS, Math.floor(hgt * BINS))] += 1;
+    }
+  }
+  // cumulative fraction of texels with height below bin edge
+  let acc = 0;
+  const cum = new Float32Array(BINS + 1);
+  for (let k = 0; k <= BINS; k++) {
+    cum[k] = acc / (res * res);
+    acc += hist[k];
+  }
+  const tex = new THREE.DataTexture(data, res, res, THREE.RGBAFormat, THREE.HalfFloatType);
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  const below = (level: number) => cum[Math.max(0, Math.min(BINS, Math.round(level * BINS)))];
+  return { tex, below };
+}
+
 const SKY_GLSL = `
   uniform vec3 uSunDir;
   vec3 skyColor(vec3 d) {
@@ -12003,6 +12348,924 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         if (xOn) badge.setText(['SILHOUETTE TEST', 'solid black on #F4F2EE · can you read it?'], '#c084fc');
         const readability = nVar > 0 ? Math.round((revealed / nVar) * 100) : 0;
         return `Profile Readability ${readability}% · Negative Space Gaps ${gaps}/${gapTotal} · Test Mode ${xOn ? 'SILHOUETTE' : 'LIT'}`;
+      };
+    } else if (conceptId === 'translucency-transmission') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      floorGrid.visible = false;
+      scene.background = new THREE.Color(0x0b0b12);
+      hemi.intensity = 0.5;
+      keyLight.castShadow = false;
+      keyLight.intensity = 1.8;
+      keyLight.position.set(3, 7, 6);
+      orbit.theta = Math.PI / 2;
+      orbit.phi = 1.3;
+      autoOrbit = false;
+
+      // High-contrast black & white checkered wall (1 m squares) — the perfect refraction probe
+      const checkerTex = makeDataTexture(
+        256,
+        256,
+        (i, j, out) => {
+          const v = ((i >> 7) + (j >> 7)) & 1 ? 244 : 10;
+          out[0] = out[1] = out[2] = v;
+        },
+        THREE.RepeatWrapping
+      );
+      checkerTex.colorSpace = THREE.SRGBColorSpace;
+      checkerTex.repeat.set(13, 5);
+      const wall = new THREE.Mesh(new THREE.PlaneGeometry(26, 10), new THREE.MeshBasicMaterial({ map: checkerTex }));
+      wall.position.set(0, 5, -5.2);
+      scene.add(wall);
+
+      const floor = new THREE.Mesh(
+        new THREE.PlaneGeometry(30, 16),
+        new THREE.MeshStandardMaterial({ color: 0x181820, roughness: 0.35, metalness: 0.1 })
+      );
+      floor.rotation.x = -Math.PI / 2;
+      scene.add(floor);
+
+      // Neon pillars directly behind each glass object (x = 0, ±3.4 line up with the glass)
+      const neon = [0xff2d95, 0x00e5ff, 0xffc400, 0x7cff3a, 0xa855ff, 0xff5a1f, 0x00e5ff, 0xff2d95, 0xffc400];
+      const pillarGeo = new THREE.CylinderGeometry(0.3, 0.3, 8, 20);
+      for (let i = -4; i <= 4; i++) {
+        const c = new THREE.Color(neon[i + 4]).multiplyScalar(1.7);
+        const pillar = new THREE.Mesh(pillarGeo, new THREE.MeshBasicMaterial({ color: c }));
+        pillar.position.set(i * 1.7, 4, -4.4);
+        scene.add(pillar);
+      }
+
+      const mkOn = (att: number, flat: boolean) =>
+        new THREE.MeshPhysicalMaterial({
+          color: 0xffffff,
+          metalness: 0,
+          roughness: 0.06,
+          transmission: 1.0,
+          ior: 1.52,
+          thickness: 1.8,
+          attenuationColor: new THREE.Color(att),
+          attenuationDistance: 2.6,
+          envMapIntensity: 1.6,
+          flatShading: flat,
+        });
+      const mkOff = (flat: boolean) =>
+        new THREE.MeshPhysicalMaterial({
+          color: 0xdfe9f2,
+          metalness: 0,
+          roughness: 0.2,
+          transparent: true,
+          opacity: 0.35,
+          depthWrite: false,
+          envMapIntensity: 0.4,
+          flatShading: flat,
+        });
+      const xrayUniforms = { uIor: { value: 1.52 }, uFlat: { value: 0 } };
+      const makeXrayMat = (flat: number) =>
+        new THREE.ShaderMaterial({
+          uniforms: { uIor: xrayUniforms.uIor, uFlat: { value: flat } },
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          toneMapped: false,
+          vertexShader: `
+            varying vec3 vN;
+            varying vec3 vP;
+            void main() {
+              vec4 wp = modelMatrix * vec4(position, 1.0);
+              vP = wp.xyz;
+              vN = normalize(mat3(modelMatrix) * normal);
+              gl_Position = projectionMatrix * viewMatrix * wp;
+            }
+          `,
+          fragmentShader: `
+            uniform float uIor;
+            uniform float uFlat;
+            varying vec3 vN;
+            varying vec3 vP;
+            void main() {
+              vec3 V = normalize(cameraPosition - vP);
+              vec3 N = normalize(vN);
+              if (uFlat > 0.5) N = normalize(cross(dFdx(vP), dFdy(vP)));
+              if (dot(N, V) < 0.0) N = -N;
+              float nv = clamp(dot(N, V), 0.0, 1.0);
+              float f0 = pow((uIor - 1.0) / (uIor + 1.0), 2.0);
+              float F = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0);
+              vec3 I = -V;
+              vec3 R = refract(I, N, 1.0 / uIor);
+              float bend = acos(clamp(dot(I, R), -1.0, 1.0));
+              float x = bend / 0.0873; // one contour ring per 5 degrees of bend
+              float ring = 1.0 - smoothstep(0.0, 0.12, abs(fract(x + 0.5) - 0.5));
+              if (uIor < 1.001) ring = 0.0;
+              vec3 col = vec3(1.0, 0.3, 0.72) * F * 2.2 + vec3(0.15, 0.95, 1.0) * ring * 0.9;
+              gl_FragColor = vec4(col, 1.0);
+            }
+          `,
+        });
+
+      type GlassItem = { mesh: THREE.Mesh; on: THREE.MeshPhysicalMaterial; off: THREE.MeshPhysicalMaterial; extraRough: number; xray: THREE.Mesh };
+      const items: GlassItem[] = [];
+      const addGlass = (geo: THREE.BufferGeometry, x: number, y: number, att: number, flat: boolean, extraRough: number) => {
+        const on = mkOn(att, flat);
+        const off = mkOff(flat);
+        const mesh = new THREE.Mesh(geo, on);
+        mesh.position.set(x, y, 0.1);
+        scene.add(mesh);
+        const xray = new THREE.Mesh(geo, makeXrayMat(flat ? 1 : 0));
+        xray.visible = false;
+        mesh.add(xray);
+        items.push({ mesh, on, off, extraRough, xray });
+        return mesh;
+      };
+      const sphere = addGlass(new THREE.SphereGeometry(1.3, 64, 48), 0, 1.4, 0xbfe9ff, false, 0);
+      const prismGeo = new THREE.CylinderGeometry(1.15, 1.15, 2.7, 3, 1);
+      const prism = addGlass(prismGeo, -3.4, 1.45, 0xffd0ea, true, 0);
+      const torus = addGlass(new THREE.TorusGeometry(1.0, 0.42, 48, 96), 3.4, 1.5, 0x7fe3b0, false, 0.12);
+
+      disposeExtra = () => {
+        for (const it of items) {
+          it.on.dispose();
+          it.off.dispose();
+        }
+      };
+
+      let userDragged = false;
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const ior = p.ior ?? 1.52;
+        const rough = p.roughness ?? 0.06;
+        if (orbit.dragging) userDragged = true;
+        if (!userDragged) orbit.theta = Math.PI / 2 + Math.sin(t * 0.3) * 0.38;
+        for (const it of items) {
+          it.mesh.material = on ? it.on : it.off;
+          it.on.ior = ior;
+          it.on.roughness = Math.min(0.6, rough + it.extraRough);
+          it.off.roughness = Math.min(0.6, 0.2 + rough * 0.5);
+          it.xray.visible = xOn;
+        }
+        xrayUniforms.uIor.value = on ? ior : 1.0;
+        sphere.rotation.y = t * 0.2;
+        prism.rotation.y = 0.5 + t * 0.5;
+        torus.rotation.y = t * 0.45;
+        torus.rotation.x = Math.sin(t * 0.5) * 0.25;
+        return `IOR ${ior.toFixed(2)} · Roughness ${rough.toFixed(2)} · Shader ${on ? 'Physical Transmission' : 'Alpha Opacity'}`;
+      };
+    } else if (conceptId === 'texture-bombing-anti-tiling') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      floorGrid.visible = false;
+      const SKY_HEX = 0x8fa4b8;
+      scene.background = new THREE.Color(SKY_HEX);
+      hemi.intensity = 0.8;
+      keyLight.castShadow = false;
+      keyLight.position.set(8, 4.4, 3.5);
+      keyLight.intensity = 2.4;
+      camera.near = 0.2;
+      camera.far = 400;
+      camera.updateProjectionMatrix();
+      orbit.phi = 1.4;
+
+      const stone = makeStoneTextures(256);
+      const sunDir = keyLight.position.clone().normalize();
+      const uniforms = {
+        tAlbedo: { value: stone.albedo },
+        tNormal: { value: stone.normal },
+        uBlend: { value: 1.0 },
+        uDensity: { value: 7.0 },
+        uOn: { value: 1.0 },
+        uXray: { value: 0.0 },
+        uAvg: { value: new THREE.Vector3(stone.avg.r, stone.avg.g, stone.avg.b) },
+        uSun: { value: sunDir },
+        uFogSrgb: { value: srgbVec(SKY_HEX) },
+      };
+      const floorMat = new THREE.ShaderMaterial({
+        uniforms,
+        vertexShader: `
+          varying vec3 vW;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vW = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D tAlbedo;
+          uniform sampler2D tNormal;
+          uniform float uBlend, uDensity, uOn, uXray;
+          uniform vec3 uAvg, uSun, uFogSrgb;
+          varying vec3 vW;
+          const float CELL = 0.62; // Voronoi cells per texture tile
+
+          vec2 hash22(vec2 p) {
+            vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+            p3 += dot(p3, p3.yzx + 33.33);
+            return fract((p3.xx + p3.yz) * p3.zy);
+          }
+          mat2 rot(float a) {
+            float c = cos(a), s = sin(a);
+            return mat2(c, s, -s, c);
+          }
+
+          void main() {
+            vec2 uv = vW.xz * uDensity * 0.1;
+            vec2 dx = dFdx(uv);
+            vec2 dy = dFdy(uv);
+            // Standard repeating tiling (what "OFF" renders)
+            vec3 alb = texture2D(tAlbedo, uv).rgb;
+            vec2 nxy = texture2D(tNormal, uv).xy * 2.0 - 1.0;
+
+            float blend = uOn * uBlend;
+            float f1 = 9.0, f2 = 9.0, ang1 = 0.0;
+            if (blend > 0.001 || (uXray > 0.5 && uOn > 0.5)) {
+              vec2 p = uv * CELL;
+              vec2 ip = floor(p);
+              vec3 sum = vec3(0.0);
+              vec2 nsum = vec2(0.0);
+              float wsum = 0.0, w2sum = 0.0;
+              for (int j = -1; j <= 1; j++) {
+                for (int i = -1; i <= 1; i++) {
+                  vec2 g = ip + vec2(float(i), float(j));
+                  vec2 pt = g + 0.15 + 0.7 * hash22(g);
+                  float a = hash22(g + 17.31).x * 6.2831853;
+                  vec2 off = hash22(g + 41.7) * 8.0;
+                  mat2 R = rot(a);
+                  vec2 d = p - pt;
+                  float dist = length(d);
+                  vec2 uvr = R * (d / CELL) + off;
+                  vec3 c = textureGrad(tAlbedo, uvr, R * dx, R * dy).rgb;
+                  vec2 n = textureGrad(tNormal, uvr, R * dx, R * dy).xy * 2.0 - 1.0;
+                  n = n * R; // rotate the tangent-space gradient back into world orientation
+                  float w = exp(-6.0 * dist * dist);
+                  sum += w * c;
+                  nsum += w * n;
+                  wsum += w;
+                  w2sum += w * w;
+                  if (dist < f1) { f2 = f1; f1 = dist; ang1 = a; }
+                  else if (dist < f2) { f2 = dist; }
+                }
+              }
+              vec3 m = sum / wsum;
+              float vp = sqrt(w2sum) / wsum; // variance-preserving normalisation
+              vec3 bombed = max(uAvg + (m - uAvg) / vp, vec3(0.0));
+              alb = mix(alb, bombed, blend);
+              nxy = mix(nxy, nsum / wsum, blend);
+            }
+
+            vec3 V = normalize(cameraPosition - vW);
+            nxy *= 1.5;
+            float nz = sqrt(max(1.0 - dot(nxy, nxy), 0.05));
+            vec3 N = normalize(vec3(nxy.x, nz, nxy.y));
+            float diff = max(dot(N, uSun), 0.0);
+            vec3 Hv = normalize(uSun + V);
+            float spec = pow(max(dot(N, Hv), 0.0), 40.0) * 0.1;
+            vec3 col = alb * (vec3(0.34, 0.38, 0.46) * (0.55 + 0.45 * N.y) + vec3(1.0, 0.92, 0.78) * diff * 2.2) + spec;
+
+            if (uXray > 0.5) {
+              vec3 xr = alb * 0.4;
+              if (uOn > 0.5 && blend > 0.001) {
+                vec3 hue = 0.5 + 0.5 * cos(6.2831853 * (ang1 / 6.2831853 + vec3(0.0, 0.33, 0.67)));
+                float line = 1.0 - smoothstep(0.0, 0.1, f2 - f1);
+                xr = mix(xr, hue, 0.62);
+                xr = mix(xr, vec3(1.0), line);
+              } else {
+                vec2 fu = fract(uv);
+                float e = min(min(fu.x, 1.0 - fu.x), min(fu.y, 1.0 - fu.y));
+                float line = 1.0 - smoothstep(0.0, 1.6 * max(fwidth(uv.x), fwidth(uv.y)) + 0.004, e);
+                xr = mix(xr, vec3(1.0, 0.45, 0.05), line);
+              }
+              gl_FragColor = vec4(xr, 1.0);
+            } else {
+              gl_FragColor = vec4(col, 1.0);
+              #include <tonemapping_fragment>
+              #include <colorspace_fragment>
+            }
+            float fog = smoothstep(18.0, 130.0, length(vW - cameraPosition));
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogSrgb, fog);
+          }
+        `,
+      });
+      const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600), floorMat);
+      ground.rotation.x = -Math.PI / 2;
+      scene.add(ground);
+
+      // Distant obelisks give the horizon scale
+      const obeliskMat = new THREE.MeshStandardMaterial({ color: 0x6d6a66, roughness: 0.9, metalness: 0 });
+      const obeliskGeo = new THREE.BoxGeometry(1, 1, 1);
+      for (let i = 0; i < 8; i++) {
+        const o = new THREE.Mesh(obeliskGeo, obeliskMat);
+        const hgt = 3 + (i % 3) * 1.6;
+        o.scale.set(1.2, hgt, 1.2);
+        const ang = i * 0.8 + 0.3;
+        const dist = 22 + (i % 4) * 9;
+        o.position.set(Math.cos(ang) * dist, hgt / 2, Math.sin(ang) * dist);
+        scene.add(o);
+      }
+
+      updateScene = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const blendPct = p.blend ?? 100;
+        const density = p.density ?? 7;
+        uniforms.uBlend.value = blendPct / 100;
+        uniforms.uDensity.value = density;
+        uniforms.uOn.value = on ? 1 : 0;
+        uniforms.uXray.value = xOn ? 1 : 0;
+        const eff = on ? blendPct : 0;
+        const state = on && blendPct >= 90 ? 'ELIMINATED' : on && blendPct > 0 ? 'PARTIAL' : 'GRID TILING';
+        return `Repetition ${state} · Blend ${eff.toFixed(0)}% · Tile Scale ${density.toFixed(0)}× (${(10 / density).toFixed(2)} m)`;
+      };
+    } else if (conceptId === 'wetness-puddles') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      floorGrid.visible = false;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x05060b);
+      hemi.intensity = 0.25;
+      keyLight.castShadow = false;
+      keyLight.intensity = 0;
+      orbit.phi = 1.32;
+
+      const WORLD = 24;
+      const field = makeCobbleField(768, WORLD);
+      const LAMP_R = 0.3;
+      const lampDefs: Array<{ x: number; z: number; warm: boolean }> = [
+        { x: -4.2, z: -2.6, warm: true },
+        { x: 4.4, z: -2.2, warm: false },
+        { x: -3.8, z: 3.8, warm: false },
+        { x: 4.0, z: 3.6, warm: true },
+      ];
+      const LAMP_Y = 4.5;
+      const WARM = new THREE.Vector3(1.0, 0.6, 0.26);
+      const CYAN = new THREE.Vector3(0.2, 0.85, 1.0);
+      const lampPos = lampDefs.map((l) => new THREE.Vector3(l.x, LAMP_Y, l.z));
+      const lampCol = lampDefs.map((l) => (l.warm ? WARM : CYAN).clone().multiplyScalar(16));
+
+      const uniforms = {
+        tField: { value: field.tex },
+        uWorld: { value: WORLD },
+        uWater: { value: 0.48 },
+        uPoro: { value: 0.8 },
+        uOn: { value: 1.0 },
+        uXray: { value: 0.0 },
+        uTime: { value: 0 },
+        uLampPos: { value: lampPos },
+        uLampCol: { value: lampCol },
+        uLampR: { value: LAMP_R },
+      };
+      const plazaMat = new THREE.ShaderMaterial({
+        uniforms,
+        vertexShader: `
+          varying vec3 vW;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vW = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D tField;
+          uniform float uWorld, uWater, uPoro, uOn, uXray, uTime, uLampR;
+          uniform vec3 uLampPos[4];
+          uniform vec3 uLampCol[4];
+          varying vec3 vW;
+          const float HALO = 0.14;
+          const float RELIEF = 0.45;
+
+          vec4 fieldAt(vec2 xz) { return texture2D(tField, xz / uWorld + 0.5); }
+
+          // Analytic mirror/glossy reflection of the spherical lamps (disc core + roughness-widened lobe)
+          vec3 lampSpec(vec3 P, vec3 R, float rough) {
+            vec3 s = vec3(0.0);
+            float soft = rough * rough * 1.6 + 0.004;
+            for (int i = 0; i < 4; i++) {
+              vec3 C = uLampPos[i] - P;
+              float t = dot(C, R);
+              if (t > 0.0) {
+                float dm = length(C - R * t);
+                float ang = dm / t;
+                float angR = uLampR / max(length(C), 0.01);
+                float core = 1.0 - smoothstep(angR * 0.9, angR + soft, ang);
+                float norm = (angR * angR) / (angR * angR + soft * soft);
+                float halo = exp(-ang * ang / (angR * angR * 14.0 + soft * soft)) * 0.16;
+                s += uLampCol[i] * (core * norm + halo * norm);
+              }
+            }
+            return s;
+          }
+
+          void main() {
+            vec2 xz = vW.xz;
+            vec4 f = fieldAt(xz);
+            float h = f.r;
+            float e = uWorld / 768.0 * 1.5;
+            float hx = fieldAt(xz + vec2(e, 0.0)).r - fieldAt(xz - vec2(e, 0.0)).r;
+            float hz = fieldAt(xz + vec2(0.0, e)).r - fieldAt(xz - vec2(0.0, e)).r;
+            vec3 Ns = normalize(vec3(-hx / (2.0 * e) * RELIEF, 1.0, -hz / (2.0 * e) * RELIEF));
+
+            float depth = uWater - h;
+            float puddle = smoothstep(0.0, 0.03, depth) * uOn;
+            float wetMask = smoothstep(-HALO, 0.0, depth) * uOn;
+            float damp = wetMask * (1.0 - puddle);
+
+            if (uXray > 0.5) {
+              vec3 x = vec3(0.045);
+              x = mix(x, vec3(1.0, 0.62, 0.08) * 0.9, damp);
+              float dd = clamp(depth / 0.25, 0.0, 1.0);
+              x = mix(x, vec3(0.0, 0.85, 1.0) * (0.35 + 0.65 * dd), puddle);
+              float fade = 1.0 - smoothstep(9.0, 12.0, length(xz));
+              gl_FragColor = vec4(x * fade, 1.0);
+              return;
+            }
+
+            // Albedo: flat bright dry stone, dark mortar, porosity darkening where wet
+            float stoneAmt = smoothstep(0.02, 0.25, f.b);
+            vec3 stoneCol = mix(vec3(0.34, 0.32, 0.30), vec3(0.6, 0.56, 0.5), f.g);
+            vec3 albedo = mix(vec3(0.06, 0.058, 0.054), stoneCol, stoneAmt);
+            float grain = fract(sin(dot(floor(xz * 60.0), vec2(12.9898, 78.233))) * 43758.5453);
+            albedo *= 0.94 + 0.12 * grain;
+            albedo *= 1.0 - uPoro * 0.7 * wetMask;
+
+            float rough = mix(0.85, 0.42, wetMask);
+            rough = mix(rough, 0.04, puddle);
+
+            vec3 N = normalize(mix(Ns, vec3(0.0, 1.0, 0.0), puddle));
+            N.xz += 0.012 * vec2(sin(xz.x * 9.0 + uTime * 1.3 + sin(xz.y * 7.0)), cos(xz.y * 8.0 - uTime * 1.1)) * puddle;
+            N = normalize(N);
+
+            vec3 V = normalize(cameraPosition - vW);
+            vec3 diffuse = vec3(0.022, 0.026, 0.045);
+            for (int i = 0; i < 4; i++) {
+              vec3 Ld = uLampPos[i] - vW;
+              float d2 = dot(Ld, Ld);
+              vec3 L = Ld * inversesqrt(d2);
+              diffuse += uLampCol[i] * 0.12 * max(dot(N, L), 0.0) / (d2 * 0.12 + 1.0);
+            }
+            float F0 = mix(0.04, 0.02, puddle);
+            float F = F0 + (1.0 - F0) * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+            vec3 R = reflect(-V, N);
+            vec3 sky = vec3(0.05, 0.065, 0.12) + vec3(0.12, 0.14, 0.22) * max(R.y, 0.0);
+            vec3 col = albedo * diffuse * (1.0 - F) * (1.0 - puddle * 0.7);
+            col += (lampSpec(vW, R, rough) + sky) * F;
+
+            gl_FragColor = vec4(col * (1.0 - smoothstep(9.0, 12.0, length(xz))), 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `,
+      });
+      const plaza = new THREE.Mesh(new THREE.PlaneGeometry(WORLD + 6, WORLD + 6), plazaMat);
+      plaza.rotation.x = -Math.PI / 2;
+      scene.add(plaza);
+
+      // Lamp posts with glowing warm / cyan globes
+      const poleMat = new THREE.MeshStandardMaterial({ color: 0x1b1d26, roughness: 0.5, metalness: 0.6 });
+      const poleGeo = new THREE.CylinderGeometry(0.07, 0.1, LAMP_Y - 0.1, 12);
+      const lampGeo = new THREE.SphereGeometry(LAMP_R, 24, 16);
+      const lampLights: THREE.PointLight[] = [];
+      lampDefs.forEach((l) => {
+        const pole = new THREE.Mesh(poleGeo, poleMat);
+        pole.position.set(l.x, (LAMP_Y - 0.1) / 2, l.z);
+        scene.add(pole);
+        const base = (l.warm ? WARM : CYAN).clone().multiplyScalar(3.2);
+        const globe = new THREE.Mesh(lampGeo, new THREE.MeshBasicMaterial({ color: new THREE.Color(base.x, base.y, base.z) }));
+        globe.position.set(l.x, LAMP_Y, l.z);
+        scene.add(globe);
+        const pl = new THREE.PointLight(l.warm ? 0xff9a45 : 0x45d8ff, 14, 0, 2);
+        pl.position.set(l.x, LAMP_Y - 0.4, l.z);
+        scene.add(pl);
+        lampLights.push(pl);
+      });
+
+      updateScene = (t) => {
+        const { enabled: on, params: p } = propsRef.current;
+        const wl = (p.waterLevel ?? 62) / 100;
+        const por = (p.porosity ?? 80) / 100;
+        const ls = wl * 0.78;
+        uniforms.uWater.value = on ? ls : -1;
+        uniforms.uPoro.value = por;
+        uniforms.uOn.value = on ? 1 : 0;
+        uniforms.uXray.value = propsRef.current.xray ? 1 : 0;
+        uniforms.uTime.value = t;
+        if (!on) return 'Water Level 0% (dry) · Puddle Coverage 0% · Surface Roughness 0.85';
+        const cov = field.below(ls);
+        const damp = Math.max(0, field.below(ls + 0.14) - cov);
+        const dry = Math.max(0, 1 - cov - damp);
+        const rough = cov * 0.04 + damp * 0.64 + dry * 0.85;
+        return `Water Level ${(wl * 100).toFixed(0)}% · Puddle Coverage ${(cov * 100).toFixed(0)}% · Surface Roughness ${rough.toFixed(2)} avg`;
+      };
+    } else if (conceptId === 'contact-shadows') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      floorGrid.visible = false;
+      scene.background = new THREE.Color(0x0d0d13);
+      hemi.intensity = 0.7;
+      keyLight.intensity = 3.4;
+      keyLight.position.set(4.5, 6.2, 3.2);
+      keyLight.shadow.mapSize.set(1024, 1024);
+      keyLight.shadow.camera.left = -6;
+      keyLight.shadow.camera.right = 6;
+      keyLight.shadow.camera.top = 6;
+      keyLight.shadow.camera.bottom = -6;
+      // Deliberately realistic bias: enough to kill acne, enough to miss millimetre contact seams
+      keyLight.shadow.bias = -0.0015;
+      keyLight.shadow.normalBias = 0.05;
+      camera.near = 0.3;
+      camera.far = 40;
+      camera.updateProjectionMatrix();
+      orbit.phi = 1.05;
+
+      const table = new THREE.Mesh(
+        new THREE.BoxGeometry(14, 0.4, 9),
+        new THREE.MeshStandardMaterial({ color: 0xe8dfd0, roughness: 0.62, metalness: 0 })
+      );
+      table.position.y = -0.2;
+      table.receiveShadow = true;
+      scene.add(table);
+
+      let seed = 90210;
+      const rnd = () => {
+        seed = (seed * 16807) % 2147483647;
+        return seed / 2147483647;
+      };
+      const add = (m: THREE.Mesh) => {
+        m.castShadow = true;
+        m.receiveShadow = true;
+        scene.add(m);
+        return m;
+      };
+      const gold = new THREE.MeshStandardMaterial({ color: 0xe3b341, metalness: 0.9, roughness: 0.3 });
+      const silver = new THREE.MeshStandardMaterial({ color: 0xc9ced6, metalness: 0.9, roughness: 0.28 });
+      const steel = new THREE.MeshStandardMaterial({ color: 0x9aa1ac, metalness: 0.85, roughness: 0.35 });
+      const chrome = new THREE.MeshStandardMaterial({ color: 0xdfe4ea, metalness: 1, roughness: 0.15 });
+
+      // Scattered coins (lying exactly flat on the table) + two small stacks
+      const coinGeo = new THREE.CylinderGeometry(0.26, 0.26, 0.035, 40);
+      for (let i = 0; i < 16; i++) {
+        const c = add(new THREE.Mesh(coinGeo, i % 2 ? silver : gold));
+        c.position.set((rnd() - 0.5) * 7.2, 0.0175, (rnd() - 0.5) * 4.2);
+        c.rotation.y = rnd() * 6.28;
+      }
+      for (const [sx, sz, n] of [[-1.1, 1.2, 4], [1.6, -0.4, 3]] as Array<[number, number, number]>) {
+        for (let k = 0; k < n; k++) {
+          const c = add(new THREE.Mesh(coinGeo, k % 2 ? silver : gold));
+          c.position.set(sx + (rnd() - 0.5) * 0.04, 0.0175 + k * 0.035, sz + (rnd() - 0.5) * 0.04);
+          c.rotation.y = rnd() * 6.28;
+        }
+      }
+
+      // Thin tripod pins: slim legs meeting at a tiny head, plus upright nails
+      const legGeo = new THREE.CylinderGeometry(1, 1, 1, 10);
+      for (const [tx, tz] of [[-2.6, -0.8], [2.9, -1.2], [0.2, 1.9]] as Array<[number, number]>) {
+        const apex = new THREE.Vector3(tx, 1.3, tz);
+        for (let k = 0; k < 3; k++) {
+          const a = (k / 3) * Math.PI * 2 + tx;
+          const foot = new THREE.Vector3(tx + Math.cos(a) * 0.6, 0, tz + Math.sin(a) * 0.6);
+          const leg = new THREE.Mesh(legGeo, chrome);
+          const dir = new THREE.Vector3().subVectors(apex, foot);
+          leg.position.copy(foot).addScaledVector(dir, 0.5);
+          leg.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+          leg.scale.set(0.016, dir.length(), 0.016);
+          add(leg);
+        }
+        const head = add(new THREE.Mesh(new THREE.SphereGeometry(0.05, 16, 12), steel));
+        head.position.copy(apex);
+      }
+      const nailGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.55, 8);
+      for (let i = 0; i < 9; i++) {
+        const nail = add(new THREE.Mesh(nailGeo, chrome));
+        nail.position.set((rnd() - 0.5) * 6.4, 0.275, (rnd() - 0.5) * 3.8);
+      }
+
+      // Miniature bolts (hex head + threaded shaft), some lying, some standing
+      const headGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.07, 6);
+      const shaftGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.36, 12);
+      for (let i = 0; i < 9; i++) {
+        const g = new THREE.Group();
+        const head = new THREE.Mesh(headGeo, steel);
+        const shaft = new THREE.Mesh(shaftGeo, steel);
+        head.castShadow = shaft.castShadow = true;
+        head.receiveShadow = shaft.receiveShadow = true;
+        shaft.position.y = 0.215;
+        head.position.y = 0.035;
+        g.add(head, shaft);
+        if (i % 3 === 0) {
+          g.position.set((rnd() - 0.5) * 6, 0, (rnd() - 0.5) * 3.6); // standing
+        } else {
+          g.rotation.z = Math.PI / 2;
+          g.rotation.y = rnd() * 6.28;
+          g.position.set((rnd() - 0.5) * 6, 0.11, (rnd() - 0.5) * 3.6);
+        }
+        scene.add(g);
+      }
+
+      // Tiny figurines on thin discs
+      const figColors = [0xd9534f, 0x3b82c4, 0x4caf6a, 0xe7a23c, 0x9b6bd1];
+      const figGeo = new THREE.CapsuleGeometry(0.07, 0.2, 4, 12);
+      const figHead = new THREE.SphereGeometry(0.065, 16, 12);
+      const figBase = new THREE.CylinderGeometry(0.1, 0.1, 0.02, 20);
+      figColors.forEach((col, i) => {
+        const mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.5, metalness: 0.05 });
+        const g = new THREE.Group();
+        const base = new THREE.Mesh(figBase, steel);
+        base.position.y = 0.01;
+        const body = new THREE.Mesh(figGeo, mat);
+        body.position.y = 0.02 + 0.17;
+        const hd = new THREE.Mesh(figHead, mat);
+        hd.position.y = 0.02 + 0.17 + 0.2;
+        for (const m of [base, body, hd]) {
+          m.castShadow = true;
+          m.receiveShadow = true;
+          g.add(m);
+        }
+        g.position.set(-2.4 + i * 1.2 + (rnd() - 0.5) * 0.5, 0, -2.2 + (rnd() - 0.5) * 0.8);
+        scene.add(g);
+      });
+
+      // Colour + real DepthTexture render target → short-range screen-space depth raymarch
+      const STEPS = 12;
+      const fsq = createFullscreenPass(renderer);
+      const buildRT = (w: number, h: number) =>
+        makePostRT(w, h, { samples: 4, depth: true, depthTexture: new THREE.DepthTexture(Math.max(1, w), Math.max(1, h)) });
+      let sceneRT = buildRT(2, 2);
+      const lightWorld = keyLight.position.clone().normalize();
+      const lightView = new THREE.Vector3();
+
+      const compMat = makePostMaterial(
+        {
+          tColor: { value: sceneRT.texture },
+          tDepth: { value: sceneRT.depthTexture },
+          uProj: { value: camera.projectionMatrix },
+          uProjInv: { value: camera.projectionMatrixInverse },
+          uLightView: { value: lightView },
+          uStrength: { value: 1.0 },
+          uRay: { value: 0.1 },
+          uOn: { value: 1 },
+          uXray: { value: 0 },
+        },
+        `
+          uniform sampler2D tColor, tDepth;
+          uniform mat4 uProj, uProjInv;
+          uniform vec3 uLightView;
+          uniform float uStrength, uRay, uOn, uXray;
+          varying vec2 vUv;
+          vec3 viewPos(vec2 uv) {
+            float d = texture2D(tDepth, uv).x;
+            vec4 v = uProjInv * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+            return v.xyz / v.w;
+          }
+          float ign(vec2 p) {
+            return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+          }
+          void main() {
+            vec3 hdr = texture2D(tColor, vUv).rgb;
+            float occ = 0.0;
+            float d0 = texture2D(tDepth, vUv).x;
+            if ((uOn > 0.5 || uXray > 0.5) && d0 < 0.99999) {
+              vec3 P = viewPos(vUv);
+              float jit = ign(gl_FragCoord.xy);
+              float thick = 0.1 + uRay * 0.8;
+              for (int i = 0; i < ${STEPS}; i++) {
+                float t = (float(i) + 0.25 + jit * 0.75) / ${STEPS}.0;
+                vec3 S = P + uLightView * (uRay * t);
+                vec4 clip = uProj * vec4(S, 1.0);
+                vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+                if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
+                if (texture2D(tDepth, uv).x >= 0.99999) continue;
+                float diff = viewPos(uv).z - S.z; // > 0: a surface sits in front of the ray sample
+                if (diff > uRay * 0.012 + 0.002 && diff < thick) occ = max(occ, 1.0 - t * 0.45);
+              }
+            }
+            float shade = 1.0 - clamp(occ * uStrength * 0.8, 0.0, 0.97);
+            gl_FragColor = vec4(hdr * (uOn > 0.5 ? shade : 1.0), 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            if (uXray > 0.5) gl_FragColor = vec4(vec3(1.0 - clamp(occ * uStrength * 0.9, 0.0, 1.0)), 1.0);
+          }
+        `,
+        true
+      );
+
+      resizePost = (pw, ph) => {
+        sceneRT.dispose();
+        sceneRT.depthTexture?.dispose();
+        sceneRT = buildRT(pw, ph);
+        compMat.uniforms.tColor.value = sceneRT.texture;
+        compMat.uniforms.tDepth.value = sceneRT.depthTexture;
+      };
+      disposePost = () => {
+        sceneRT.dispose();
+        sceneRT.depthTexture?.dispose();
+        compMat.dispose();
+        fsq.dispose();
+      };
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        camera.updateMatrixWorld();
+        lightView.copy(lightWorld).transformDirection(camera.matrixWorldInverse);
+        compMat.uniforms.uStrength.value = p.strength ?? 1.0;
+        compMat.uniforms.uRay.value = p.rayLength ?? 0.1;
+        compMat.uniforms.uOn.value = on ? 1 : 0;
+        compMat.uniforms.uXray.value = xOn ? 1 : 0;
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        fsq.run(compMat, null);
+      };
+
+      updateScene = () => {
+        const { enabled: on, params: p } = propsRef.current;
+        const s = p.strength ?? 1.0;
+        return on
+          ? `March Steps ${STEPS} · Contact Strength ${s.toFixed(2)} · Grounding SSCS + MAP`
+          : `March Steps 0 (bypassed) · Contact Strength — · Grounding MAP ONLY`;
+      };
+    } else if (conceptId === 'bevelled-edges-edge-wear') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      floorGrid.visible = false;
+      scene.background = new THREE.Color(0x07070b);
+      hemi.intensity = 0.3;
+      keyLight.intensity = 0.9;
+      keyLight.position.set(-5, 9, 6);
+
+      const wearU = {
+        uWear: { value: 0.75 },
+        uRim: { value: 1.2 },
+        uOn: { value: 1 },
+        uXray: { value: 0 },
+      };
+      const applyWear = (mat: THREE.MeshStandardMaterial) => {
+        mat.onBeforeCompile = (shader) => {
+          Object.assign(shader.uniforms, wearU);
+          shader.vertexShader = shader.vertexShader
+            .replace('#include <common>', '#include <common>\nattribute float aEdge;\nvarying float vEdge;\nvarying vec3 vLocal;')
+            .replace('#include <begin_vertex>', '#include <begin_vertex>\nvEdge = aEdge;\nvLocal = position;');
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+              uniform float uWear, uRim, uOn, uXray;
+              varying float vEdge;
+              varying vec3 vLocal;
+              float wHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+              float wNoise(vec3 x) {
+                vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
+                return mix(mix(mix(wHash(i), wHash(i + vec3(1.0, 0.0, 0.0)), f.x), mix(wHash(i + vec3(0.0, 1.0, 0.0)), wHash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+                           mix(mix(wHash(i + vec3(0.0, 0.0, 1.0)), wHash(i + vec3(1.0, 0.0, 1.0)), f.x), mix(wHash(i + vec3(0.0, 1.0, 1.0)), wHash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+              }`
+            )
+            .replace(
+              '#include <color_fragment>',
+              `#include <color_fragment>
+              float wn = wNoise(vLocal * 7.0) * 0.6 + wNoise(vLocal * 23.0) * 0.4;
+              float wt = vEdge + (wn - 0.5) * 0.6;
+              float wearX = uOn * smoothstep(0.0, 0.05, uWear) * smoothstep(1.0 - uWear * 0.95, 1.06 - uWear * 0.95, wt);
+              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.74, 0.77, 0.82), wearX);`
+            )
+            .replace(
+              '#include <roughnessmap_fragment>',
+              `#include <roughnessmap_fragment>
+              roughnessFactor = mix(roughnessFactor, 0.2 + 0.08 * wNoise(vec3(vLocal.x * 60.0, vLocal.y * 2.0, vLocal.z * 2.0)), wearX);`
+            )
+            .replace(
+              '#include <metalnessmap_fragment>',
+              `#include <metalnessmap_fragment>
+              metalnessFactor = mix(metalnessFactor, 0.95, wearX);`
+            )
+            .replace(
+              '#include <aomap_fragment>',
+              `reflectedLight.directSpecular *= mix(1.0, uRim * uRim, wearX);
+              reflectedLight.indirectSpecular *= mix(1.0, uRim * uRim, wearX);
+              #include <aomap_fragment>`
+            )
+            .replace(
+              '#include <dithering_fragment>',
+              `#include <dithering_fragment>
+              if (uXray > 0.5) gl_FragColor = vec4(mix(vec3(0.045), vec3(1.0), wearX), 1.0);`
+            );
+        };
+        return mat;
+      };
+
+      const paintDark = applyWear(new THREE.MeshStandardMaterial({ color: 0x25384f, roughness: 0.74, metalness: 0.12, envMapIntensity: 0.8 }));
+      const paintOrange = applyWear(new THREE.MeshStandardMaterial({ color: 0xd9622b, roughness: 0.7, metalness: 0.1, envMapIntensity: 0.8 }));
+      const anvilMat = applyWear(new THREE.MeshStandardMaterial({ color: 0x1b1e24, roughness: 0.62, metalness: 0.3, envMapIntensity: 0.8 }));
+
+      const plinth = new THREE.Mesh(
+        new THREE.CylinderGeometry(7.4, 7.6, 0.3, 64),
+        new THREE.MeshStandardMaterial({ color: 0x121218, roughness: 0.82, metalness: 0.1 })
+      );
+      plinth.position.y = -0.15;
+      plinth.receiveShadow = true;
+      scene.add(plinth);
+
+      type Part = { mesh: THREE.Mesh; raw: THREE.BufferGeometry; bev: THREE.BufferGeometry };
+      const parts: Part[] = [];
+      const part = (
+        parent: THREE.Object3D,
+        w: number,
+        h: number,
+        d: number,
+        x: number,
+        y: number,
+        z: number,
+        mat: THREE.Material,
+        bevel = 0.07,
+        rim = 0.15
+      ) => {
+        const raw = new THREE.BoxGeometry(w, h, d);
+        raw.setAttribute('aEdge', new THREE.Float32BufferAttribute(new Float32Array(raw.attributes.position.count), 1));
+        const bev = makeBevelBox(w, h, d, bevel, rim);
+        const mesh = new THREE.Mesh(bev, mat);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        parent.add(mesh);
+        parts.push({ mesh, raw, bev });
+      };
+
+      // Hero sci-fi armoured container
+      const container = new THREE.Group();
+      container.position.set(-2.5, 0, 0);
+      container.rotation.y = 0.35;
+      scene.add(container);
+      part(container, 4.4, 2.2, 2.0, 0, 1.3, 0, paintDark, 0.09, 0.2);
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          part(container, 0.3, 2.45, 0.3, sx * 2.2, 1.3, sz * 1.0, paintDark, 0.06, 0.1);
+          part(container, 0.4, 0.2, 0.4, sx * 2.1, 0.1, sz * 0.9, paintOrange, 0.05, 0.08);
+        }
+      }
+      for (const sz of [-1, 1]) {
+        part(container, 4.5, 0.18, 0.22, 0, 2.47, sz * 1.0, paintOrange, 0.05, 0.08);
+        for (const px of [-1.4, 0, 1.4]) part(container, 1.15, 1.45, 0.12, px, 1.3, sz * 1.05, px === 0 ? paintOrange : paintDark, 0.05, 0.12);
+      }
+      part(container, 0.12, 0.16, 0.5, 0.0, 1.3, 1.16, paintDark, 0.025, 0.04);
+      part(container, 0.9, 0.3, 0.9, 1.0, 2.62, 0, paintOrange, 0.05, 0.1);
+
+      // Machined steel anvil
+      const anvil = new THREE.Group();
+      anvil.position.set(3.4, 0, 0.5);
+      anvil.rotation.y = -0.55;
+      scene.add(anvil);
+      part(anvil, 2.2, 0.4, 1.3, 0, 0.2, 0, anvilMat, 0.06, 0.12);
+      part(anvil, 1.1, 0.8, 0.8, 0, 0.8, 0, anvilMat, 0.05, 0.1);
+      part(anvil, 2.8, 0.55, 1.0, 0, 1.475, 0, anvilMat, 0.06, 0.12);
+      part(anvil, 1.2, 0.36, 0.7, 2.0, 1.52, 0, anvilMat, 0.05, 0.1);
+      part(anvil, 0.8, 0.24, 0.45, 2.85, 1.5, 0, anvilMat, 0.04, 0.08);
+      part(anvil, 0.45, 0.35, 0.9, -1.5, 1.45, 0, anvilMat, 0.04, 0.08);
+
+      // Orbiting studio rim lights (warm + cool) with visible markers
+      const rimWarm = new THREE.PointLight(0xffe0b0, 260, 0, 2);
+      const rimCool = new THREE.PointLight(0x79c4ff, 200, 0, 2);
+      scene.add(rimWarm, rimCool);
+      const markGeo = new THREE.SphereGeometry(0.16, 16, 12);
+      const markWarm = new THREE.Mesh(markGeo, new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffe0b0).multiplyScalar(3) }));
+      const markCool = new THREE.Mesh(markGeo, new THREE.MeshBasicMaterial({ color: new THREE.Color(0x79c4ff).multiplyScalar(3) }));
+      scene.add(markWarm, markCool);
+
+      disposeExtra = () => {
+        for (const pt of parts) {
+          pt.raw.dispose();
+          pt.bev.dispose();
+        }
+        paintDark.dispose();
+        paintOrange.dispose();
+        anvilMat.dispose();
+      };
+
+      // Estimated exposed-metal fraction: area-weighted P(mask + noise > threshold) over bevelled facets
+      let lastWear = -1;
+      let exposedPct = 0;
+      const estimateExposed = (wear: number) => {
+        const thr = 1 - wear * 0.95;
+        let a = 0;
+        let ex = 0;
+        for (const pt of parts) {
+          const ar = pt.bev.userData.triArea as Float32Array;
+          const mk = pt.bev.userData.triMask as Float32Array;
+          for (let i = 0; i < ar.length; i++) {
+            a += ar[i];
+            ex += ar[i] * Math.min(1, Math.max(0, (mk[i] + 0.3 - thr) / 0.6));
+          }
+        }
+        return a > 0 ? (ex / a) * 100 : 0;
+      };
+
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const wear = (p.wear ?? 75) / 100;
+        const rim = p.rim ?? 1.2;
+        wearU.uWear.value = wear;
+        wearU.uRim.value = rim;
+        wearU.uOn.value = on ? 1 : 0;
+        wearU.uXray.value = xOn ? 1 : 0;
+        for (const pt of parts) pt.mesh.geometry = on ? pt.bev : pt.raw;
+        const a = t * 0.55;
+        rimWarm.position.set(Math.cos(a) * 6.4, 2.6 + Math.sin(t * 0.8) * 0.8, Math.sin(a) * 6.4);
+        rimCool.position.set(Math.cos(a + Math.PI) * 6.4, 2.9 + Math.cos(t * 0.7) * 0.8, Math.sin(a + Math.PI) * 6.4);
+        markWarm.position.copy(rimWarm.position);
+        markCool.position.copy(rimCool.position);
+        if (on && wear !== lastWear) {
+          exposedPct = estimateExposed(wear);
+          lastWear = wear;
+        }
+        if (!on) return 'Edge Wear 0% (flat paint) · Specular Catch RAZOR 90° · Metal Exposed 0%';
+        return `Edge Wear ${(wear * 100).toFixed(0)}% · Specular Catch CHAMFERED · Metal Exposed ~${exposedPct.toFixed(0)}%`;
       };
     }
 

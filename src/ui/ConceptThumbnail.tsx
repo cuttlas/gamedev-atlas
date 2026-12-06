@@ -2134,6 +2134,140 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <polygon points="110,14 122,26 144,24 132,38 140,56 116,48 110,58 104,48 80,56 88,38 76,24 98,26" fill="#09090c" />
         </svg>
       )}
+
+      {/* Wave 12 · World 01 */}
+      {conceptId === 'systemic-design' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="30" y="26" width="24" height="24" fill="#facc15" opacity="0.85" />
+          <polyline points="56,38 72,30 82,42 96,34" fill="none" stroke="#38bdf8" strokeWidth="2.2" />
+          <rect x="98" y="28" width="24" height="22" fill="#9896a0" stroke="#38bdf8" strokeWidth="1.8" />
+          <rect x="122" y="44" width="44" height="8" fill="#0ea5e9" opacity="0.8" />
+          <rect x="168" y="18" width="14" height="36" fill="#22c55e" opacity="0.85" />
+        </svg>
+      )}
+
+      {conceptId === 'sandbox-toybox' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="36" y="46" width="40" height="10" fill={accent} />
+          <path d="M 56 44 Q 98 8 146 32" fill="none" stroke="#f4f2ee" strokeWidth="2" strokeDasharray="4 3" />
+          <rect x="138" y="34" width="16" height="16" fill="#38bdf8" transform="rotate(14 146 42)" />
+          <rect x="158" y="26" width="16" height="16" fill="#facc15" transform="rotate(-12 166 34)" />
+          <circle cx="104" cy="20" r="7" fill={accent} />
+        </svg>
+      )}
+
+      {conceptId === 'environmental-storytelling' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="24" y1="56" x2="196" y2="56" stroke="#3a3a4a" strokeWidth="2" />
+          <polygon points="44,56 54,24 64,28 58,56" fill="#23222b" stroke="#9896a0" strokeWidth="1.4" />
+          <circle cx="110" cy="42" r="10" fill={accent} opacity="0.35" stroke={accent} strokeWidth="1.6" strokeDasharray="3 2" />
+          <line x1="166" y1="16" x2="166" y2="56" stroke="#f4f2ee" strokeWidth="2" />
+          <polygon points="166,18 190,24 166,34" fill={accent} />
+        </svg>
+      )}
+
+      {conceptId === 'ambient-life' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 52 32 Q 62 22 72 32 Q 82 22 92 32" fill="none" stroke="#f4f2ee" strokeWidth="2" />
+          <path d="M 124 22 Q 132 14 140 22 Q 148 14 156 22" fill="none" stroke="#f4f2ee" strokeWidth="1.6" />
+          <circle cx="62" cy="48" r="3" fill={accent} />
+          <circle cx="114" cy="42" r="2.5" fill="#facc15" />
+          <circle cx="164" cy="46" r="3" fill={accent} />
+          <circle cx="142" cy="52" r="2" fill="#facc15" opacity="0.7" />
+        </svg>
+      )}
+
+      {/* Wave 12 · World 02 */}
+      {conceptId === 'fixed-timestep' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <rect key={i} x={28 + i * 28} y="24" width="22" height="24" fill={accent} opacity={0.35 + (i % 2) * 0.45} stroke={accent} strokeWidth="1.5" />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'determinism' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="14" width="76" height="44" fill="#131318" stroke={accent} strokeWidth="1.6" />
+          <rect x="116" y="14" width="76" height="44" fill="#131318" stroke={accent} strokeWidth="1.6" />
+          <circle cx="66" cy="36" r="10" fill={accent} />
+          <circle cx="154" cy="36" r="10" fill={accent} />
+          <line x1="104" y1="36" x2="116" y2="36" stroke="#22c55e" strokeWidth="2.4" />
+        </svg>
+      )}
+
+      {conceptId === 'eventual-consistency' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="52" cy="48" r="12" fill="#1c1c24" stroke={accent} strokeWidth="2" />
+          <circle cx="110" cy="20" r="12" fill="#1c1c24" stroke="#22c55e" strokeWidth="2" />
+          <circle cx="168" cy="48" r="12" fill="#1c1c24" stroke={accent} strokeWidth="2" />
+          <line x1="62" y1="42" x2="98" y2="25" stroke={accent} strokeWidth="1.6" strokeDasharray="3 2" />
+          <line x1="122" y1="25" x2="158" y2="42" stroke={accent} strokeWidth="1.6" strokeDasharray="3 2" />
+          <line x1="64" y1="48" x2="156" y2="48" stroke="#22c55e" strokeWidth="1.6" />
+        </svg>
+      )}
+
+      {conceptId === 'livelock' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="64" cy="36" r="12" fill={accent} opacity="0.85" />
+          <circle cx="156" cy="36" r="12" fill="#f59e0b" opacity="0.85" />
+          <path d="M 80 28 L 140 28 M 140 44 L 80 44" stroke="#ef4444" strokeWidth="2" strokeDasharray="4 3" />
+        </svg>
+      )}
+
+      {conceptId === 'atomicity' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="16" width="164" height="40" fill="none" stroke={accent} strokeWidth="2" />
+          <rect x="38" y="24" width="42" height="24" fill={accent} opacity="0.35" stroke={accent} strokeWidth="1.2" />
+          <rect x="89" y="24" width="42" height="24" fill={accent} opacity="0.6" stroke={accent} strokeWidth="1.2" />
+          <rect x="140" y="24" width="42" height="24" fill="#22c55e" opacity="0.85" />
+        </svg>
+      )}
+
+      {/* Wave 12 · World 03 */}
+      {conceptId === 'translucency-transmission' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <rect key={i} x={32 + i * 26} y="14" width="13" height="44" fill="#23222b" />
+          ))}
+          <circle cx="110" cy="36" r="22" fill={accent} opacity="0.28" stroke="#ffffff" strokeWidth="2" />
+          <path d="M 96 22 Q 110 36 124 50" fill="none" stroke="#ffffff" strokeWidth="2" opacity="0.8" />
+        </svg>
+      )}
+
+      {conceptId === 'texture-bombing-anti-tiling' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="16" width="22" height="22" fill={accent} opacity="0.4" transform="rotate(12 45 27)" />
+          <rect x="74" y="20" width="22" height="22" fill={accent} opacity="0.7" transform="rotate(-24 85 31)" />
+          <rect x="116" y="14" width="22" height="22" fill={accent} opacity="0.55" transform="rotate(35 127 25)" />
+          <rect x="156" y="24" width="22" height="22" fill={accent} opacity="0.85" transform="rotate(-14 167 35)" />
+        </svg>
+      )}
+
+      {conceptId === 'wetness-puddles' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="14" width="168" height="44" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.2" />
+          <ellipse cx="110" cy="38" rx="64" ry="16" fill="#0ea5e9" opacity="0.35" stroke="#38bdf8" strokeWidth="1.8" />
+          <ellipse cx="104" cy="34" rx="28" ry="6" fill="#ffffff" opacity="0.4" />
+        </svg>
+      )}
+
+      {conceptId === 'contact-shadows' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="26" y="48" width="168" height="10" fill="#23222b" />
+          <circle cx="78" cy="34" r="14" fill="#f4f2ee" />
+          <ellipse cx="78" cy="49" rx="16" ry="3.5" fill="#09090c" />
+          <rect x="134" y="22" width="16" height="26" fill={accent} />
+          <ellipse cx="142" cy="49" rx="14" ry="3.5" fill="#09090c" />
+        </svg>
+      )}
+
+      {conceptId === 'bevelled-edges-edge-wear' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="74,14 146,14 158,26 158,46 146,58 74,58 62,46 62,26" fill="#1c1c24" stroke="#ffffff" strokeWidth="2.2" />
+          <polygon points="78,20 142,20 150,28 150,44 142,52 78,52 70,44 70,28" fill={accent} opacity="0.35" stroke={accent} strokeWidth="1.4" />
+        </svg>
+      )}
     </div>
   );
 };

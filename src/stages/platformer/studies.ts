@@ -1,5 +1,40 @@
 import { soundEngine } from '../../engine/audio';
 import {
+  AMB_LANTERN_L,
+  AMB_MAX_BIRDS,
+  AMB_MAX_FAR,
+  AMB_MAX_FLIES,
+  AMB_STARTLE_R,
+  AMB_WORLD_W,
+  STORY_BEATS,
+  SYS_CRATE_MAX_X,
+  SYS_CRATE_SIZE,
+  SYS_CRATE_START_X,
+  SYS_FLOOR_Y,
+  SYS_FRICTION,
+  SYS_GATE_HOME,
+  SYS_GOAL,
+  SYS_NODES,
+  SYS_PUDDLE,
+  SYS_COIL,
+  SYS_RECEIVER,
+  TOY_BUMPER,
+  TOY_CHIME,
+  TOY_CRATE,
+  TOY_FLOOR_Y,
+  TOY_TRAMP,
+  TOY_WORLD_W,
+  type AmbientBird,
+  type AmbientFly,
+  type AmbientLantern,
+  type AmbientState,
+  type PlayerState,
+  type StoryState,
+  type SystemicEdge,
+  type SystemicState,
+  type SysNode,
+  type ToyBody,
+  type ToyboxState,
   MM_INERT_TAU,
   MM_LAG,
   MM_TAUS,
@@ -1974,4 +2009,667 @@ export function stepPaceHazards(pc: PacingState, a: { dt: number; time: number; 
     if (want !== h.active && Math.abs(h.x - a.cx) > 170) h.active = want;
     h.alpha += ((h.active ? 1 : 0) - h.alpha) * k;
   }
+}
+
+// ───────────────────────── Wave 12 study scenes ─────────────────────────
+
+const W12_G = PLATFORMER_PHYSICS.gravity;
+const w12Clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+interface W12Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+const w12Overlap = (a: W12Box, b: W12Box) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+const w12Box = (p: PlayerState): W12Box => ({ x: p.x, y: p.y, w: p.w, h: p.h });
+/** Same melee hitbox the sim uses for crates, so the new scenes feel identical to every other strike. */
+const w12Hitbox = (p: PlayerState): W12Box => ({ x: p.facing === 1 ? p.x + p.w - 2 : p.x - 44, y: p.y - 2, w: 46, h: p.h + 4 });
+/** Euclidean gap (px) between two boxes — 0 when they touch or overlap. */
+export function boxGap(a: W12Box, b: W12Box): number {
+  return Math.hypot(Math.max(0, a.x - (b.x + b.w), b.x - (a.x + a.w)), Math.max(0, a.y - (b.y + b.h), b.y - (a.y + a.h)));
+}
+
+// ── Systemic design ──
+
+export function createSystemic(): SystemicState {
+  return {
+    on: false,
+    range: 85,
+    crateX: SYS_CRATE_START_X,
+    crateVx: 0,
+    crateFlash: 0,
+    powered: { coil: true, crate: false, puddle: false, receiver: false },
+    edges: [],
+    gateAmt: 0,
+    gateOpen: false,
+    zapCooldown: 0,
+    zapFlash: 0,
+    goals: 0,
+    inGoal: false,
+    pushes: 0,
+  };
+}
+
+export const sysCrateY = () => SYS_FLOOR_Y - SYS_CRATE_SIZE;
+
+export function sysBoxes(st: SystemicState): Record<SysNode, W12Box> {
+  return {
+    coil: SYS_COIL,
+    crate: { x: st.crateX, y: sysCrateY(), w: SYS_CRATE_SIZE, h: SYS_CRATE_SIZE },
+    puddle: SYS_PUDDLE,
+    receiver: SYS_RECEIVER,
+  };
+}
+
+/** The real propagation rule: every conductive pair closer than `range` is linked, and charge floods outward from the coil. */
+export function sysPropagate(boxes: Record<SysNode, W12Box>, range: number): { edges: SystemicEdge[]; powered: Record<SysNode, boolean> } {
+  const edges: SystemicEdge[] = [];
+  for (let i = 0; i < SYS_NODES.length; i++) {
+    for (let j = i + 1; j < SYS_NODES.length; j++) {
+      const a = SYS_NODES[i];
+      const b = SYS_NODES[j];
+      if (boxGap(boxes[a], boxes[b]) <= range) edges.push({ a, b });
+    }
+  }
+  const powered: Record<SysNode, boolean> = { coil: true, crate: false, puddle: false, receiver: false };
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const e of edges) {
+      if (powered[e.a] !== powered[e.b]) {
+        powered[e.a] = true;
+        powered[e.b] = true;
+        grew = true;
+      }
+    }
+  }
+  return { edges, powered };
+}
+
+export interface SystemicEvents {
+  struck: boolean;
+  zapped: boolean;
+  opened: boolean;
+  closed: boolean;
+  goal: boolean;
+  newlyCharged: boolean;
+}
+
+export function stepSystemic(st: SystemicState, a: { dt: number; on: boolean; range: number; p: PlayerState; gate: Platform | undefined }): SystemicEvents {
+  const { dt, p, gate } = a;
+  const ev: SystemicEvents = { struck: false, zapped: false, opened: false, closed: false, goal: false, newlyCharged: false };
+  st.on = a.on;
+  st.range = a.range;
+  st.crateFlash = Math.max(0, st.crateFlash - dt * 3);
+  st.zapCooldown = Math.max(0, st.zapCooldown - dt);
+  st.zapFlash = Math.max(0, st.zapFlash - dt * 2.4);
+  const S = SYS_CRATE_SIZE;
+  const cy = sysCrateY();
+
+  // Crate slide (strike impulse decays under floor friction)
+  if (st.crateVx !== 0) {
+    st.crateX += st.crateVx * dt;
+    const dec = SYS_FRICTION * dt;
+    st.crateVx = Math.abs(st.crateVx) <= dec ? 0 : st.crateVx - Math.sign(st.crateVx) * dec;
+  }
+  // Strike
+  if (p.attackTimer > 0 && !p.attackHitIds.has(7001) && w12Overlap(w12Hitbox(p), { x: st.crateX, y: cy, w: S, h: S })) {
+    p.attackHitIds.add(7001);
+    st.crateVx = p.facing * 560;
+    st.crateFlash = 1;
+    ev.struck = true;
+  }
+  // Stand on top / push from the side
+  const cb: W12Box = { x: st.crateX, y: cy, w: S, h: S };
+  if (w12Overlap(w12Box(p), cb)) {
+    const pen = p.y + p.h - cy;
+    if (p.vy >= 0 && pen <= Math.max(14, p.vy * dt + 4)) {
+      p.y = cy - p.h;
+      p.vy = 0;
+      p.grounded = true;
+    } else if (p.x + p.w / 2 < st.crateX + S / 2) {
+      st.crateX += p.x + p.w - st.crateX;
+      st.crateVx = 0;
+      if (st.crateX > SYS_CRATE_MAX_X) {
+        st.crateX = SYS_CRATE_MAX_X;
+        p.x = st.crateX - p.w;
+      }
+      if (p.vx > 20) st.pushes += dt;
+    } else {
+      st.crateX -= st.crateX + S - p.x;
+      st.crateVx = 0;
+      if (st.crateX < 14) {
+        st.crateX = 14;
+        p.x = st.crateX + S;
+      }
+      if (p.vx < -20) st.pushes += dt;
+    }
+  }
+  if (st.crateX > SYS_CRATE_MAX_X) {
+    st.crateX = SYS_CRATE_MAX_X;
+    st.crateVx = 0;
+  }
+  if (st.crateX < 14) {
+    st.crateX = 14;
+    st.crateVx = 0;
+  }
+
+  // Propagation (ON) vs isolated props (OFF)
+  const prevCrate = st.powered.crate;
+  if (a.on) {
+    const r = sysPropagate(sysBoxes(st), a.range);
+    st.edges = r.edges;
+    st.powered = r.powered;
+  } else {
+    st.edges = [];
+    st.powered = { coil: true, crate: false, puddle: false, receiver: false };
+  }
+  ev.newlyCharged = st.powered.crate && !prevCrate;
+
+  // Zap: stepping in a live puddle
+  const feetInPuddle = p.y + p.h >= SYS_PUDDLE.y - 2 && p.x + p.w > SYS_PUDDLE.x && p.x < SYS_PUDDLE.x + SYS_PUDDLE.w;
+  if (a.on && st.powered.puddle && feetInPuddle && st.zapCooldown <= 0) {
+    p.vy = -470;
+    p.grounded = false;
+    st.zapCooldown = 0.8;
+    st.zapFlash = 1;
+    ev.zapped = true;
+  }
+
+  // Gate follows the receiver (re-locks only once the doorway is clear)
+  const want = a.on && st.powered.receiver;
+  st.gateAmt = w12Clamp(st.gateAmt + (want ? 1 : -1) * dt * 2.2, 0, 1);
+  if (gate) {
+    if (!st.gateOpen && st.gateAmt >= 0.5 && want) {
+      st.gateOpen = true;
+      gate.homeX = SYS_GATE_HOME.x;
+      gate.x = -5000;
+      ev.opened = true;
+    } else if (st.gateOpen && !want && st.gateAmt < 0.5) {
+      if (!w12Overlap(w12Box(p), { x: SYS_GATE_HOME.x, y: SYS_GATE_HOME.y, w: SYS_GATE_HOME.w, h: SYS_GATE_HOME.h })) {
+        st.gateOpen = false;
+        gate.x = SYS_GATE_HOME.x;
+        ev.closed = true;
+      } else {
+        st.gateAmt = 0.5;
+      }
+    }
+  }
+
+  const inGoal = w12Overlap(w12Box(p), SYS_GOAL) && p.grounded;
+  if (inGoal && !st.inGoal) {
+    st.goals += 1;
+    ev.goal = true;
+  }
+  st.inGoal = inGoal;
+  return ev;
+}
+
+// ── Sandbox toybox ──
+
+export function toySpawn(): ToyBody[] {
+  const S = TOY_CRATE;
+  const out: ToyBody[] = [];
+  let id = 0;
+  const add = (x: number, y: number) => out.push({ id: ++id, x, y, w: S, h: S, vx: 0, vy: 0, squash: 0, flash: 0 });
+  const x0 = 640;
+  const gap = 1;
+  for (let i = 0; i < 3; i++) add(x0 + i * (S + gap), TOY_FLOOR_Y - S);
+  for (let i = 0; i < 2; i++) add(x0 + S / 2 + i * (S + gap), TOY_FLOOR_Y - 2 * S - 1);
+  add(x0 + S + gap / 2 + 0.5, TOY_FLOOR_Y - 3 * S - 2);
+  add(470, TOY_FLOOR_Y - S);
+  add(890, TOY_FLOOR_Y - S);
+  return out;
+}
+
+export function createToybox(): ToyboxState {
+  return {
+    on: false,
+    k: 1.1,
+    bodies: [],
+    trampSquash: 0,
+    bumperSquash: 0,
+    chimeSwing: 0,
+    chimeRing: 0,
+    triggered: 0,
+    trampHits: 0,
+    bumperHits: 0,
+    chimeHits: 0,
+    crateHits: 0,
+    trampCd: 0,
+    bumperCd: 0,
+    chimeCd: 0,
+    lastEvent: '',
+    eventFlash: 0,
+  };
+}
+
+export const TOY_TRAMP_V = 760;
+export const TOY_BUMP_VX = 360;
+export const TOY_BUMP_VY = 900;
+export const TOY_STRIKE_VX = 430;
+export const TOY_STRIKE_VY = 300;
+export const toyFloorE = (k: number) => w12Clamp(0.12 + 0.22 * k, 0.1, 0.62);
+export const toyBodyE = (k: number) => w12Clamp(0.1 + 0.2 * k, 0.1, 0.55);
+/** Resting stacks carry ~30 px/s of gravity jitter per tick, so only real motion counts as "active". */
+export const toyMoving = (b: ToyBody) => Math.hypot(b.vx, b.vy) > 45;
+
+export interface ToyEvent {
+  kind: 'tramp' | 'bumper' | 'chime' | 'strike' | 'stomp' | 'clack';
+  x: number;
+  y: number;
+  power: number;
+}
+
+export function stepToybox(st: ToyboxState, a: { dt: number; on: boolean; k: number; p: PlayerState; time: number }): { events: ToyEvent[]; carryVx: number | null } {
+  const { dt, p } = a;
+  const events: ToyEvent[] = [];
+  const emit = (e: ToyEvent) => {
+    events.push(e);
+    st.triggered += 1;
+    st.lastEvent = e.kind.toUpperCase();
+    st.eventFlash = 1;
+    if (e.kind === 'tramp') st.trampHits += 1;
+    else if (e.kind === 'bumper') st.bumperHits += 1;
+    else if (e.kind === 'chime') st.chimeHits += 1;
+    else st.crateHits += 1;
+  };
+  st.on = a.on;
+  st.k = a.k;
+  st.eventFlash = Math.max(0, st.eventFlash - dt * 2);
+  st.trampSquash = Math.max(0, st.trampSquash - dt * 4);
+  st.bumperSquash = Math.max(0, st.bumperSquash - dt * 4);
+  st.chimeRing = Math.max(0, st.chimeRing - dt * 1.4);
+  st.trampCd = Math.max(0, st.trampCd - dt);
+  st.bumperCd = Math.max(0, st.bumperCd - dt);
+  st.chimeCd = Math.max(0, st.chimeCd - dt);
+  st.chimeSwing *= Math.exp(-1.1 * dt);
+  if (!a.on) {
+    st.bodies = [];
+    return { events, carryVx: null };
+  }
+  if (st.bodies.length === 0) st.bodies = toySpawn();
+  const k = a.k;
+  const S = TOY_CRATE;
+  const eF = toyFloorE(k);
+  const eB = toyBodyE(k);
+
+  // Integrate + floor / walls + trampoline / bumper pads
+  for (const b of st.bodies) {
+    b.squash = Math.max(0, b.squash - dt * 5);
+    b.flash = Math.max(0, b.flash - dt * 5);
+    b.vy += W12_G * dt;
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    if (b.x < 14) {
+      b.x = 14;
+      b.vx = Math.abs(b.vx) * eB;
+    } else if (b.x + b.w > TOY_WORLD_W - 14) {
+      b.x = TOY_WORLD_W - 14 - b.w;
+      b.vx = -Math.abs(b.vx) * eB;
+    }
+    if (b.y + b.h >= TOY_FLOOR_Y) {
+      b.y = TOY_FLOOR_Y - b.h;
+      const cx = b.x + b.w / 2;
+      const overTramp = cx > TOY_TRAMP.x && cx < TOY_TRAMP.x + TOY_TRAMP.w;
+      const overBumper = cx > TOY_BUMPER.x && cx < TOY_BUMPER.x + TOY_BUMPER.w;
+      if (overTramp && b.vy > -5) {
+        b.vy = -TOY_TRAMP_V * k * 0.92;
+        st.trampSquash = 1;
+        b.squash = 0.6;
+        emit({ kind: 'tramp', x: cx, y: TOY_TRAMP.y, power: 1 });
+      } else if (overBumper && b.vy > -5) {
+        b.vy = -TOY_BUMP_VY * k * 0.8;
+        b.vx = TOY_BUMP_VX * k * 0.8;
+        st.bumperSquash = 1;
+        b.squash = 0.6;
+        emit({ kind: 'bumper', x: cx, y: TOY_BUMPER.y, power: 1 });
+      } else if (b.vy > 90) {
+        if (b.vy > 220) b.squash = Math.min(1, b.vy / 900);
+        b.vy = -b.vy * eF;
+      } else {
+        b.vy = 0;
+      }
+      // floor friction
+      const dec = 520 * dt;
+      b.vx = Math.abs(b.vx) <= dec ? 0 : b.vx - Math.sign(b.vx) * dec;
+    }
+  }
+
+  // Strike → impulse
+  if (p.attackTimer > 0) {
+    const hb = w12Hitbox(p);
+    for (const b of st.bodies) {
+      const hid = 8000 + b.id;
+      if (p.attackHitIds.has(hid) || !w12Overlap(hb, b)) continue;
+      p.attackHitIds.add(hid);
+      b.vx = p.facing * TOY_STRIKE_VX * k;
+      b.vy = -TOY_STRIKE_VY * k;
+      b.flash = 1;
+      b.squash = 0.5;
+      emit({ kind: 'strike', x: b.x + b.w / 2, y: b.y + b.h / 2, power: k });
+    }
+  }
+
+  // Player ↔ crate: stomp-bounce, stand, or shove
+  for (const b of st.bodies) {
+    if (!w12Overlap(w12Box(p), b)) continue;
+    const pen = p.y + p.h - b.y;
+    if (p.vy >= 0 && pen <= Math.max(16, p.vy * dt + 4)) {
+      if (p.vy > 220) {
+        p.y = b.y - p.h;
+        p.vy = -430 * k;
+        p.grounded = false;
+        b.vy += 180;
+        b.squash = 0.8;
+        emit({ kind: 'stomp', x: b.x + b.w / 2, y: b.y, power: k });
+      } else {
+        p.y = b.y - p.h;
+        p.vy = 0;
+        p.grounded = true;
+      }
+    } else if (p.x + p.w / 2 < b.x + b.w / 2) {
+      b.x += p.x + p.w - b.x;
+      if (p.vx > 0) b.vx = Math.max(b.vx, p.vx * 0.9);
+    } else {
+      b.x -= b.x + b.w - p.x;
+      if (p.vx < 0) b.vx = Math.min(b.vx, p.vx * 0.9);
+    }
+    if (b.x < 14) {
+      b.x = 14;
+      p.x = b.x + b.w;
+    } else if (b.x + b.w > TOY_WORLD_W - 14) {
+      b.x = TOY_WORLD_W - 14 - b.w;
+      p.x = b.x - p.w;
+    }
+  }
+
+  // Crate ↔ crate (equal masses, restitution scales with Elasticity)
+  const order = [...st.bodies].sort((m, n) => n.y - m.y);
+  for (let iter = 0; iter < 3; iter++) {
+    for (let i = 0; i < order.length; i++) {
+      for (let j = i + 1; j < order.length; j++) {
+        const A = order[i];
+        const B = order[j];
+        const ox = Math.min(A.x + A.w, B.x + B.w) - Math.max(A.x, B.x);
+        const oy = Math.min(A.y + A.h, B.y + B.h) - Math.max(A.y, B.y);
+        if (ox <= 0.4 || oy <= 0.4) continue;
+        let nx = 0;
+        let ny = 0;
+        if (ox < oy) {
+          nx = A.x + A.w / 2 < B.x + B.w / 2 ? 1 : -1;
+          A.x -= (nx * ox) / 2;
+          B.x += (nx * ox) / 2;
+        } else {
+          ny = A.y + A.h / 2 < B.y + B.h / 2 ? 1 : -1;
+          // A is lower in the sorted order → keep it planted, lift the upper one
+          if (ny > 0) B.y += oy;
+          else B.y -= oy;
+        }
+        const vn = (B.vx - A.vx) * nx + (B.vy - A.vy) * ny;
+        if (vn < 0 && ny < 0 && -vn < 90) {
+          // Resting on the crate below: inherit its velocity instead of jittering under gravity
+          if (B.vy > A.vy) B.vy = A.vy;
+        } else if (vn < 0) {
+          const e = -vn < 90 ? 0 : eB;
+          const J = (-(1 + e) * vn) / 2;
+          A.vx -= J * nx;
+          A.vy -= J * ny;
+          B.vx += J * nx;
+          B.vy += J * ny;
+          if (-vn > 170 && iter === 0) {
+            A.flash = B.flash = Math.max(A.flash, 0.6);
+            emit({ kind: 'clack', x: (A.x + B.x + S) / 2, y: (A.y + B.y + S) / 2, power: Math.min(1.5, -vn / 400) });
+          }
+        }
+        if (ny !== 0) {
+          // tangential friction on stacked faces
+          const tv = (A.vx + B.vx) / 2;
+          A.vx += (tv - A.vx) * 0.25;
+          B.vx += (tv - B.vx) * 0.25;
+        }
+      }
+    }
+  }
+  for (const b of st.bodies) {
+    if (b.y + b.h > TOY_FLOOR_Y) b.y = TOY_FLOOR_Y - b.h;
+    if (b.x < 14) b.x = 14;
+    if (b.x + b.w > TOY_WORLD_W - 14) b.x = TOY_WORLD_W - 14 - b.w;
+  }
+
+  // Player on the trampoline and the spring bumper
+  let carryVx: number | null = null;
+  const standing = p.y + p.h >= TOY_FLOOR_Y - 5 && p.vy >= 0;
+  if (standing && st.trampCd <= 0 && p.x + p.w > TOY_TRAMP.x && p.x < TOY_TRAMP.x + TOY_TRAMP.w) {
+    p.vy = -TOY_TRAMP_V * k;
+    p.grounded = false;
+    st.trampCd = 0.2;
+    st.trampSquash = 1;
+    emit({ kind: 'tramp', x: p.x + p.w / 2, y: TOY_TRAMP.y, power: k });
+  }
+  if (standing && st.bumperCd <= 0 && p.x + p.w > TOY_BUMPER.x && p.x < TOY_BUMPER.x + TOY_BUMPER.w) {
+    p.vy = -TOY_BUMP_VY * k;
+    p.grounded = false;
+    st.bumperCd = 0.35;
+    st.bumperSquash = 1;
+    emit({ kind: 'bumper', x: p.x + p.w / 2, y: TOY_BUMPER.y, power: k });
+    carryVx = TOY_BUMP_VX * k;
+  }
+  // Chime bell — rung by the hero or any crate that reaches it
+  const bell = { x: TOY_CHIME.x - TOY_CHIME.r, y: TOY_CHIME.y - TOY_CHIME.r, w: TOY_CHIME.r * 2, h: TOY_CHIME.r * 2 };
+  if (st.chimeCd <= 0) {
+    let ringer: { x: number; y: number; vx: number } | null = null;
+    if (w12Overlap(w12Box(p), bell)) ringer = { x: p.x + p.w / 2, y: p.y + p.h / 2, vx: p.vx };
+    else {
+      for (const b of st.bodies) {
+        if (w12Overlap(b, bell)) {
+          ringer = { x: b.x + b.w / 2, y: b.y + b.h / 2, vx: b.vx };
+          b.vy = Math.abs(b.vy) * 0.5 + 80;
+          break;
+        }
+      }
+    }
+    if (ringer) {
+      st.chimeCd = 0.55;
+      st.chimeRing = 1;
+      st.chimeSwing += w12Clamp(ringer.vx / 260, -1.2, 1.2) || 0.6;
+      emit({ kind: 'chime', x: TOY_CHIME.x, y: TOY_CHIME.y, power: k });
+    }
+  }
+  return { events, carryVx };
+}
+
+// ── Environmental storytelling ──
+
+export function createStory(): StoryState {
+  return { on: false, detail: 1, seen: STORY_BEATS.map(() => false), pulse: STORY_BEATS.map(() => 0), seenCount: 0 };
+}
+
+/** Visibility (0..1) of vignette i — the first beats of the story survive the longest as Detail drops. */
+export const storyAlpha = (detail: number, i: number) => w12Clamp(detail * STORY_BEATS.length - i, 0, 1);
+
+export function stepStory(st: StoryState, a: { dt: number; on: boolean; detail: number; cx: number }): number[] {
+  const found: number[] = [];
+  st.on = a.on;
+  st.detail = a.detail;
+  for (let i = 0; i < STORY_BEATS.length; i++) {
+    st.pulse[i] = Math.max(0, st.pulse[i] - a.dt * 1.1);
+    if (!a.on) {
+      st.seen[i] = false;
+      continue;
+    }
+    const b = STORY_BEATS[i];
+    if (!st.seen[i] && storyAlpha(a.detail, i) >= 0.5 && Math.abs(a.cx - b.x) <= b.reach) {
+      st.seen[i] = true;
+      st.pulse[i] = 1;
+      found.push(b.id);
+    }
+  }
+  st.seenCount = st.seen.filter(Boolean).length;
+  return found;
+}
+
+// ── Ambient life ──
+
+export const AMB_PERCHES: { x: number; y: number }[] = [
+  { x: 330, y: 420 }, { x: 440, y: 420 }, { x: 580, y: 366 }, { x: 690, y: 366 },
+  { x: 830, y: 312 }, { x: 940, y: 312 }, { x: 1100, y: 258 }, { x: 1230, y: 258 },
+  { x: 1370, y: 258 }, { x: 1480, y: 258 }, { x: 1620, y: 312 }, { x: 1730, y: 312 },
+  { x: 1860, y: 366 }, { x: 1960, y: 366 }, { x: 2150, y: 420 }, { x: 2220, y: 420 },
+];
+/** Lantern gallows: x of the bob, y of the rope anchor (the surface below sits at ay + 28 + L). */
+export const AMB_LANTERN_SPOTS: { x: number; ay: number }[] = [
+  { x: 300, ay: 320 }, { x: 660, ay: 266 }, { x: 900, ay: 212 }, { x: 1180, ay: 158 },
+  { x: 1440, ay: 158 }, { x: 1690, ay: 212 }, { x: 1930, ay: 266 },
+];
+export const AMB_LANTERN_R = 14;
+export const lanternBob = (l: AmbientLantern) => ({ x: l.ax + AMB_LANTERN_L * Math.sin(l.theta), y: l.ay + AMB_LANTERN_L * Math.cos(l.theta) });
+
+export function createAmbient(): AmbientState {
+  const birds: AmbientBird[] = AMB_PERCHES.slice(0, AMB_MAX_BIRDS).map((s, i) => ({
+    id: i, px: s.x, py: s.y, x: s.x, y: s.y, vx: 0, vy: 0, mode: 'perched', timer: 0, dir: 1, flap: 0,
+  }));
+  const flies: AmbientFly[] = [];
+  for (let i = 0; i < AMB_MAX_FLIES; i++) {
+    const hx = 80 + ((i * 137.508) % (AMB_WORLD_W - 160));
+    const hy = 130 + ((i * 61.803) % 230);
+    flies.push({ id: i, hx, hy, x: hx, y: hy, vx: 0, vy: 0, phase: i * 2.399 });
+  }
+  const lanterns: AmbientLantern[] = AMB_LANTERN_SPOTS.map((s, i) => ({ id: i, ax: s.x, ay: s.ay, theta: 0, omega: 0 }));
+  return { on: false, density: 1, birds, flies, lanterns, nBirds: 0, nFlies: 0, nFar: 0, startled: 0, swaying: 0, totalStartles: 0 };
+}
+
+export function ambCounts(density: number) {
+  const d = w12Clamp(density, 0, 2) / 2;
+  return { nBirds: Math.round(AMB_MAX_BIRDS * d), nFlies: Math.round(AMB_MAX_FLIES * d), nFar: Math.round(AMB_MAX_FAR * d) };
+}
+
+/** Parallax distant bird (stateless, time-driven) — position in screen-space fractions of a looping sky lane. */
+export function ambFarBird(i: number, time: number) {
+  const speed = 16 + (i % 4) * 5;
+  const lane = ((i * 0.381966 + time * speed * 0.00035) % 1 + 1) % 1;
+  return { lane, y: 70 + ((i * 37) % 90) + Math.sin(time * 0.9 + i) * 6, flap: Math.sin(time * (7 + (i % 3)) + i * 1.3) };
+}
+
+export function stepAmbient(st: AmbientState, a: { dt: number; time: number; on: boolean; density: number; p: PlayerState }): { startles: { x: number; y: number }[] } {
+  const { dt, time, p } = a;
+  const startles: { x: number; y: number }[] = [];
+  st.on = a.on;
+  st.density = a.density;
+  const pcx = p.x + p.w / 2;
+  const pcy = p.y + p.h / 2;
+  const counts = a.on ? ambCounts(a.density) : { nBirds: 0, nFlies: 0, nFar: 0 };
+  st.nBirds = counts.nBirds;
+  st.nFlies = counts.nFlies;
+  st.nFar = counts.nFar;
+
+  // Birds
+  let startled = 0;
+  for (const b of st.birds) {
+    if (b.id >= counts.nBirds) {
+      b.mode = 'perched';
+      b.x = b.px;
+      b.y = b.py;
+      b.vx = b.vy = 0;
+      continue;
+    }
+    b.flap += dt * (b.mode === 'perched' ? 0 : 22);
+    const dPerch = Math.hypot(pcx - b.px, pcy - (b.py - 8));
+    if (b.mode === 'perched') {
+      if (dPerch < AMB_STARTLE_R) {
+        b.mode = 'flee';
+        b.timer = 0;
+        b.dir = pcx < b.px ? 1 : -1;
+        b.vx = b.dir * (150 + (b.id % 4) * 26);
+        b.vy = -(230 + (b.id % 3) * 40);
+        st.totalStartles += 1;
+        startles.push({ x: b.x, y: b.y });
+      }
+    } else if (b.mode === 'flee') {
+      b.timer += dt;
+      const targetY = b.py - 150 - (b.id % 5) * 16;
+      b.vy += ((targetY - b.y) * 3.2 - b.vy * 1.6) * dt;
+      b.vx += (b.dir * 130 - b.vx) * 0.8 * dt;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      if (b.timer > 2.2 + (b.id % 3) * 0.4 && dPerch > AMB_STARTLE_R * 1.7) b.mode = 'return';
+    } else {
+      // return: glide back to the perch, scatter again if the hero is still there
+      if (dPerch < AMB_STARTLE_R * 0.9) {
+        b.mode = 'flee';
+        b.timer = 0;
+        b.dir = pcx < b.px ? 1 : -1;
+        b.vx = b.dir * 150;
+        b.vy = -200;
+      } else {
+        const dx = b.px - b.x;
+        const dy = b.py - b.y;
+        const dist = Math.hypot(dx, dy);
+        const sp = Math.min(190, 40 + dist * 1.4);
+        b.vx += ((dx / (dist || 1)) * sp - b.vx) * 3 * dt;
+        b.vy += ((dy / (dist || 1)) * sp - b.vy) * 3 * dt;
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        if (dist < 5) {
+          b.mode = 'perched';
+          b.x = b.px;
+          b.y = b.py;
+          b.vx = b.vy = 0;
+        }
+      }
+    }
+    b.x = w12Clamp(b.x, 8, AMB_WORLD_W - 8);
+    if (b.mode !== 'perched') startled += 1;
+  }
+  st.startled = startled;
+
+  // Fireflies / pollen motes
+  for (const f of st.flies) {
+    if (f.id >= counts.nFlies) continue;
+    const A = 26 + (f.id % 5) * 6;
+    const tx = f.hx + A * Math.sin(0.55 * time + f.phase);
+    const ty = f.hy + A * 0.6 * Math.cos(0.41 * time + f.phase * 1.7);
+    f.vx += (tx - f.x) * 2.6 * dt;
+    f.vy += (ty - f.y) * 2.6 * dt;
+    const dx = f.x - pcx;
+    const dy = f.y - pcy;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 80) {
+      const push = (1 - dist / 80) * 520 * dt;
+      f.vx += (dx / (dist || 1)) * push;
+      f.vy += (dy / (dist || 1)) * push;
+    }
+    const damp = Math.exp(-1.7 * dt);
+    f.vx *= damp;
+    f.vy *= damp;
+    f.x += f.vx * dt;
+    f.y += f.vy * dt;
+  }
+
+  // Lanterns: damped pendulum θ'' = −ω0² sinθ − cθ' + breeze, brushed by the hero
+  let swaying = 0;
+  const gain = a.on ? w12Clamp(a.density, 0, 2) : 0;
+  for (const l of st.lanterns) {
+    if (gain <= 0) {
+      l.theta = 0;
+      l.omega = 0;
+      continue;
+    }
+    const breeze = 0.9 * gain * Math.sin(0.8 * time + l.id * 1.7);
+    l.omega += (-11 * Math.sin(l.theta) - 0.8 * l.omega + breeze) * dt;
+    const bob = lanternBob(l);
+    const hit = bob.x + AMB_LANTERN_R > p.x && bob.x - AMB_LANTERN_R < p.x + p.w && bob.y + AMB_LANTERN_R > p.y && bob.y - AMB_LANTERN_R < p.y + p.h;
+    if (hit) {
+      const vTan = AMB_LANTERN_L * l.omega;
+      const vRel = p.vx * Math.cos(l.theta) - vTan;
+      l.omega += (vRel / AMB_LANTERN_L) * Math.min(1, 7 * dt) * Math.min(1.5, gain);
+    }
+    l.theta += l.omega * dt;
+    l.theta = w12Clamp(l.theta, -1.25, 1.25);
+    if (Math.abs(l.theta) > 0.02 || Math.abs(l.omega) > 0.1) swaying += 1;
+  }
+  st.swaying = swaying;
+  return { startles };
 }

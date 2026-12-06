@@ -50,6 +50,10 @@ import { motionMatchingConcept } from './motionMatching';
 import { adaptiveTriggersConcept } from './adaptiveTriggers';
 import { turnCurvesConcept } from './turnCurves';
 import { difficultyPacingConcept } from './difficultyPacing';
+import { systemicDesignConcept } from './systemicDesign';
+import { sandboxToyboxConcept } from './sandboxToybox';
+import { envStorytellingConcept } from './envStorytelling';
+import { ambientLifeConcept } from './ambientLife';
 
 export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   coyoteTimeConcept,
@@ -103,6 +107,10 @@ export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   adaptiveTriggersConcept,
   turnCurvesConcept,
   difficultyPacingConcept,
+  systemicDesignConcept,
+  sandboxToyboxConcept,
+  envStorytellingConcept,
+  ambientLifeConcept,
 ];
 
 export const BUILT_CONCEPT_MAP = new Map<string, PlatformerConceptModule<any>>(

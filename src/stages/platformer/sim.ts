@@ -25,6 +25,9 @@ import {
   META_MAGNET_R,
   META_RUN_SECONDS,
   PACE_FINISH_X,
+  STORY_BEATS,
+  SYS_FLOOR_Y,
+  SYS_GATE_HOME,
   PACE_FLOOR_Y,
   PACE_START_X,
   PACE_STAGES,
@@ -101,6 +104,14 @@ import {
   createMeta,
   createMotionMatch,
   createPacing,
+  createSystemic,
+  createToybox,
+  createStory,
+  createAmbient,
+  stepSystemic,
+  stepToybox,
+  stepStory,
+  stepAmbient,
   createTrigger,
   createTurn,
   PACE_DRONE_R,
@@ -257,6 +268,7 @@ export class PlatformerSim {
   public world: WorldSnapshot;
   public runtimes: Map<string, ActivePedalRuntime> = new Map();
   public playAudio: boolean;
+  private toyCarry: { vx: number; t: number } | null = null;
   private rng: () => number;
   private modules: PlatformerConceptModule<any>[];
   private seenChoiceSeq = choiceKeySeq;
@@ -274,6 +286,7 @@ export class PlatformerSim {
     if (this.scene.triggerRange || this.scene.turretGallery) ensureHeldKeys();
     this.playAudio = playAudio;
     this.rng = createRng(1337);
+    this.toyCarry = null;
     this.world = this.createInitialWorld();
     this.updateMovingPlatforms(false);
     this.initRuntimes();
@@ -395,6 +408,10 @@ export class PlatformerSim {
       trigger: this.scene.triggerRange ? createTrigger() : null,
       turn: this.scene.turretGallery ? createTurn() : null,
       pacing: this.scene.pacingGauntlet ? createPacing() : null,
+      systemic: this.scene.systemicRoom ? createSystemic() : null,
+      toybox: this.scene.toyboxArena ? createToybox() : null,
+      story: this.scene.storyChamber ? createStory() : null,
+      ambient: this.scene.ambientCourtyard ? createAmbient() : null,
       camera: {
         x: 0,
         y: 0,
@@ -1154,6 +1171,10 @@ export class PlatformerSim {
     this.updateTrigger(dt);
     this.updateTurn(dt, input);
     this.updatePacing(dt);
+    this.updateSystemic(dt);
+    this.updateToybox(dt);
+    this.updateStory(dt);
+    this.updateAmbient(dt);
 
     for (const crate of this.world.crates) {
       if (crate.hitFlash > 0) crate.hitFlash = Math.max(0, crate.hitFlash - dt);
@@ -2351,6 +2372,91 @@ export class PlatformerSim {
       this.fountain(cx, p.y, on ? '#FDE68A' : '#9CA3AF', 26, 0.9);
       if (this.playAudio) playFanfare(on ? 5 : 3);
     }
+  }
+
+  /** Systemic Design: crate push / strike, conductivity propagation (coil → crate → puddle → receiver), the powered gate and puddle zaps. */
+  private updateSystemic(dt: number) {
+    const sy = this.world.systemic;
+    if (!sy) return;
+    const p = this.world.player;
+    const on = this.sceneConceptParams('systemic-design') !== null;
+    const range = this.paramOf('systemic-design', 'range', 85);
+    const gate = this.scene.platforms.find((pl) => pl.role === 'gate');
+    const ev = stepSystemic(sy, { dt, on, range, p, gate });
+    if (ev.struck) {
+      this.spawnParticles(sy.crateX + 19, SYS_FLOOR_Y - 19, '#C9D1DA', 9, 190);
+      if (this.playAudio) soundEngine.playHit(1.3, 0.5, false);
+    }
+    if (ev.newlyCharged) {
+      this.spawnParticles(sy.crateX + 19, SYS_FLOOR_Y - 19, '#FDE68A', 12, 220);
+      if (this.playAudio) soundEngine.playJump(2.2, 0.1);
+    }
+    if (ev.zapped) {
+      this.spawnParticles(p.x + p.w / 2, p.y + p.h, '#7DD3FC', 18, 280);
+      if (this.playAudio) soundEngine.playHit(1.9, 0.5, true);
+    }
+    if (ev.opened) {
+      this.spawnParticles(SYS_GATE_HOME.x + SYS_GATE_HOME.w / 2, 330, '#34D399', 18, 220);
+      this.emit('gateOpened', { x: SYS_GATE_HOME.x + SYS_GATE_HOME.w / 2, y: 330 });
+      if (this.playAudio) playFanfare(3);
+    }
+    if (ev.goal) {
+      this.fountain(p.x + p.w / 2, p.y, '#FDE68A', 22, 0.9);
+      if (this.playAudio) playFanfare(on ? 5 : 3);
+    }
+  }
+
+  /** Sandbox Toybox: crates, trampoline, spring bumper and chime bell (zero fail states). */
+  private updateToybox(dt: number) {
+    const tb = this.world.toybox;
+    if (!tb) return;
+    const p = this.world.player;
+    const on = this.sceneConceptParams('sandbox-toybox') !== null;
+    const k = Math.max(0.5, Math.min(1.8, this.paramOf('sandbox-toybox', 'elasticity', 110) / 100));
+    const prevCarry = this.toyCarry;
+    const r = stepToybox(tb, { dt, on, k, p, time: this.world.time });
+    if (r.carryVx !== null) this.toyCarry = { vx: r.carryVx, t: 1.1 };
+    else if (prevCarry) this.toyCarry = prevCarry;
+    // The cannon-style launch keeps its horizontal speed while airborne (the hero's own air drag would otherwise eat it)
+    if (this.toyCarry) {
+      this.toyCarry.t -= dt;
+      if (this.toyCarry.t <= 0 || p.grounded) this.toyCarry = null;
+      else p.vx = this.toyCarry.vx;
+    }
+    for (const e of r.events) {
+      const col = e.kind === 'chime' ? '#FDE68A' : e.kind === 'tramp' ? '#34D399' : e.kind === 'bumper' ? '#FF6B4A' : '#E8C492';
+      this.spawnParticles(e.x, e.y, col, e.kind === 'clack' ? 4 : e.kind === 'chime' ? 18 : 10, 150 + 90 * e.power);
+      if (!this.playAudio) continue;
+      if (e.kind === 'chime') soundEngine.playJump(2.6 + this.rng() * 0.8, 0.14);
+      else if (e.kind === 'tramp' || e.kind === 'bumper') soundEngine.playJump(1.2 + 0.4 * e.power, 0.14);
+      else if (e.kind === 'clack') soundEngine.playHit(1.5, 0.22 * Math.min(1, e.power), false);
+      else soundEngine.playHit(1.1, 0.4, false);
+    }
+  }
+
+  /** Environmental Storytelling: walking past a vignette registers it as discovered. */
+  private updateStory(dt: number) {
+    const st = this.world.story;
+    if (!st) return;
+    const p = this.world.player;
+    const on = this.sceneConceptParams('environmental-storytelling') !== null;
+    const detail = Math.max(0, Math.min(1, this.paramOf('environmental-storytelling', 'detail', 100) / 100));
+    const found = stepStory(st, { dt, on, detail, cx: p.x + p.w / 2 });
+    for (const id of found) {
+      const b = STORY_BEATS[id - 1];
+      this.spawnParticles(b.x, b.y, '#FDE68A', 8, 110);
+      if (this.playAudio) soundEngine.playJump(1.5 + id * 0.12, 0.07);
+    }
+  }
+
+  /** Ambient Life: startled birds, drifting fireflies and swaying lanterns. */
+  private updateAmbient(dt: number) {
+    const am = this.world.ambient;
+    if (!am) return;
+    const on = this.sceneConceptParams('ambient-life') !== null;
+    const density = Math.max(0, Math.min(2, this.paramOf('ambient-life', 'density', 100) / 100));
+    const r = stepAmbient(am, { dt, time: this.world.time, on, density, p: this.world.player });
+    if (r.startles.length > 0 && this.playAudio) soundEngine.playJump(3.2, 0.05);
   }
 
   /** Applies the Meta Loop on/gain slider and wipes persistence when OFF (called at the top of the movement step). */

@@ -1,4 +1,13 @@
 import {
+  SYS_FLOOR_Y,
+  SYS_GATE_HOME,
+  SYS_WORLD_W,
+  TOY_FLOOR_Y,
+  TOY_WORLD_W,
+  STORY_FLOOR_Y,
+  STORY_WORLD_W,
+  AMB_FLOOR_Y,
+  AMB_WORLD_W,
   MM_FLOOR_Y,
   MM_WORLD_W,
   PACE_FLOOR_Y,
@@ -166,6 +175,14 @@ export interface SceneDef {
   turretGallery?: boolean;
   /** Four-stage hazard gauntlet (Difficulty Curve / Pacing). */
   pacingGauntlet?: boolean;
+  /** Elemental conductivity chemistry room (Systemic Design). */
+  systemicRoom?: boolean;
+  /** Joyful physics playpen (Sandbox Toybox). */
+  toyboxArena?: boolean;
+  /** Ruined sanctuary chamber with five narrative vignettes (Environmental Storytelling). */
+  storyChamber?: boolean;
+  /** Terraced courtyard with birds, fireflies and lanterns (Ambient Life). */
+  ambientCourtyard?: boolean;
   /** Baseline gravity multiplier for the scene's OFF state (1 = normal; concepts' gravityMult pipelines run on top of it). */
   gravityBase?: number;
 }
@@ -2058,6 +2075,128 @@ export const SCENES_WAVE11: Record<string, SceneDef> = {
 };
 
 Object.assign(SCENES, SCENES_WAVE11);
+
+export const SCENES_WAVE12: Record<string, SceneDef> = {
+  'systemic-design': {
+    id: 'systemic-design',
+    worldWidth: SYS_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 60,
+    spawnY: 360,
+    systemicRoom: true,
+    moveBaseline: { groundAccel: Infinity, groundDecel: Infinity },
+    platforms: [
+      { x: 0, y: SYS_FLOOR_Y, w: SYS_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: SYS_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+      { x: SYS_GATE_HOME.x, y: SYS_GATE_HOME.y, w: SYS_GATE_HOME.w, h: SYS_GATE_HOME.h, kind: 'solid', role: 'gate' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · SYSTEMIC DESIGN',
+        title: 'THE CHEMISTRY ROOM',
+        hint: 'Push (walk) or strike (J / Z) the metal crate to bridge coil → puddle → gate',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'sandbox-toybox': {
+    id: 'sandbox-toybox',
+    worldWidth: TOY_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 120,
+    spawnY: 360,
+    toyboxArena: true,
+    platforms: [
+      { x: 0, y: TOY_FLOOR_Y, w: TOY_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: TOY_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · SANDBOX TOYBOX',
+        title: 'THE TOYBOX',
+        hint: 'No goal, no timer — bounce, strike and knock things over (J / Z = swing)',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'environmental-storytelling': {
+    id: 'environmental-storytelling',
+    worldWidth: STORY_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 70,
+    spawnY: 360,
+    storyChamber: true,
+    platforms: [
+      { x: 0, y: STORY_FLOOR_Y, w: STORY_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: STORY_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+      // Broken balcony and the toppled guardian's body
+      { x: 900, y: 342, w: 150, h: 16, kind: 'ledge' },
+      { x: 1180, y: 384, w: 230, h: 36, kind: 'solid' },
+      { x: 1520, y: 336, w: 160, h: 16, kind: 'ledge' },
+      // Shattered crystal pedestal
+      { x: 1790, y: 396, w: 120, h: 24, kind: 'solid' },
+      // Altar steps + dais
+      { x: 2170, y: 396, w: 100, h: 24, kind: 'solid' },
+      { x: 2270, y: 368, w: 300, h: 52, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · ENV STORYTELLING',
+        title: 'THE RUINED SANCTUARY',
+        hint: 'No text, no dialogue — walk to the altar and read what happened here',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'ambient-life': {
+    id: 'ambient-life',
+    worldWidth: AMB_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 70,
+    spawnY: 360,
+    ambientCourtyard: true,
+    platforms: [
+      { x: 0, y: AMB_FLOOR_Y, w: AMB_WORLD_W, h: 120, kind: 'solid' },
+      { x: -30, y: 0, w: 30, h: 540, kind: 'solid' },
+      { x: AMB_WORLD_W, y: 0, w: 40, h: 540, kind: 'solid' },
+      // Terraces rising and falling across the courtyard
+      { x: 520, y: 366, w: 250, h: 54, kind: 'solid' },
+      { x: 770, y: 312, w: 260, h: 108, kind: 'solid' },
+      { x: 1030, y: 258, w: 300, h: 162, kind: 'solid' },
+      { x: 1330, y: 258, w: 220, h: 162, kind: 'solid' },
+      { x: 1550, y: 312, w: 260, h: 108, kind: 'solid' },
+      { x: 1810, y: 366, w: 250, h: 54, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · AMBIENT LIFE',
+        title: 'THE QUIET COURTYARD',
+        hint: 'Stroll the terraces — approach the birds, brush the lanterns, watch the world answer',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+};
+
+Object.assign(SCENES, SCENES_WAVE12);
 
 export function getScene(sceneId: string): SceneDef {
   return SCENES[sceneId] ?? SCENES.sandbox;

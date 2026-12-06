@@ -1788,6 +1788,116 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'Block out characters with primitives, then add silhouette-defining secondary forms: an asymmetric shoulder, a head crest or antenna, and open negative space between limbs. Verify by rendering the model as solid black on a light background — if you cannot name the character, add or exaggerate shapes at the outline.',
     },
   },
+  {
+    id: 'translucency-transmission',
+    shortName: 'Glass & Transmit',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      { id: 'ior', label: 'Index of Refraction (IOR)', min: 1.0, max: 2.4, step: 0.02, defaultValue: 1.52, unit: '', format: (v) => v.toFixed(2) },
+      { id: 'roughness', label: 'Glass Roughness', min: 0, max: 0.5, step: 0.01, defaultValue: 0.06, unit: '', format: (v) => v.toFixed(2) },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the sphere, prism and ring read as cheap plastic wrap — the checkered wall and neon pillars pass straight through, unbent. ON, the world behind the glass flips, stretches and tints, with crisp Fresnel reflections hugging every edge.',
+      whyItWorks:
+        'Real glass bends light (Snell’s law, n₁ sin θ₁ = n₂ sin θ₂), reflects more at grazing angles (Fresnel), and absorbs light as it travels through the volume (Beer–Lambert attenuation). MeshPhysicalMaterial transmission renders the opaque scene to a buffer, then samples it along the refracted ray — offset by IOR and thickness — and tints it by attenuationColor over attenuationDistance. Alpha opacity just blends 35% of a flat colour over the background.',
+      tryThis:
+        'Drag IOR from 1.0 (air — nothing bends) to 2.4 (diamond — extreme warping) and watch the neon pillars shear. Raise Roughness to frost the sphere, then toggle OFF to compare with naive alpha, and switch X-Ray on for Fresnel reflectance and refraction-bend contour rings.',
+      examples: ['Cyberpunk 2077 windows & bottles', 'Half-Life: Alyx glassware', 'Forza Horizon headlight lenses', 'Unreal Engine 5 Substrate glass'],
+      promptTip:
+        'Use MeshPhysicalMaterial with transmission: 1, ior (1.45–1.55 glass, 2.4 diamond), thickness in world units, attenuationColor + attenuationDistance for tinted depth, and a PMREM environment so Fresnel reflections have something to mirror. Never fake glass with alpha opacity alone.',
+    },
+  },
+  {
+    id: 'texture-bombing-anti-tiling',
+    shortName: 'Anti-Tiling',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      { id: 'blend', label: 'Anti-Tiling Blend', min: 0, max: 100, step: 5, defaultValue: 100, unit: '%' },
+      { id: 'density', label: 'Tile Density', min: 2, max: 14, step: 1, defaultValue: 7, unit: '×' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the courtyard stretches away as a glaring checkerboard of identical stones — the same white and rust pebbles repeat in perfect rows to the horizon. ON, the repetition vanishes: every patch of floor looks unique.',
+      whyItWorks:
+        'A tiled texture repeats every N metres, so the eye locks onto distinctive landmarks. Stochastic texture bombing divides the surface into jittered Voronoi cells, gives each cell a random rotation and UV offset into the same texture, and smoothly blends neighbouring cells by distance-based weights (variance-preserving, so contrast does not wash out). One small texture now looks like an endless, non-repeating field.',
+      tryThis:
+        'Look toward the horizon and toggle OFF/ON — the grid stripes vanish. Raise Tile Density to see how repetition worsens with small tiles, drag Anti-Tiling Blend down to watch ghost grids return, and use X-Ray to see the Voronoi cell borders and per-cell rotation angles.',
+      examples: ['Unreal Engine “Texture Bombing” node', 'Terrain splatting in Horizon Zero Dawn', 'Unity HDRP stochastic sampling', 'Procedural floors in Elden Ring'],
+      promptTip:
+        'In the fragment shader, find the nearest jittered Voronoi cells (3×3 neighbourhood), hash each cell to a random rotation + offset, sample the texture with textureGrad using the original UV derivatives (so mip-mapping stays seam-free), and blend with exp(−k·d²) weights, then restore contrast with a variance-preserving normalisation.',
+    },
+  },
+  {
+    id: 'wetness-puddles',
+    shortName: 'Wetness & Puddles',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      { id: 'waterLevel', label: 'Water Level', min: 0, max: 100, step: 2, defaultValue: 62, unit: '%' },
+      { id: 'porosity', label: 'Porosity Darkening', min: 0, max: 100, step: 5, defaultValue: 80, unit: '%' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, a dry matte cobblestone plaza that swallows the lamplight. ON, water pools in the low spots as mirror-smooth puddles that reflect the warm and cyan lamps, while damp, darker stone rings every puddle.',
+      whyItWorks:
+        'Water collects where a heightfield dips below the water surface. Where it pools, the normal flattens to up and roughness drops to ≈0.04, so a Fresnel-weighted mirror reflection of the lamps appears (water F0 ≈ 0.02). Around the puddle, porous stone soaks up water: albedo darkens (more light is absorbed in the wet pores), and roughness drops partway — the classic wet-look halo.',
+      tryThis:
+        'Raise Water Level and watch puddles creep outward from the lowest basins, then drop Porosity Darkening to 0 to see why the damp halo matters. Toggle OFF for dry matte stone and switch X-Ray on to see the water-depth mask (cyan), damp halo (amber) and dry stone (dark).',
+      examples: ['Cyberpunk 2077 rainy streets', 'Blade Runner-style night scenes', 'The Last of Us Part II wet environments', 'Control & Alan Wake 2 rain passes'],
+      promptTip:
+        'Drive wetness from a heightfield: puddle = smoothstep(0, ε, waterLevel − height). In puddles set normal=up and roughness≈0.04; in the damp band darken albedo by porosity and lower roughness toward 0.5. Use SSR, planar reflections or probes for the mirror itself.',
+    },
+  },
+  {
+    id: 'contact-shadows',
+    shortName: 'Contact Shadows',
+    category: 'shadows',
+    color: '#8B5CF6',
+    stage: '3d-diorama',
+    params: [
+      { id: 'strength', label: 'Contact Shadow Strength', min: 0, max: 1.5, step: 0.05, defaultValue: 1.0, unit: '', format: (v) => v.toFixed(2) },
+      { id: 'rayLength', label: 'Ray Length', min: 0.02, max: 0.25, step: 0.01, defaultValue: 0.1, unit: ' m', format: (v) => v.toFixed(2) },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, coins, bolts and tripod pins look like they hover a hair above the table — their shadows start a few pixels away from their feet. ON, every foot and coin edge is pinned solidly to the surface by a razor-sharp seam of darkness.',
+      whyItWorks:
+        'Shadow maps have limited resolution and need a depth bias to avoid acne, which detaches shadows from tiny contact points (peter-panning). A contact-shadow pass fixes this in screen space: for each pixel it marches 12 short steps from its view-space position toward the light, comparing each step against the depth buffer; if the buffer is in front, something blocks the light millimetres away.',
+      tryThis:
+        'Orbit close to the coins and tripod feet and toggle OFF/ON. Increase Ray Length to see longer soft contact shadows, push Strength up for a deeper seam, and switch X-Ray on to see the isolated contact-shadow mask.',
+      examples: ['Unreal Engine Contact Shadows', 'Gears of War 4', 'Horizon Forbidden West', 'Unity HDRP Contact Shadows'],
+      promptTip:
+        'Render scene + depth to a render target, then in a post pass reconstruct view position, step 8–16 times along the light direction in view space (jittered with interleaved gradient noise), compare against the depth buffer with a small thickness test, and multiply the lit colour by (1 − occlusion·strength). Keep the ray short (2–25 cm) — it complements, not replaces, the shadow map.',
+    },
+  },
+  {
+    id: 'bevelled-edges-edge-wear',
+    shortName: 'Bevels & Wear',
+    category: 'geometry',
+    color: '#A855F7',
+    stage: '3d-diorama',
+    params: [
+      { id: 'wear', label: 'Edge Wear', min: 0, max: 100, step: 5, defaultValue: 75, unit: '%' },
+      { id: 'rim', label: 'Specular Rim Boost', min: 0.5, max: 2.0, step: 0.1, defaultValue: 1.2, unit: '×', format: (v) => v.toFixed(1) },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, razor-sharp 90° boxes with flat paint — no edge ever catches a highlight and the props look unmistakably CG. ON, every edge is chamfered and worn through to gleaming bare metal that flashes under the orbiting rim lights, while the flat faces stay matte armour paint.',
+      whyItWorks:
+        'Nothing in the real world has a perfect 90° edge — a tiny bevel catches light and reads as “made of something”. A bevel also stores a curvature signal: a per-vertex edge mask that is high along convex bevels and zero on flat faces. Paint chips and wears first on those convex edges, so the shader thresholds the mask (plus noise) to expose bare metal (metalness 0.95, roughness 0.2) exactly where real objects wear.',
+      tryThis:
+        'Toggle OFF/ON and watch the container’s silhouette glint come alive. Drag Edge Wear from 0 to 100% to chip the paint further onto the faces, raise Specular Rim Boost to make the exposed metal flash, and use X-Ray to see the raw convex edge-wear mask.',
+      examples: ['Gears of War armour & crates', 'Halo prop edge-wear masks', 'Substance Painter “edge wear” generators', 'Hard-surface kitbashing for Destiny 2'],
+      promptTip:
+        'Model a small chamfer (or normal-bevel) on every hard edge, bake or store a curvature/edge-mask in a vertex attribute or texture, then in the material mix paint → bare metal with mask + noise (metalness 0.9+, roughness 0.2–0.3 for the exposed metal) so edges catch specular highlights.',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(
