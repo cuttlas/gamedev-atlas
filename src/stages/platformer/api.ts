@@ -34,6 +34,8 @@ export interface Platform extends Rect {
   motion?: PlatformMotion;
   /** Special interactive role (Affordance scene). `barrier` = solid wall that breaks after `maxHp` strikes. */
   role?: 'barrier' | 'spring' | 'gate' | 'stone' | 'plank' | 'shortcut';
+  /** Study-scene tag so a scene's sim step can find (and move / park) its own platforms. */
+  tag?: string;
   hp?: number;
   maxHp?: number;
   /** Original x of a broken barrier (it is parked off-world while broken, then restored). */
@@ -2084,6 +2086,296 @@ export interface DiegeticState {
   dummyHits: number;
 }
 
+// ───────────────────────── Wave 14 study scenes ─────────────────────────
+
+// ── Player Agency: the fortress vault ──
+
+export const AGENCY_FLOOR_Y = 420;
+export const AGENCY_WORLD_W = 1900;
+export const AGENCY_WALL_X = 1000;
+export const AGENCY_WALL_W = 60;
+export const AGENCY_WALL_TOP = 120;
+/** Trench floor under the fortress (lower route). */
+export const AGENCY_TRENCH_Y = 500;
+export const AGENCY_TRENCH_X = 780;
+export const AGENCY_SHAFT_X1 = 1160;
+/** Mid door (smashable barrier) y-range in the wall. */
+export const AGENCY_DOOR_Y0 = 250;
+export const AGENCY_DOOR_Y1 = 330;
+/** Lower doorway y-range (above the trench floor). */
+export const AGENCY_LOW_Y0 = 420;
+export const AGENCY_LOW_Y1 = 500;
+export const AGENCY_UPPER_MAX_GAP = 150;
+export const AGENCY_LOWER_MAX_GAP = AGENCY_LOW_Y1 - AGENCY_LOW_Y0;
+/** Gap (px) a route needs before the 40 px hero fits through. */
+export const AGENCY_FIT_GAP = 46;
+export const AGENCY_RAFTS: Rect[] = [
+  { x: 470, y: 350, w: 80, h: 16 },
+  { x: 590, y: 290, w: 80, h: 16 },
+  { x: 710, y: 230, w: 80, h: 16 },
+  { x: 830, y: 175, w: 80, h: 16 },
+  { x: 940, y: 135, w: 60, h: 16 },
+];
+export const AGENCY_STEPS: Rect[] = [
+  { x: 790, y: 375, w: 60, h: 16 },
+  { x: 880, y: 330, w: 120, h: 16 },
+];
+export const AGENCY_SPRING: Rect = { x: 1085, y: 490, w: 66, h: 10 };
+export const AGENCY_VAULT: Rect = { x: 1560, y: 372, w: 56, h: 48 };
+export type AgencyRoute = 'NONE' | 'HIGH' | 'MID' | 'LOW';
+export interface AgencyState {
+  on: boolean;
+  /** 0..1 effective openness (OFF forces 0). */
+  openness: number;
+  upperGap: number;
+  lowerGap: number;
+  routes: number;
+  chosen: AgencyRoute;
+  /** Live best guess at the route being attempted. */
+  live: AgencyRoute;
+  taken: { HIGH: number; MID: number; LOW: number };
+  cleared: boolean;
+  clears: number;
+  flash: number;
+  resetTimer: number;
+  prevCx: number;
+}
+
+// ── Player Expression: the style arena ──
+
+export const EXPR_FLOOR_Y = 420;
+export const EXPR_WORLD_W = 2000;
+export type ExprMove = 'JUMP-STRIKE' | 'AIR-BOUNCE' | 'SPIN-SLASH' | 'RAPID-DASH';
+export const EXPR_MOVES: ExprMove[] = ['JUMP-STRIKE', 'AIR-BOUNCE', 'SPIN-SLASH', 'RAPID-DASH'];
+export const EXPR_MOVE_COLOR: Record<ExprMove, string> = {
+  'JUMP-STRIKE': '#FF6B4A',
+  'AIR-BOUNCE': '#FBBF24',
+  'SPIN-SLASH': '#38D9E8',
+  'RAPID-DASH': '#F472B6',
+};
+export const EXPR_BUFFER = 6;
+export const EXPR_RANKS = ['D', 'C', 'B', 'A', 'S', 'SSS'] as const;
+export type ExprRank = (typeof EXPR_RANKS)[number];
+/** Style-meter floor (0..100) of each rank. */
+export const EXPR_RANK_AT = [0, 15, 35, 55, 75, 92];
+export const EXPR_PADS: Rect[] = [
+  { x: 520, y: 410, w: 70, h: 10 },
+  { x: 1180, y: 410, w: 70, h: 10 },
+  { x: 1660, y: 410, w: 70, h: 10 },
+];
+export const EXPR_LEDGES: Rect[] = [
+  { x: 800, y: 330, w: 160, h: 16 },
+  { x: 1400, y: 300, w: 180, h: 16 },
+];
+export const EXPR_TARGETS: { x: number; y: number }[] = [
+  { x: 700, y: 270 },
+  { x: 900, y: 285 },
+  { x: 1090, y: 330 },
+  { x: 1480, y: 250 },
+  { x: 1800, y: 340 },
+];
+export const EXPR_RINGS: { x: number; y: number }[] = [
+  { x: 555, y: 170 },
+  { x: 1215, y: 165 },
+  { x: 1695, y: 170 },
+  { x: 880, y: 230 },
+  { x: 1500, y: 200 },
+];
+export interface ExprTrail {
+  x: number;
+  y: number;
+  age: number;
+  color: string;
+}
+export interface ExpressionState {
+  on: boolean;
+  /** 0..2 Variety Bonus. */
+  bonus: number;
+  buffer: ExprMove[];
+  lastMove: ExprMove | null;
+  /** Consecutive repeats of the last move (0 = fresh). */
+  repeat: number;
+  meter: number;
+  rank: ExprRank;
+  unique: number;
+  mult: number;
+  score: number;
+  moves: number;
+  idle: number;
+  prevAtk: number;
+  prevSpring: number;
+  dashT: number;
+  dashVx: number;
+  dashCd: number;
+  spinT: number;
+  popup: { text: string; color: string; age: number } | null;
+  targetCd: number[];
+  ringCd: number[];
+  trail: ExprTrail[];
+  maxRank: number;
+}
+
+// ── POI Density: the open stretch ──
+
+export const POI_WORLD_W = 2400;
+export const POI_FLOOR_Y = 420;
+export const POI_START_X = 300;
+export const POI_MAX = 9;
+export const POI_GOAL_X = 2330;
+export type PoiKind = 'SHRINE' | 'RELIC' | 'VISTA' | 'CHEST' | 'BELL';
+export const POI_KINDS: PoiKind[] = ['SHRINE', 'RELIC', 'VISTA', 'CHEST', 'BELL'];
+export const POI_KIND_COLOR: Record<PoiKind, string> = {
+  SHRINE: '#38D9E8',
+  RELIC: '#F472B6',
+  VISTA: '#34D399',
+  CHEST: '#FBBF24',
+  BELL: '#FDE68A',
+};
+export const POI_NAMES: Record<PoiKind, string> = {
+  SHRINE: 'SHRINE',
+  RELIC: 'BREAKABLE RELIC',
+  VISTA: 'SPRING VISTA',
+  CHEST: 'HIDDEN CHEST',
+  BELL: 'BELL TOWER',
+};
+export interface PoiItem {
+  x: number;
+  kind: PoiKind;
+  found: boolean;
+  /** Seconds-since-found pulse (1 → 0). */
+  pulse: number;
+  /** RELIC only: shattered by a strike. */
+  broken: boolean;
+}
+export type PoiPacing = 'IDEAL' | 'SPARSE' | 'CROWDED';
+export interface PoiState {
+  on: boolean;
+  spacing: number;
+  pois: PoiItem[];
+  discovered: number;
+  /** Seconds between consecutive discoveries (first is from the start of the run). */
+  gaps: number[];
+  runT: number;
+  lastFoundT: number;
+  /** Smoothed travel speed (px/s) while moving. */
+  speed: number;
+  nextDx: number;
+  nextVisible: boolean;
+  nextKind: PoiKind | null;
+  pacing: PoiPacing;
+  secPerPoi: number;
+  finished: boolean;
+  prevAtk: number;
+  started: boolean;
+  /** x of every POI ever discovered this run (survives slider re-layouts). */
+  foundXs: number[];
+  layoutSpacing: number;
+}
+/** Exploring pace (px/s) the density band is measured against — players slow down to look around. */
+export const POI_DESIGN_SPEED = 190;
+
+// ── Collections / Completionism: the relic gallery ──
+
+export const COL_FLOOR_Y = 420;
+export const COL_WORLD_W = 1900;
+export const COL_COUNT = 8;
+export const COL_LEDGES: Rect[] = [
+  { x: 300, y: 350, w: 110, h: 16 },
+  { x: 480, y: 290, w: 110, h: 16 },
+  { x: 680, y: 230, w: 120, h: 16 },
+  { x: 1080, y: 330, w: 110, h: 16 },
+  { x: 1230, y: 260, w: 110, h: 16 },
+  { x: 1420, y: 190, w: 120, h: 16 },
+  { x: 1560, y: 360, w: 80, h: 16 },
+  { x: 1700, y: 300, w: 160, h: 16 },
+];
+export const COL_STEP: Rect = { x: 880, y: 370, w: 100, h: 50 };
+/** Relic centres, numbered 01..08 in index order. */
+export const COL_RELICS: { x: number; y: number }[] = [
+  { x: 355, y: 322 },
+  { x: 535, y: 262 },
+  { x: 740, y: 202 },
+  { x: 930, y: 342 },
+  { x: 1135, y: 302 },
+  { x: 1285, y: 232 },
+  { x: 1480, y: 162 },
+  { x: 1780, y: 272 },
+];
+export interface CollectState {
+  on: boolean;
+  /** 0..1 Hint Glint. */
+  hint: number;
+  got: boolean[];
+  pop: number[];
+  collected: number;
+  /** Last slot filled (for the tray flash). */
+  lastSlot: number;
+  slotFlash: number;
+  completeT: number;
+  completed: boolean;
+  /** Nearest missing relic index (-1 when complete). */
+  nearest: number;
+  glintT: number;
+}
+
+// ── Day / Night Rhythm: the village terrace ──
+
+export const RHY_FLOOR_Y = 420;
+export const RHY_WORLD_W = 1800;
+export const RHY_CYCLE_S = 18;
+export const RHY_START_HOUR = 5;
+export type RhyPhase = 'DAWN' | 'DAY' | 'DUSK' | 'NIGHT';
+export const RHY_WINDOWS: { phase: RhyPhase; from: number; to: number; color: string }[] = [
+  { phase: 'DAWN', from: 5, to: 8, color: '#FB923C' },
+  { phase: 'DAY', from: 8, to: 17, color: '#FBBF24' },
+  { phase: 'DUSK', from: 17, to: 20, color: '#F472B6' },
+  { phase: 'NIGHT', from: 20, to: 29, color: '#6366F1' },
+];
+export const RHY_ROUTINES: Record<RhyPhase, string> = {
+  DAWN: 'BIRDS FORAGING',
+  DAY: 'MARKET OPEN',
+  DUSK: 'LANTERNS LIT',
+  NIGHT: 'FIREFLIES + MOON-CRYSTALS',
+};
+export const RHY_LEDGES: Rect[] = [
+  { x: 360, y: 330, w: 110, h: 16 },
+  { x: 620, y: 260, w: 110, h: 16 },
+  { x: 900, y: 300, w: 110, h: 16 },
+  { x: 1180, y: 240, w: 110, h: 16 },
+  { x: 1450, y: 320, w: 110, h: 16 },
+];
+export const RHY_HOUSES: { x: number; w: number; h: number }[] = [
+  { x: 120, w: 170, h: 200 },
+  { x: 520, w: 150, h: 170 },
+  { x: 1000, w: 180, h: 210 },
+  { x: 1560, w: 170, h: 190 },
+];
+export const RHY_STALLS: { x: number; w: number }[] = [
+  { x: 760, w: 130 },
+  { x: 1280, w: 130 },
+];
+export const RHY_BIRDS: number[] = [180, 430, 700, 980, 1240, 1500];
+export interface RhythmState {
+  on: boolean;
+  /** Clock hours 0..24. */
+  hour: number;
+  /** Free-running clock (hours) that only advances while ON. */
+  clock: number;
+  speed: number;
+  /** Phase weights (sum ~1). */
+  w: { DAWN: number; DAY: number; DUSK: number; NIGHT: number };
+  phase: RhyPhase;
+  /** 0..1 smooth night / lantern / market-open amounts. */
+  night: number;
+  lantern: number;
+  market: number;
+  birds: number;
+  crystalGot: boolean[];
+  crystals: number;
+  crystalPop: number[];
+  prevNight: boolean;
+}
+
 export interface PlayerState {
   x: number;
   y: number;
@@ -2231,6 +2523,16 @@ export interface WorldSnapshot {
   teach: TeachState | null;
   /** Diegetic UI energy arena state, else null. */
   diegetic: DiegeticState | null;
+  /** Player Agency fortress vault state, else null. */
+  agency: AgencyState | null;
+  /** Player Expression style arena state, else null. */
+  expression: ExpressionState | null;
+  /** POI Density open-stretch state, else null. */
+  poi: PoiState | null;
+  /** Collections relic gallery state, else null. */
+  collect: CollectState | null;
+  /** Day/Night Rhythm village terrace state, else null. */
+  rhythm: RhythmState | null;
 }
 
 /** Everything a concept needs to re-integrate horizontal velocity for one fixed tick. */

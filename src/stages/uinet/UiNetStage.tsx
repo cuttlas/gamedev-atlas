@@ -22038,6 +22038,2311 @@ const PropertyTestingLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
 };
 
 /* ============================================================================
+   WAVE 14 SHARED HELPERS
+   ============================================================================ */
+const W14_DIM = 'rgba(220,218,226,0.55)';
+const W14_FAINT = 'rgba(220,218,226,0.3)';
+
+const w14Arrow = (
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  col: string,
+  lw = 1.5,
+  dash = false
+) => {
+  ctx.save();
+  ctx.strokeStyle = col;
+  ctx.fillStyle = col;
+  ctx.lineWidth = lw;
+  if (dash) ctx.setLineDash([4, 3]);
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  const a = Math.atan2(y2 - y1, x2 - x1);
+  ctx.beginPath();
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - 8 * Math.cos(a - 0.4), y2 - 8 * Math.sin(a - 0.4));
+  ctx.lineTo(x2 - 8 * Math.cos(a + 0.4), y2 - 8 * Math.sin(a + 0.4));
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+};
+
+/* ============================================================================
+   LAB: SYSTEMS CORRECTNESS (safety guards + liveness recovery vs raw faults)
+   ============================================================================ */
+const SC_STATES = ['IDLE', 'QUEUED', 'MATCHED', 'COMMITTED'];
+const SC_FEE = 30;
+const SC_N = 6;
+const SC_DWELL = [0.55, 0.7, 0.8, 0.5];
+const SC_RETRY = 1.0;
+
+interface ScPlayer {
+  st: number;
+  until: number;
+  bal: number;
+  stuck: boolean;
+  stuckAt: number;
+  retrying: boolean;
+  done: number;
+  flash: string;
+  flashAt: number;
+  flashCol: string;
+}
+
+const SystemsCorrectnessLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fault = params.fault ?? 50;
+  const propsRef = useRef({ enabled, fault, xray, onReadout });
+  propsRef.current = { enabled, fault, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let rnd = w10Rand(0x5c0de);
+    let sim = 0;
+    let mode = propsRef.current.enabled;
+    let players: ScPlayer[] = [];
+    let illegal = 0;
+    let blocked = 0;
+    let ops = 0;
+    let retries = 0;
+    let doubleCharges = 0;
+    let illegalAt = -99;
+
+    const init = () => {
+      rnd = w10Rand(0x5c0de);
+      sim = 0;
+      illegal = 0;
+      blocked = 0;
+      ops = 0;
+      retries = 0;
+      doubleCharges = 0;
+      illegalAt = -99;
+      players = Array.from({ length: SC_N }, () => ({
+        st: 0,
+        until: rnd() * 0.5,
+        bal: 50,
+        stuck: false,
+        stuckAt: 0,
+        retrying: false,
+        done: 0,
+        flash: '',
+        flashAt: -99,
+        flashCol: W7_AMBER,
+      }));
+    };
+    init();
+
+    const dwell = (s: number) => SC_DWELL[s] * (0.8 + rnd() * 0.4);
+
+    const step = (p: ScPlayer) => {
+      if (p.stuck || sim < p.until) return;
+      const f = Math.min(1, propsRef.current.fault / 100) * 0.8;
+      const guard = mode;
+      const note = (s: string, c: string) => {
+        p.flash = s;
+        p.flashAt = sim;
+        p.flashCol = c;
+      };
+      ops += 1;
+      if (p.st === 0) {
+        p.st = 1;
+        p.until = sim + dwell(1);
+      } else if (p.st === 1) {
+        if (rnd() < f) {
+          // a stale COMMIT message arrives while still QUEUED
+          if (guard) {
+            blocked += 1;
+            note('GUARD: QUEUED→COMMITTED rejected', W7_AMBER);
+            p.st = 2;
+            p.until = sim + dwell(2);
+          } else {
+            illegal += 1;
+            illegalAt = sim;
+            p.st = 3;
+            p.bal -= SC_FEE;
+            p.until = sim + dwell(3);
+            note('ILLEGAL QUEUED→COMMITTED', W7_RED);
+          }
+        } else {
+          p.st = 2;
+          p.until = sim + dwell(2);
+        }
+      } else if (p.st === 2) {
+        const retried = p.retrying;
+        p.retrying = false;
+        if (guard && p.bal < SC_FEE) {
+          blocked += 1;
+          note('GUARD: insufficient funds', W7_AMBER);
+          p.st = 0;
+          p.until = sim + dwell(0);
+          return;
+        }
+        if (!retried && rnd() < f) {
+          // commit ack lost in the network
+          if (!guard) {
+            p.stuck = true;
+            p.stuckAt = sim;
+            note('ACK LOST · STUCK FOREVER', W7_RED);
+            return;
+          }
+          retries += 1;
+          p.retrying = true;
+          p.until = sim + SC_RETRY;
+          note('TIMEOUT → RETRY', NET_CYAN);
+          return;
+        }
+        p.bal -= SC_FEE;
+        if (!retried && rnd() < f) {
+          if (guard) {
+            blocked += 1;
+            note('IDEMPOTENCY KEY: duplicate ignored', W7_AMBER);
+          } else {
+            p.bal -= SC_FEE;
+            doubleCharges += 1;
+            note('DUPLICATE COMMIT · DOUBLE CHARGE', W7_RED);
+          }
+        }
+        p.st = 3;
+        p.until = sim + dwell(3);
+      } else {
+        p.bal += SC_FEE;
+        p.done += 1;
+        p.st = 0;
+        p.until = sim + dwell(0);
+      }
+    };
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { enabled: en, xray: xOn, fault: fPct, onReadout: report } = propsRef.current;
+      if (en !== mode) {
+        mode = en;
+        init();
+      }
+      sim += dt;
+      players.forEach(step);
+
+      const negative = players.some((p) => p.bal < 0);
+      const stuckN = players.filter((p) => p.stuck).length;
+      const safetyOk = illegal === 0 && !negative;
+      const liveOk = stuckN === 0;
+      const completion = Math.round(((SC_N - stuckN) / SC_N) * 100);
+
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · SYSTEMS CORRECTNESS',
+        'MATCHMAKING & ECONOMY STATE MACHINE',
+        mode ? 'Safety guards reject illegal moves; liveness timeouts retry lost acks.' : 'No guards, no recovery: duplicated, reordered and dropped messages hit raw state.'
+      );
+      const x0 = 14;
+      const W = w - 28;
+      const top = 92;
+      const rightW = xOn ? Math.min(330, W * 0.4) : 0;
+      const leftW = W - rightW - (xOn ? 10 : 0);
+      const panelH = Math.max(260, h - top - 40);
+
+      // lobby cluster
+      w10Box(ctx, x0, top, leftW, panelH, NET_PANEL, NET_LINE);
+      w7Text(ctx, 'LOBBY CLUSTER', x0 + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      w7Text(ctx, `SAFETY ${safetyOk ? 'OK' : 'VIOLATED'}`, x0 + leftW - 150, top + 16, `700 9px ${W7_PIX}`, safetyOk ? W7_GREEN : W7_RED, 'right');
+      w7Text(ctx, `LIVENESS ${liveOk ? 'PROGRESSING' : 'STUCK'}`, x0 + leftW - 12, top + 16, `700 9px ${W7_PIX}`, liveOk ? W7_GREEN : W7_RED, 'right');
+      const rowH = Math.min(46, (panelH - 44) / SC_N);
+      const chipX = x0 + 44;
+      const chipW = Math.max(54, Math.min(88, (leftW - 44 - 170) / 4));
+      players.forEach((p, i) => {
+        const ry = top + 28 + i * rowH;
+        const bad = p.bal < 0 || p.stuck;
+        w10Box(ctx, x0 + 8, ry, leftW - 16, rowH - 5, NET_BG, bad ? W7_RED : NET_LINE, bad ? 2 : 1);
+        w7Text(ctx, `P${i + 1}`, x0 + 16, ry + rowH / 2 + 1, `700 11px ${W7_MONO}`, '#ffffff');
+        for (let s = 0; s < 4; s += 1) {
+          const cx = chipX + s * (chipW + 4);
+          const cur = p.st === s;
+          const col = cur ? (p.stuck ? W7_RED : s === 3 ? W7_GREEN : NET_CYAN) : NET_LINE;
+          w10Box(ctx, cx, ry + 6, chipW, rowH - 17, cur ? NET_PANEL_2 : NET_BG, col, cur ? 2 : 1);
+          w7Text(ctx, SC_STATES[s], cx + chipW / 2, ry + rowH / 2 + 2, `700 8px ${W7_PIX}`, cur ? col : W14_FAINT, 'center');
+        }
+        const wx = x0 + leftW - 18;
+        w7Text(ctx, `${p.bal}g`, wx, ry + rowH / 2 - 2, `700 12px ${W7_MONO}`, p.bal < 0 ? W7_RED : '#ffffff', 'right');
+        if (sim - p.flashAt < 1.8) {
+          ctx.font = `600 9px ${W7_MONO}`;
+          w7Text(ctx, w10Fit(ctx, p.flash, 220), wx, ry + rowH / 2 + 10, `600 9px ${W7_MONO}`, p.flashCol, 'right');
+        } else if (p.stuck) {
+          w7Text(ctx, `stuck ${(sim - p.stuckAt).toFixed(1)}s`, wx, ry + rowH / 2 + 10, `600 9px ${W7_MONO}`, W7_RED, 'right');
+        }
+      });
+
+      // x-ray automaton + assertions
+      if (xOn) {
+        const rx = x0 + leftW + 10;
+        w10Box(ctx, rx, top, rightW, panelH, NET_BG, NET_LINE);
+        w7Text(ctx, 'TRANSITION AUTOMATON', rx + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+        const nodeW = Math.min(64, (rightW - 40) / 4 - 6);
+        const gap = (rightW - 20 - nodeW * 4) / 3;
+        const ny = top + 64;
+        const nx = (s: number) => rx + 10 + s * (nodeW + gap);
+        for (let s = 0; s < 4; s += 1) {
+          const cnt = players.filter((p) => p.st === s).length;
+          w10Box(ctx, nx(s), ny, nodeW, 34, NET_PANEL_2, s === 3 ? W7_GREEN : NET_CYAN, 2);
+          w7Text(ctx, SC_STATES[s].slice(0, 6), nx(s) + nodeW / 2, ny + 15, `700 8px ${W7_PIX}`, '#ffffff', 'center');
+          w7Text(ctx, `×${cnt}`, nx(s) + nodeW / 2, ny + 28, `700 9px ${W7_MONO}`, NET_CYAN, 'center');
+          if (s < 3) w14Arrow(ctx, nx(s) + nodeW + 1, ny + 17, nx(s + 1) - 1, ny + 17, W7_GREEN, 1.5);
+        }
+        // return edge COMMITTED -> IDLE
+        ctx.strokeStyle = W7_GREEN;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(nx(3) + nodeW / 2, ny + 36);
+        ctx.lineTo(nx(3) + nodeW / 2, ny + 52);
+        ctx.lineTo(nx(0) + nodeW / 2, ny + 52);
+        ctx.lineTo(nx(0) + nodeW / 2, ny + 38);
+        ctx.stroke();
+        // illegal skip edge QUEUED -> COMMITTED
+        const flashOn = sim - illegalAt < 1.5;
+        const skipCol = mode ? W7_AMBER : illegal > 0 ? W7_RED : W14_FAINT;
+        ctx.save();
+        ctx.strokeStyle = skipCol;
+        ctx.lineWidth = flashOn ? 3 : 1.4;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(nx(1) + nodeW / 2, ny - 2);
+        ctx.lineTo(nx(1) + nodeW / 2, ny - 22);
+        ctx.lineTo(nx(3) + nodeW / 2, ny - 22);
+        ctx.lineTo(nx(3) + nodeW / 2, ny - 4);
+        ctx.stroke();
+        ctx.restore();
+        w7Text(ctx, mode ? `✗ BLOCKED ×${blocked}` : `✗ ILLEGAL ×${illegal}`, nx(2) + nodeW / 2, ny - 27, `700 8px ${W7_PIX}`, skipCol, 'center');
+        w7Text(ctx, 'legal (δ)', rx + 10, ny + 70, `600 9px ${W7_MONO}`, W7_GREEN);
+        w7Text(ctx, 'illegal / rejected', rx + 80, ny + 70, `600 9px ${W7_MONO}`, skipCol);
+
+        let ay = ny + 92;
+        w7Text(ctx, 'SAFETY  □ (bal ≥ 0 ∧ move ∈ δ)', rx + 10, ay, `700 10px ${W7_MONO}`, '#ffffff');
+        w7Text(ctx, safetyOk ? 'HOLDS' : 'VIOLATED', rx + rightW - 10, ay, `700 10px ${W7_MONO}`, safetyOk ? W7_GREEN : W7_RED, 'right');
+        w7Text(ctx, mode ? `${blocked} bad ops blocked by guards` : `${illegal} illegal moves, ${doubleCharges} double charges`, rx + 10, ay + 14, `500 9px ${W7_MONO}`, W14_DIM);
+        ay += 38;
+        w7Text(ctx, 'LIVENESS  □ (QUEUED ⇒ ◇ COMMITTED)', rx + 10, ay, `700 10px ${W7_MONO}`, '#ffffff');
+        w7Text(ctx, liveOk ? 'HOLDS' : 'VIOLATED', rx + rightW - 10, ay, `700 10px ${W7_MONO}`, liveOk ? W7_GREEN : W7_RED, 'right');
+        w7Text(ctx, mode ? `${retries} lost acks recovered by timeout+retry` : `${stuckN} lobbies stuck forever`, rx + 10, ay + 14, `500 9px ${W7_MONO}`, W14_DIM);
+        ay += 38;
+        ctx.fillStyle = NET_PANEL_2;
+        ctx.fillRect(rx + 10, ay, rightW - 20, 10);
+        ctx.fillStyle = completion === 100 ? W7_GREEN : completion > 50 ? W7_AMBER : W7_RED;
+        ctx.fillRect(rx + 10, ay, ((rightW - 20) * completion) / 100, 10);
+        w7Text(ctx, `LOBBY COMPLETION ${completion}%`, rx + 10, ay + 26, `700 9px ${W7_PIX}`, '#ffffff');
+        w7Text(ctx, `fault rate ${Math.round(fPct)}% · ${ops} ops`, rx + 10, ay + 42, `500 9px ${W7_MONO}`, W14_DIM);
+      }
+
+      const safeTxt = safetyOk ? 'OK' : 'VIOLATED';
+      const liveTxt = liveOk ? 'PROGRESSING' : 'STUCK';
+      w7Text(
+        ctx,
+        `SAFETY ${safeTxt}   LIVENESS ${liveTxt}   ILLEGAL ${illegal}   COMPLETION ${completion}%   OPS ${ops}`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        safetyOk && liveOk ? W7_GREEN : '#ffffff'
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`Safety ${safeTxt} · Liveness ${liveTxt} · ${ops} ops`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB: LIVENESS (lock held forever vs lease expiry + failover)
+   ============================================================================ */
+const LV_WORKERS = 3;
+const LV_REVIVE = 5;
+
+interface LvEvent {
+  t: number;
+  kind: 'beat' | 'crash' | 'expire' | 'handoff';
+}
+
+const LivenessLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lease = params.lease ?? 1.5;
+  const propsRef = useRef({ enabled, lease, xray, onReadout });
+  propsRef.current = { enabled, lease, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let sim = 0;
+    let mode = propsRef.current.enabled;
+    let leader = 0;
+    let alive: boolean[] = [];
+    let reviveAt: number[] = [];
+    let lastBeat = 0;
+    let expiry = 0;
+    let electAt = -1;
+    let queue: { id: number; since: number }[] = [];
+    let nextId = 1;
+    let nextArrival = 0;
+    let work = 0;
+    let served = 0;
+    let failovers = 0;
+    let maxWait = 0;
+    let crashedAt = -1;
+    let handoffAt = -99;
+    let autoCrashed = false;
+    let events: LvEvent[] = [];
+    let hover = '';
+    let hits: W10Hit[] = [];
+
+    const init = () => {
+      sim = 0;
+      leader = 0;
+      alive = Array.from({ length: LV_WORKERS }, () => true);
+      reviveAt = Array.from({ length: LV_WORKERS }, () => -1);
+      lastBeat = 0;
+      expiry = propsRef.current.lease;
+      electAt = -1;
+      queue = [];
+      nextId = 1;
+      nextArrival = 0.2;
+      work = 0;
+      served = 0;
+      failovers = 0;
+      maxWait = 0;
+      crashedAt = -1;
+      handoffAt = -99;
+      autoCrashed = false;
+      events = [];
+      for (let i = 0; i < 6; i += 1) queue.push({ id: nextId++, since: 0 });
+    };
+    init();
+
+    const crash = () => {
+      if (leader < 0 || !alive[leader]) return;
+      alive[leader] = false;
+      reviveAt[leader] = sim + LV_REVIVE;
+      crashedAt = sim;
+      events.push({ t: sim, kind: 'crash' });
+      soundEngine.playHit(0.5, 0.7, true);
+    };
+
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id) => {
+        hover = id;
+      },
+      (id) => {
+        if (id === 'crash') crash();
+      }
+    );
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { enabled: en, xray: xOn, lease: L, onReadout: report } = propsRef.current;
+      if (en !== mode) {
+        mode = en;
+        init();
+      }
+      sim += dt;
+      if (!autoCrashed && sim > 2.0) {
+        autoCrashed = true;
+        crash();
+      }
+
+      // revive crashed workers as healthy followers (only the lease system can ever re-elect them)
+      for (let i = 0; i < LV_WORKERS; i += 1) {
+        if (!alive[i] && reviveAt[i] > 0 && sim >= reviveAt[i] && mode) {
+          alive[i] = true;
+          reviveAt[i] = -1;
+        }
+      }
+
+      const leaderAlive = leader >= 0 && alive[leader];
+      if (leaderAlive) {
+        if (mode && sim - lastBeat >= L / 3) {
+          lastBeat = sim;
+          expiry = sim + L;
+          events.push({ t: sim, kind: 'beat' });
+        }
+      } else if (mode) {
+        if (leader >= 0 && sim >= expiry) {
+          events.push({ t: sim, kind: 'expire' });
+          leader = -1;
+          electAt = sim + 0.25;
+        } else if (leader < 0 && electAt >= 0 && sim >= electAt) {
+          const nxt = alive.findIndex((a) => a);
+          if (nxt >= 0) {
+            leader = nxt;
+            lastBeat = sim;
+            expiry = sim + L;
+            electAt = -1;
+            failovers += 1;
+            handoffAt = sim;
+            events.push({ t: sim, kind: 'handoff' });
+            soundEngine.playPresetSnap();
+          } else electAt = sim + 0.25;
+        }
+      }
+      events = events.filter((e) => sim - e.t < 10);
+
+      // arrivals + matchmaking work (only a live leader can host)
+      nextArrival -= dt;
+      if (nextArrival <= 0 && queue.length < 60) {
+        queue.push({ id: nextId++, since: sim });
+        nextArrival = 0.55;
+      }
+      const flowing = leader >= 0 && alive[leader];
+      if (flowing && queue.length >= 2) {
+        work += dt;
+        if (work >= 0.8) {
+          work = 0;
+          queue.splice(0, 2);
+          served += 2;
+        }
+      }
+      const curWait = queue.length ? sim - queue[0].since : 0;
+      maxWait = Math.max(maxWait, curWait);
+      const stalled = !flowing;
+
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · LIVENESS',
+        'MATCHMAKING QUEUE & ROOM LEASE',
+        mode ? 'Heartbeat lease: if the host stops renewing, the lease expires and a healthy worker takes over.' : 'Safe lock held forever: no double-booking, but a crashed host never lets go.'
+      );
+      const x0 = 14;
+      const W = w - 28;
+      const top = 92;
+      const rightW = xOn ? Math.min(340, W * 0.42) : 0;
+      const leftW = W - rightW - (xOn ? 10 : 0);
+      const panelH = Math.max(250, h - top - 70);
+
+      // workers
+      w10Box(ctx, x0, top, leftW, 84, NET_PANEL, NET_LINE);
+      w7Text(ctx, mode ? 'WORKERS · LEASE HOLDER' : 'WORKERS · EXCLUSIVE LOCK', x0 + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      const ww = Math.min(150, (leftW - 40) / LV_WORKERS - 4);
+      for (let i = 0; i < LV_WORKERS; i += 1) {
+        const bx = x0 + 10 + i * (ww + 8);
+        const isLeader = leader === i;
+        const dead = !alive[i];
+        const col = dead ? W7_RED : isLeader ? W7_GREEN : NET_LINE;
+        w10Box(ctx, bx, top + 26, ww, 48, NET_BG, col, isLeader ? 2 : 1);
+        w7Text(ctx, `${isLeader ? '♛ ' : ''}W${i + 1}`, bx + 10, top + 46, `700 12px ${W7_MONO}`, dead ? W7_RED : '#ffffff');
+        w7Text(ctx, dead ? 'CRASHED ✕' : isLeader ? 'HOST' : 'standby', bx + 10, top + 64, `700 9px ${W7_PIX}`, dead ? W7_RED : isLeader ? W7_GREEN : W14_DIM);
+      }
+
+      // queue
+      const qy = top + 94;
+      const qh = panelH - 94;
+      w10Box(ctx, x0, qy, leftW, qh, NET_PANEL, stalled ? W7_RED : NET_LINE, stalled ? 2 : 1);
+      w7Text(ctx, `PLAYER QUEUE · ${queue.length} waiting`, x0 + 10, qy + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      w7Text(ctx, stalled ? 'STALLED' : 'FLOWING', x0 + leftW - 12, qy + 16, `700 10px ${W7_PIX}`, stalled ? W7_RED : W7_GREEN, 'right');
+      const cols = Math.max(4, Math.floor((leftW - 24) / 26));
+      const shown = Math.min(queue.length, cols * 4);
+      for (let i = 0; i < shown; i += 1) {
+        const q = queue[i];
+        const wt = sim - q.since;
+        const col = wt < 2 ? W7_GREEN : wt < 4 ? W7_AMBER : W7_RED;
+        const px = x0 + 12 + (i % cols) * 26;
+        const py = qy + 30 + Math.floor(i / cols) * 26;
+        w10Box(ctx, px, py, 20, 20, NET_BG, col, 2);
+        w7Text(ctx, String(q.id % 100), px + 10, py + 14, `700 8px ${W7_MONO}`, col, 'center');
+      }
+      if (queue.length > shown) w7Text(ctx, `+${queue.length - shown}`, x0 + leftW - 12, qy + 30 + 3 * 26 + 14, `700 10px ${W7_MONO}`, W14_DIM, 'right');
+      if (stalled) {
+        const blink = Math.floor(sim * 2) % 2 === 0;
+        w7Text(ctx, 'WAITING FOR HOST...', x0 + leftW / 2, qy + qh - 32, `700 16px ${W7_HEAD}`, blink ? W7_RED : '#8a2a40', 'center');
+        w7Text(ctx, `longest wait ${curWait.toFixed(1)}s${mode ? '' : ' · lock never released'}`, x0 + leftW / 2, qy + qh - 14, `600 10px ${W7_MONO}`, W7_RED, 'center');
+      } else {
+        w7Text(ctx, `matches served ${served / 2}`, x0 + leftW / 2, qy + qh - 14, `600 10px ${W7_MONO}`, W7_GREEN, 'center');
+      }
+
+      // x-ray: lease bar + timeline
+      if (xOn) {
+        const rx = x0 + leftW + 10;
+        w10Box(ctx, rx, top, rightW, panelH, NET_BG, NET_LINE);
+        w7Text(ctx, mode ? 'HEARTBEAT LEASE' : 'LOCK (NO EXPIRY)', rx + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+        const bw = rightW - 20;
+        ctx.fillStyle = NET_PANEL_2;
+        ctx.fillRect(rx + 10, top + 28, bw, 16);
+        if (mode) {
+          const frac = leader >= 0 ? w7Clamp((expiry - sim) / L, 0, 1) : 0;
+          const hostDead = leader >= 0 && !alive[leader];
+          ctx.fillStyle = hostDead ? W7_RED : frac < 0.4 ? W7_AMBER : W7_GREEN;
+          ctx.fillRect(rx + 10, top + 28, bw * frac, 16);
+          w7Text(ctx, leader < 0 ? 'EXPIRED · ELECTING…' : `${Math.max(0, expiry - sim).toFixed(2)}s left of ${L.toFixed(1)}s`, rx + 14, top + 40, `700 10px ${W7_MONO}`, '#050507');
+        } else {
+          const hostDead = leader >= 0 && !alive[leader];
+          ctx.fillStyle = hostDead ? W7_RED : W7_GREEN;
+          ctx.fillRect(rx + 10, top + 28, bw, 16);
+          w7Text(ctx, hostDead ? 'HELD BY DEAD HOST · ∞' : 'held by W1 · renews implicitly', rx + 14, top + 40, `700 10px ${W7_MONO}`, '#050507');
+        }
+        // timeline strip of last 10s
+        const ty = top + 78;
+        w7Text(ctx, 'EVENT TIMELINE · last 10s', rx + 10, ty - 8, `700 9px ${W7_PIX}`, NET_CYAN);
+        ctx.fillStyle = NET_PANEL_2;
+        ctx.fillRect(rx + 10, ty, bw, 44);
+        events.forEach((e) => {
+          const ex = rx + 10 + bw - ((sim - e.t) / 10) * bw;
+          if (e.kind === 'beat') {
+            ctx.fillStyle = NET_CYAN;
+            ctx.fillRect(ex - 1, ty + 28, 2, 12);
+          } else {
+            const c = e.kind === 'crash' ? W7_RED : e.kind === 'expire' ? W7_AMBER : W7_GREEN;
+            ctx.fillStyle = c;
+            ctx.fillRect(ex - 1.5, ty + 4, 3, 36);
+            w7Text(ctx, e.kind === 'crash' ? 'CRASH' : e.kind === 'expire' ? 'EXPIRE' : 'FAILOVER', Math.min(ex + 4, rx + rightW - 60), ty + 14, `700 8px ${W7_PIX}`, c);
+          }
+        });
+        w7Text(ctx, '│ heartbeat  █ event', rx + 10, ty + 60, `500 9px ${W7_MONO}`, W14_DIM);
+        const by = ty + 84;
+        const blocked = crashedAt >= 0 && stalled ? sim - crashedAt : 0;
+        w7Text(ctx, 'BLOCKED-PLAYER TIMER', rx + 10, by, `700 9px ${W7_PIX}`, stalled ? W7_RED : NET_CYAN);
+        w7Text(ctx, `${blocked.toFixed(1)} s`, rx + 10, by + 28, `700 24px ${W7_HEAD}`, stalled ? W7_RED : W7_GREEN);
+        if (sim - handoffAt < 2.5) {
+          w7Text(ctx, `FAILOVER HANDOFF → W${leader + 1}`, rx + 10, by + 50, `700 11px ${W7_MONO}`, W7_GREEN);
+        } else if (mode) {
+          w7Text(ctx, `stall bound ≈ timeout (${L.toFixed(1)}s) + election`, rx + 10, by + 50, `500 9px ${W7_MONO}`, W14_DIM);
+        } else {
+          w7Text(ctx, 'no expiry ⇒ no bound on waiting', rx + 10, by + 50, `500 9px ${W7_MONO}`, W7_RED);
+        }
+      }
+
+      hits = [];
+      const byBtn = top + panelH + 8;
+      w12Btn(ctx, hits, hover, 'crash', 'CRASH LEADER', x0, byBtn, 170, 28, W7_RED, !(leader >= 0 && alive[leader]));
+      w7Text(ctx, mode ? `Lease Timeout ${L.toFixed(1)} s` : 'Lease Timeout inactive (lock has no expiry)', x0 + 186, byBtn + 18, `700 10px ${W7_MONO}`, W14_DIM);
+
+      const state = stalled ? 'STALLED' : 'FLOWING';
+      w7Text(
+        ctx,
+        `QUEUE ${state}   FAILOVERS ${failovers}   MAX WAIT ${maxWait.toFixed(1)}s`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        stalled ? W7_RED : W7_GREEN
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`${state} · ${failovers} failovers · max wait ${maxWait.toFixed(1)}s`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB: SERIALIZABILITY (interleaved guild-bank transactions + precedence graph)
+   ============================================================================ */
+interface SerOp {
+  tx: 1 | 2;
+  t: number; // effective time
+  t0: number; // requested time
+  item: 'A' | 'B';
+  rw: 'r' | 'w';
+  label: string;
+}
+interface SerPlan {
+  ops: SerOp[];
+  finalA: number;
+  finalB: number;
+  obs: number; // what Tx2 observed (audit: sum read; interest: final total)
+  expected: number;
+  anomaly: boolean;
+  cycle: boolean;
+  e12: boolean;
+  e21: boolean;
+  waited: number;
+  order: string;
+}
+
+const SER_START = { A: 600, B: 400 };
+const SER_END = 1.15;
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+const serExec = (ops: SerOp[], interest: boolean) => {
+  let A = SER_START.A;
+  let B = SER_START.B;
+  let rA = NaN;
+  let rB = NaN;
+  const sorted = [...ops].sort((a, b) => a.t - b.t || a.tx - b.tx);
+  sorted.forEach((o) => {
+    if (o.tx === 1) {
+      if (o.item === 'A') A -= 50;
+      else B += 50;
+    } else if (interest) {
+      if (o.item === 'A') A *= 1.1;
+      else B *= 1.1;
+    } else if (o.item === 'A') rA = A;
+    else rB = B;
+  });
+  return { A: r2(A), B: r2(B), obs: interest ? r2(A + B) : r2(rA + rB) };
+};
+
+const serPlan = (pct: number, on: boolean, interest: boolean): SerPlan => {
+  const s0 = (pct / 100) * 0.9;
+  let t1 = 0.3;
+  let t1b = 0.7;
+  let s = s0;
+  let waited = 0;
+  if (on) {
+    const end2 = s0 + 0.1;
+    if (end2 >= 0.3 && s0 < 0.7) {
+      if (s0 < 0.3) {
+        const shift = end2 + 0.02 - 0.3;
+        t1 += shift;
+        t1b += shift;
+        waited = shift;
+      } else {
+        s = 0.72;
+        waited = 0.72 - s0;
+      }
+    }
+  }
+  const lab2 = interest ? ['A ×= 1.1', 'B ×= 1.1'] : ['read A', 'read B'];
+  const rw2: 'r' | 'w' = interest ? 'w' : 'r';
+  const ops: SerOp[] = [
+    { tx: 1, t: t1, t0: 0.3, item: 'A', rw: 'w', label: 'A -= 50' },
+    { tx: 1, t: t1b, t0: 0.7, item: 'B', rw: 'w', label: 'B += 50' },
+    { tx: 2, t: s, t0: s0, item: 'A', rw: rw2, label: lab2[0] },
+    { tx: 2, t: s + 0.1, t0: s0 + 0.1, item: 'B', rw: rw2, label: lab2[1] },
+  ];
+  const real = serExec(ops, interest);
+  const mk = (first: 1 | 2) => {
+    const o: SerOp[] = ops.map((x) => ({ ...x, t: (x.tx === first ? 0 : 10) + (x.item === 'A' ? 0 : 1) }));
+    return serExec(o, interest);
+  };
+  const s12 = mk(1);
+  const s21 = mk(2);
+  const same = (a: { A: number; B: number; obs: number }) => a.A === real.A && a.B === real.B && a.obs === real.obs;
+  const anomaly = !(same(s12) || same(s21));
+  // conflict edges from the executed order
+  let e12 = false;
+  let e21 = false;
+  for (let i = 0; i < ops.length; i += 1) {
+    for (let j = 0; j < ops.length; j += 1) {
+      const a = ops[i];
+      const b = ops[j];
+      if (a.tx === 1 && b.tx === 2 && a.item === b.item && (a.rw === 'w' || b.rw === 'w')) {
+        if (a.t < b.t) e12 = true;
+        else if (b.t < a.t) e21 = true;
+      }
+    }
+  }
+  const order = e12 && !e21 ? 'Tx1 → Tx2' : e21 && !e12 ? 'Tx2 → Tx1' : 'no serial order';
+  return { ops, finalA: real.A, finalB: real.B, obs: real.obs, expected: interest ? 1100 : 1000, anomaly, cycle: e12 && e21, e12, e21, waited, order };
+};
+
+const SerializabilityLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const interleave = params.interleave ?? 50;
+  const propsRef = useRef({ enabled, interleave, xray, onReadout });
+  propsRef.current = { enabled, interleave, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let interest = false;
+    let cursor = 0;
+    let holdUntil = 0;
+    let anomalies = 0;
+    let counted = false;
+    let hover = '';
+    let hits: W10Hit[] = [];
+
+    const replay = () => {
+      cursor = 0;
+      holdUntil = 0;
+      counted = false;
+    };
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id) => {
+        hover = id;
+      },
+      (id) => {
+        if (id === 'tx2') {
+          interest = !interest;
+          anomalies = 0;
+          replay();
+        } else if (id === 'replay') replay();
+      }
+    );
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { enabled: on, interleave: pct, xray: xOn, onReadout: report } = propsRef.current;
+      const plan = serPlan(pct, on, interest);
+
+      if (cursor < SER_END) cursor += dt * 0.3;
+      else {
+        if (!counted) {
+          counted = true;
+          if (plan.anomaly) {
+            anomalies += 1;
+            soundEngine.playHit(0.6, 0.6, false);
+          } else soundEngine.playKnobTick(0.8);
+          holdUntil = now + 900;
+        } else if (now > holdUntil) replay();
+      }
+
+      // live account values at the cursor
+      let A = SER_START.A;
+      let B = SER_START.B;
+      let seenA = NaN;
+      let seenB = NaN;
+      [...plan.ops]
+        .sort((a, b) => a.t - b.t || a.tx - b.tx)
+        .forEach((o) => {
+          if (o.t > cursor) return;
+          if (o.tx === 1) {
+            if (o.item === 'A') A -= 50;
+            else B += 50;
+          } else if (interest) {
+            if (o.item === 'A') A *= 1.1;
+            else B *= 1.1;
+          } else if (o.item === 'A') seenA = A;
+          else seenB = B;
+        });
+
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · SERIALIZABILITY',
+        'GUILD BANK: TRANSFER vs ' + (interest ? 'INTEREST' : 'AUDIT'),
+        on ? 'Strict serializable isolation delays one side so the outcome equals a serial order.' : 'Dirty interleaving: the second transaction sees half of the transfer.'
+      );
+      const x0 = 14;
+      const W = w - 28;
+      const top = 92;
+      const rightW = xOn ? Math.min(300, W * 0.36) : 0;
+      const leftW = W - rightW - (xOn ? 10 : 0);
+      const panelH = Math.max(250, h - top - 70);
+
+      // accounts
+      w10Box(ctx, x0, top, leftW, 92, NET_PANEL, NET_LINE);
+      w7Text(ctx, 'SHARED ACCOUNTS', x0 + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      const aw = Math.min(170, (leftW - 60) / 2);
+      (['A', 'B'] as const).forEach((k, i) => {
+        const bx = x0 + 10 + i * (aw + 10);
+        const v = k === 'A' ? A : B;
+        w10Box(ctx, bx, top + 26, aw, 54, NET_BG, NET_LINE, 1);
+        w7Text(ctx, `ACCOUNT ${k}`, bx + 8, top + 42, `700 9px ${W7_PIX}`, W14_DIM);
+        w7Text(ctx, `${r2(v)}g`, bx + 8, top + 68, `700 20px ${W7_HEAD}`, '#ffffff');
+      });
+      const obsShown = interest ? r2(A + B) : Number.isNaN(seenA) || Number.isNaN(seenB) ? NaN : r2(seenA + seenB);
+      const tx = x0 + 10 + 2 * (aw + 10) + 6;
+      w7Text(ctx, interest ? 'TOTAL NOW' : 'TX2 SEES TOTAL', tx, top + 42, `700 9px ${W7_PIX}`, W14_DIM);
+      const exp = plan.expected;
+      const obsCol = Number.isNaN(obsShown) ? W14_FAINT : obsShown === exp || (interest && obsShown !== exp && cursor < SER_END) ? '#ffffff' : W7_RED;
+      w7Text(ctx, Number.isNaN(obsShown) ? '…' : `${obsShown}g`, tx, top + 68, `700 20px ${W7_HEAD}`, obsCol);
+
+      // timeline lanes
+      const ly = top + 102;
+      const lh = panelH - 102;
+      w10Box(ctx, x0, ly, leftW, lh, NET_PANEL, NET_LINE);
+      w7Text(ctx, 'CONCURRENT SCHEDULE', x0 + 10, ly + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      const lx = x0 + 70;
+      const lw = leftW - 90;
+      const T = (t: number) => lx + (t / SER_END) * lw;
+      const laneY = [ly + 52, ly + 112];
+      [1, 2].forEach((tn, i) => {
+        w7Text(ctx, `Tx${tn}`, x0 + 12, laneY[i] + 4, `700 12px ${W7_MONO}`, tn === 1 ? NET_CYAN : W7_AMBER);
+        ctx.fillStyle = NET_PANEL_2;
+        ctx.fillRect(lx, laneY[i] - 1, lw, 2);
+      });
+      if (on && plan.waited > 0) {
+        // blocked wait for the delayed transaction
+        const delayed = plan.ops.filter((o) => Math.abs(o.t - o.t0) > 0.001);
+        if (delayed.length) {
+          const di = delayed[0].tx - 1;
+          ctx.fillStyle = 'rgba(245,184,46,0.25)';
+          ctx.fillRect(T(delayed[0].t0), laneY[di] - 8, T(delayed[0].t) - T(delayed[0].t0), 16);
+          w7Text(ctx, `BLOCKED ${Math.round(plan.waited * 100)}ms`, T(delayed[0].t0) + 4, laneY[di] - 12, `700 8px ${W7_PIX}`, W7_AMBER);
+        }
+      }
+      // conflict links between ops
+      if (xOn) {
+        plan.ops.forEach((a) => {
+          plan.ops.forEach((b) => {
+            if (a.tx === 1 && b.tx === 2 && a.item === b.item) {
+              ctx.save();
+              ctx.setLineDash([3, 3]);
+              ctx.strokeStyle = plan.cycle ? W7_RED : W14_FAINT;
+              ctx.beginPath();
+              ctx.moveTo(T(a.t), laneY[0]);
+              ctx.lineTo(T(b.t), laneY[1]);
+              ctx.stroke();
+              ctx.restore();
+            }
+          });
+        });
+      }
+      plan.ops.forEach((o) => {
+        const px = T(o.t);
+        const py = laneY[o.tx - 1];
+        const fired = o.t <= cursor;
+        const col = o.tx === 1 ? NET_CYAN : W7_AMBER;
+        ctx.fillStyle = fired ? col : NET_BG;
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2;
+        if (o.rw === 'w') {
+          ctx.fillRect(px - 6, py - 6, 12, 12);
+          if (!fired) ctx.strokeRect(px - 6, py - 6, 12, 12);
+        } else {
+          ctx.beginPath();
+          ctx.arc(px, py, 6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.font = `600 9px ${W7_MONO}`;
+        w7Text(ctx, `${o.rw}(${o.item}) ${o.label}`, px, py + (o.tx === 1 ? -14 : 24), `600 9px ${W7_MONO}`, fired ? '#ffffff' : W14_DIM, 'center');
+      });
+      // cursor
+      ctx.strokeStyle = W7_RED;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(T(Math.min(cursor, SER_END)), ly + 28);
+      ctx.lineTo(T(Math.min(cursor, SER_END)), ly + lh - 40);
+      ctx.stroke();
+      const verdictCol = plan.anomaly ? W7_RED : W7_GREEN;
+      w7Text(
+        ctx,
+        plan.anomaly ? `ANOMALY · observed ${plan.obs}g, serial answer is ${plan.expected}g` : `SERIALIZABLE · equivalent to ${plan.order}`,
+        x0 + 12,
+        ly + lh - 14,
+        `700 11px ${W7_MONO}`,
+        cursor >= SER_END ? verdictCol : W14_DIM
+      );
+
+      // x-ray: precedence graph
+      if (xOn) {
+        const rx = x0 + leftW + 10;
+        w10Box(ctx, rx, top, rightW, panelH, NET_BG, NET_LINE);
+        w7Text(ctx, 'CONFLICT PRECEDENCE GRAPH', rx + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+        const n1x = rx + 60;
+        const n2x = rx + rightW - 60;
+        const ny = top + 86;
+        const gc = plan.cycle ? W7_RED : W7_GREEN;
+        [
+          [n1x, 'Tx1', NET_CYAN],
+          [n2x, 'Tx2', W7_AMBER],
+        ].forEach(([nx, nm, c]) => {
+          ctx.fillStyle = NET_PANEL_2;
+          ctx.beginPath();
+          ctx.arc(nx as number, ny, 24, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = plan.cycle ? W7_RED : (c as string);
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          w7Text(ctx, nm as string, nx as number, ny + 4, `700 12px ${W7_MONO}`, '#ffffff', 'center');
+        });
+        if (plan.e12) w14Arrow(ctx, n1x + 26, ny - 8, n2x - 26, ny - 8, gc, 2);
+        if (plan.e21) w14Arrow(ctx, n2x - 26, ny + 8, n1x + 26, ny + 8, gc, 2);
+        w7Text(ctx, plan.cycle ? 'CYCLE Tx1 → Tx2 → Tx1' : 'ACYCLIC', rx + rightW / 2, ny + 52, `700 11px ${W7_MONO}`, gc, 'center');
+        w7Text(ctx, plan.cycle ? 'no serial order explains this' : `serial order: ${plan.order}`, rx + rightW / 2, ny + 68, `500 9px ${W7_MONO}`, W14_DIM, 'center');
+        const iy = ny + 98;
+        const lines = [
+          `edge Tx1→Tx2: ${plan.e12 ? 'yes' : 'no'}   Tx2→Tx1: ${plan.e21 ? 'yes' : 'no'}`,
+          'conflict = same item, ≥1 write',
+          on ? 'ON: lock/SSI delays the loser' : 'OFF: no locks, ops interleave',
+          `serial answers: ${plan.expected}g either way`,
+        ];
+        lines.forEach((ln, i) => w7Text(ctx, ln, rx + 12, iy + i * 15, `500 9px ${W7_MONO}`, W14_DIM));
+      }
+
+      hits = [];
+      const by = top + panelH + 8;
+      w12Btn(ctx, hits, hover, 'tx2', interest ? 'TX2: INTEREST +10%' : 'TX2: AUDIT TOTAL A+B', x0, by, 230, 28, W7_AMBER);
+      w12Btn(ctx, hits, hover, 'replay', 'REPLAY', x0 + 240, by, 110, 28, NET_CYAN);
+
+      const sched = plan.anomaly ? 'ANOMALY' : 'SERIALIZABLE';
+      const obsTxt = `${plan.obs}g`;
+      w7Text(
+        ctx,
+        `SCHEDULE ${sched}   TOTAL OBSERVED ${obsTxt}   ANOMALIES ${anomalies}`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        plan.anomaly ? W7_RED : W7_GREEN
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`${sched} · total ${obsTxt} · ${anomalies} anomalies`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB: INVARIANTS (fail-fast runtime assertions vs silent corruption)
+   ============================================================================ */
+const INV_MAX_HP = 100;
+const INV_ITEMS = 24;
+const INV_WW = 100;
+const INV_WH = 60;
+const INV_TICK = 0.12;
+const INV_FUSE = 150;
+const INV_NAMES = ['HP ∈ [0, MaxHP]', 'Gold ≥ 0', 'Σ Items == 24', 'Pos ∈ World'];
+const INV_FORMULAS = ['0 ≤ hp ≤ 100', 'gold ≥ 0 ∧ finite', 'Σ slots = 24', '0≤x≤100 ∧ 0≤y≤60'];
+const INV_EDGE = ['hp = -42 (overkill, no clamp)', 'gold = NaN (price 0/0)', 'dupe stack +7', 'y = -99999 (bad dt)', 'gold = -137 (overspend)'];
+
+interface RpgState {
+  hp: number;
+  gold: number;
+  items: number[];
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+}
+
+const invCheck = (s: RpgState): boolean[] => [
+  Number.isFinite(s.hp) && s.hp >= 0 && s.hp <= INV_MAX_HP,
+  Number.isFinite(s.gold) && s.gold >= 0,
+  s.items.reduce((a, b) => a + b, 0) === INV_ITEMS,
+  Number.isFinite(s.x) && Number.isFinite(s.y) && s.x >= 0 && s.x <= INV_WW && s.y >= 0 && s.y <= INV_WH,
+];
+
+const InvariantsLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stress = params.stress ?? 35;
+  const propsRef = useRef({ enabled, stress, xray, onReadout });
+  propsRef.current = { enabled, stress, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let rnd = w10Rand(0x1a7);
+    let mode = propsRef.current.enabled;
+    const fresh = (): RpgState => ({ hp: 80, gold: 250, items: [8, 6, 5, 5], x: 50, y: 30, vx: 9, vy: 5 });
+    let s: RpgState = fresh();
+    let tick = 0;
+    let acc = 0;
+    let violations = 0;
+    let crashes = 0;
+    let corruptSince = -1;
+    let firstBadTick = -1;
+    let crashAt = -99;
+    let edgeIdx = 0;
+    let lastOp = '—';
+    let lastCatch = '';
+    let lastCatchAt = -99;
+    let hist: number[][] = [[], [], [], []];
+    let hover = '';
+    let hits: W10Hit[] = [];
+    let simT = 0;
+
+    const init = () => {
+      rnd = w10Rand(0x1a7);
+      s = fresh();
+      tick = 0;
+      acc = 0;
+      violations = 0;
+      crashes = 0;
+      corruptSince = -1;
+      firstBadTick = -1;
+      crashAt = -99;
+      edgeIdx = 0;
+      lastOp = '—';
+      lastCatch = '';
+      lastCatchAt = -99;
+      hist = [[], [], [], []];
+    };
+    init();
+
+    const inject = (): string => {
+      const k = edgeIdx % 5;
+      edgeIdx += 1;
+      if (k === 0) s.hp = -42;
+      else if (k === 1) s.gold = Number.NaN;
+      else if (k === 2) s.items[Math.floor(rnd() * 4)] += 7;
+      else if (k === 3) s.y = -99999;
+      else s.gold = -137;
+      lastOp = INV_EDGE[k];
+      return INV_EDGE[k];
+    };
+
+    const normalTick = () => {
+      const r = rnd();
+      if (r < 0.3) {
+        s.hp += rnd() < 0.5 ? -Math.round(1 + rnd() * 6) : Math.round(1 + rnd() * 5);
+        s.hp = Math.max(1, Math.min(INV_MAX_HP, s.hp));
+        lastOp = 'combat.tick()';
+      } else if (r < 0.55) {
+        s.gold = Math.max(0, s.gold + Math.round((rnd() - 0.45) * 30));
+        lastOp = 'economy.tick()';
+      } else if (r < 0.75) {
+        const a = Math.floor(rnd() * 4);
+        const b = Math.floor(rnd() * 4);
+        if (a !== b && s.items[a] > 0) {
+          s.items[a] -= 1;
+          s.items[b] += 1;
+        }
+        lastOp = 'inventory.move()';
+      } else lastOp = 'physics.step()';
+      if (Number.isFinite(s.x)) {
+        s.x += s.vx * INV_TICK;
+        if (s.x > 0 && s.x < INV_WW) {
+          if (s.x < 2) s.vx = Math.abs(s.vx);
+          else if (s.x > INV_WW - 2) s.vx = -Math.abs(s.vx);
+        }
+      }
+      if (Number.isFinite(s.y)) {
+        s.y += s.vy * INV_TICK;
+        if (s.y > 0 && s.y < INV_WH) {
+          if (s.y < 2) s.vy = Math.abs(s.vy);
+          else if (s.y > INV_WH - 2) s.vy = -Math.abs(s.vy);
+        }
+      }
+    };
+
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id) => {
+        hover = id;
+      },
+      (id) => {
+        if (id === 'inj') {
+          const label = inject();
+          soundEngine.playHit(0.7, 0.6, false);
+          if (mode) postCheck(label);
+        }
+      }
+    );
+
+    const record = (ok: boolean[]) => {
+      ok.forEach((v, i) => {
+        hist[i].push(v ? 0 : mode ? 1 : 2);
+        if (hist[i].length > 48) hist[i].shift();
+      });
+    };
+    const postCheck = (op: string) => {
+      const ok = invCheck(s);
+      record(ok);
+      if (ok.every(Boolean)) return;
+      // fail fast: name the exact operation, then repair
+      violations += ok.filter((v) => !v).length;
+      lastCatch = `tick #${tick} · ${op}`;
+      lastCatchAt = simT;
+      if (!ok[0]) s.hp = Number.isFinite(s.hp) ? Math.max(0, Math.min(INV_MAX_HP, s.hp)) : 50;
+      if (!ok[1]) s.gold = Number.isFinite(s.gold) ? Math.max(0, s.gold) : 0;
+      if (!ok[2]) s.items = [8, 6, 5, 5];
+      if (!ok[3]) {
+        s.x = Number.isFinite(s.x) ? w7Clamp(s.x, 0, INV_WW) : 50;
+        s.y = Number.isFinite(s.y) ? w7Clamp(s.y, 0, INV_WH) : 30;
+      }
+      soundEngine.playPresetSnap();
+    };
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      simT += dt;
+      const { enabled: en, stress: st, xray: xOn, onReadout: report } = propsRef.current;
+      if (en !== mode) {
+        mode = en;
+        init();
+      }
+      acc += dt;
+      while (acc >= INV_TICK) {
+        acc -= INV_TICK;
+        tick += 1;
+        normalTick();
+        let op = lastOp;
+        if (rnd() < (st / 100) * 0.12) op = inject();
+        if (mode) postCheck(op);
+        else {
+          const okNow = invCheck(s);
+          record(okNow);
+          if (firstBadTick < 0 && !okNow.every(Boolean)) {
+            firstBadTick = tick;
+            corruptSince = tick;
+          }
+        }
+        if (!mode && corruptSince >= 0 && tick - corruptSince >= INV_FUSE) {
+          crashes += 1;
+          crashAt = simT;
+          const rootTick = firstBadTick;
+          lastCatch = `root cause was tick #${rootTick}`;
+          s = fresh();
+          corruptSince = -1;
+          firstBadTick = -1;
+          soundEngine.playHit(0.5, 0.9, true);
+        }
+      }
+
+      const ok = invCheck(s);
+      const allOk = ok.every(Boolean);
+      const okN = ok.filter(Boolean).length;
+
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · INVARIANTS',
+        'RPG COMBAT & ECONOMY SIMULATION',
+        mode ? 'Every invariant is asserted after every tick: the first bad write is caught on the spot.' : 'No checks: corrupted state keeps simulating until something unrelated explodes.'
+      );
+      const x0 = 14;
+      const W = w - 28;
+      const top = 92;
+      const rightW = xOn ? Math.min(340, W * 0.42) : 0;
+      const leftW = W - rightW - (xOn ? 10 : 0);
+      const panelH = Math.max(250, h - top - 70);
+
+      // world map
+      const mapH = Math.min(150, panelH * 0.42);
+      w10Box(ctx, x0, top, leftW, panelH, NET_PANEL, NET_LINE);
+      w7Text(ctx, `LIVE WORLD · TICK #${tick}`, x0 + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      const mx = x0 + 12;
+      const my = top + 26;
+      const mw = leftW - 24;
+      ctx.fillStyle = NET_BG;
+      ctx.fillRect(mx, my, mw, mapH);
+      ctx.strokeStyle = ok[3] ? 'rgba(6,182,212,0.6)' : W7_RED;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(mx + 0.5, my + 0.5, mw - 1, mapH - 1);
+      const sx = Number.isFinite(s.x) ? s.x : 0;
+      const sy = Number.isFinite(s.y) ? s.y : 0;
+      const outside = !ok[3];
+      const dx = mx + w7Clamp(sx / INV_WW, 0, 1) * mw;
+      const dy = my + w7Clamp(sy / INV_WH, 0, 1) * mapH;
+      ctx.fillStyle = outside ? W7_RED : '#ffffff';
+      ctx.fillRect(dx - 5, dy - 5, 10, 10);
+      if (outside) w7Text(ctx, `OUT OF WORLD  x=${Number.isFinite(s.x) ? s.x.toFixed(0) : 'NaN'}  y=${Number.isFinite(s.y) ? s.y.toFixed(0) : 'NaN'}`, mx + mw / 2, my + mapH / 2, `700 12px ${W7_MONO}`, W7_RED, 'center');
+      // HUD
+      let hy = my + mapH + 22;
+      const bar = (label: string, valTxt: string, frac: number, good: boolean) => {
+        w7Text(ctx, label, mx, hy, `700 9px ${W7_PIX}`, W14_DIM);
+        ctx.fillStyle = NET_PANEL_2;
+        ctx.fillRect(mx + 54, hy - 9, mw - 150, 12);
+        ctx.fillStyle = good ? W7_GREEN : W7_RED;
+        ctx.fillRect(mx + 54, hy - 9, (mw - 150) * w7Clamp(Number.isFinite(frac) ? frac : 0, 0, 1), 12);
+        w7Text(ctx, valTxt, mx + mw, hy, `700 11px ${W7_MONO}`, good ? '#ffffff' : W7_RED, 'right');
+        hy += 26;
+      };
+      bar('HP', Number.isFinite(s.hp) ? `${Math.round(s.hp)} / ${INV_MAX_HP}` : 'NaN', s.hp / INV_MAX_HP, ok[0]);
+      bar('GOLD', Number.isFinite(s.gold) ? `${Math.round(s.gold)}g` : 'NaN', s.gold / 400, ok[1]);
+      const sum = s.items.reduce((a, b) => a + b, 0);
+      bar('ITEMS', `Σ ${sum} / ${INV_ITEMS}`, sum / (INV_ITEMS + 8), ok[2]);
+      w7Text(ctx, `last op: ${lastOp}`, mx, hy + 2, `500 10px ${W7_MONO}`, W14_DIM);
+      if (mode && simT - lastCatchAt < 2.5) w7Text(ctx, `✓ CAUGHT + CLAMPED  ${lastCatch}`, mx, hy + 20, `700 10px ${W7_MONO}`, W7_GREEN);
+      if (!mode && corruptSince >= 0) {
+        const left = Math.max(0, INV_FUSE - (tick - corruptSince));
+        w7Text(ctx, `⚠ silently corrupted since tick #${firstBadTick} · unexplained crash in ~${Math.ceil(left * INV_TICK)}s`, mx, hy + 20, `700 10px ${W7_MONO}`, W7_AMBER);
+      }
+      if (!mode && simT - crashAt < 4) {
+        w7Text(ctx, `FATAL: undefined behavior in unrelated system (${lastCatch})`, mx, hy + 38, `700 10px ${W7_MONO}`, W7_RED);
+      }
+
+      if (xOn) {
+        const rx = x0 + leftW + 10;
+        w10Box(ctx, rx, top, rightW, panelH, NET_BG, NET_LINE);
+        w7Text(ctx, 'RUNTIME ASSERTIONS', rx + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+        const ch = Math.min(86, (panelH - 36) / 4 - 6);
+        const curVals = [
+          Number.isFinite(s.hp) ? `hp = ${Math.round(s.hp)}` : 'hp = NaN',
+          Number.isFinite(s.gold) ? `gold = ${Math.round(s.gold)}` : 'gold = NaN',
+          `Σ = ${sum}`,
+          `(${Number.isFinite(s.x) ? s.x.toFixed(0) : 'NaN'}, ${Number.isFinite(s.y) ? s.y.toFixed(0) : 'NaN'})`,
+        ];
+        for (let i = 0; i < 4; i += 1) {
+          const cy = top + 28 + i * (ch + 6);
+          const good = ok[i];
+          const col = good ? W7_GREEN : W7_RED;
+          w10Box(ctx, rx + 8, cy, rightW - 16, ch, NET_PANEL, col, good ? 1 : 2);
+          w7Text(ctx, INV_NAMES[i], rx + 16, cy + 15, `700 10px ${W7_MONO}`, '#ffffff');
+          w7Text(ctx, !good ? (mode ? 'VIOLATED' : 'BROKEN') : 'OK', rx + rightW - 16, cy + 15, `700 9px ${W7_PIX}`, col, 'right');
+          w7Text(ctx, `${INV_FORMULAS[i]}   →   ${curVals[i]}`, rx + 16, cy + 30, `500 9px ${W7_MONO}`, !good ? W7_RED : W14_DIM);
+          const hh = hist[i];
+          for (let k = 0; k < 48; k += 1) {
+            const v = hh[hh.length - 48 + k];
+            ctx.fillStyle = v === undefined ? NET_PANEL_2 : v === 0 ? 'rgba(52,211,153,0.5)' : v === 1 ? W7_AMBER : W7_RED;
+            ctx.fillRect(rx + 16 + k * ((rightW - 40) / 48), cy + ch - 18, Math.max(2, (rightW - 40) / 48 - 1), 10);
+          }
+          if (ch > 70) w7Text(ctx, mode ? 'amber = caught on its tick' : 'red = corrupt and unchecked', rx + 16, cy + 56, `500 8px ${W7_MONO}`, W14_FAINT);
+        }
+      }
+
+      hits = [];
+      const by = top + panelH + 8;
+      w12Btn(ctx, hits, hover, 'inj', 'INJECT EDGE CASE', x0, by, 190, 28, W7_RED);
+      w7Text(ctx, `Stress Rate ${Math.round(st)}% · random edge cases per tick`, x0 + 206, by + 18, `700 10px ${W7_MONO}`, W14_DIM);
+
+      const invTxt = allOk ? '4/4 OK' : mode ? `${okN}/4 OK` : 'BROKEN';
+      w7Text(
+        ctx,
+        `INVARIANTS ${invTxt}   VIOLATIONS CAUGHT ${violations}   TICK #${tick}${mode ? '' : `   CRASHES ${crashes}`}`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        allOk ? W7_GREEN : W7_RED
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`${invTxt} · ${violations} caught · tick #${tick}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB: VACUOUSLY TRUE (for-all over an empty set passes without testing anything)
+   ============================================================================ */
+const VAC_SLOTS = 20;
+const VAC_RUN_SECS = 1.0;
+
+const VacuouslyTrueLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const count = Math.round(params.count ?? 0);
+  const propsRef = useRef({ enabled, count, xray, onReadout });
+  propsRef.current = { enabled, count, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let bug = false;
+    let runAt = -1;
+    let runKey = '';
+    let hover = '';
+    let hits: W10Hit[] = [];
+    let ran = false;
+
+    const start = (now: number) => {
+      runAt = now;
+      ran = true;
+      soundEngine.playKnobTick(0.6);
+    };
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id) => {
+        hover = id;
+      },
+      (id) => {
+        if (id === 'run') start(performance.now());
+        else if (id === 'bug') {
+          bug = !bug;
+          start(performance.now());
+        }
+      }
+    );
+
+    let rafId = 0;
+    let frame = 0;
+    const loop = (now: number) => {
+      const { enabled: guard, count: n, xray: xOn, onReadout: report } = propsRef.current;
+      const key = `${guard}|${n}`;
+      if (key !== runKey) {
+        runKey = key;
+        start(now);
+      }
+      const prog = ran ? w7Clamp((now - runAt) / 1000 / VAC_RUN_SECS, 0, 1) : 0;
+      const finished = ran && prog >= 1;
+      // failures only exist when real items exist
+      const failEnemy = bug && n > 0 ? Math.min(n - 1, 3) : -1;
+      const failPacket = bug && n > 0 ? Math.min(n - 1, 1) : -1;
+      const blockedRun = guard && n === 0;
+      const vacuous = !guard && n === 0;
+      const realFail = failEnemy >= 0 || failPacket >= 0;
+      const verdict = blockedRun ? 'BLOCKED' : vacuous ? 'VACUOUS TRAP!' : realFail ? 'REAL FAIL' : 'REAL PASS';
+      const vCol = blockedRun ? W7_AMBER : vacuous ? W7_AMBER : realFail ? W7_RED : W7_GREEN;
+      const samples = blockedRun ? 0 : 2 * n;
+
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · VACUOUSLY TRUE',
+        'CI TEST SUITE: FOR-ALL ASSERTIONS',
+        guard ? 'Every for-all check first demands a non-empty sample set.' : 'A silent filter typo yields 0 items, and [].every() happily returns true.'
+      );
+      const x0 = 14;
+      const W = w - 28;
+      const top = 92;
+      const rightW = xOn ? Math.min(320, W * 0.38) : 0;
+      const leftW = W - rightW - (xOn ? 10 : 0);
+      const panelH = Math.max(250, h - top - 70);
+
+      // code + spawn grid
+      w10Box(ctx, x0, top, leftW, panelH, NET_PANEL, NET_LINE);
+      w7Text(ctx, 'TEST SOURCE', x0 + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      const typo = n === 0;
+      const lines: { t: string; c: string }[] = [
+        { t: `const enemies = world.filter(e => e.type === '${typo ? 'enmey' : 'enemy'}');${typo ? '  // typo!' : ''}`, c: typo ? W7_RED : W14_DIM },
+        { t: guard ? 'expect(enemies.length).toBeGreaterThan(0);' : '// (no non-empty precondition)', c: guard ? W7_AMBER : W14_FAINT },
+        { t: 'assert(all(enemies, e => e.hp > 0));', c: '#ffffff' },
+        { t: `const packets = log.filter(p => p.chan === '${typo ? 'gmae' : 'game'}');`, c: typo ? W7_RED : W14_DIM },
+        { t: guard ? 'expect(packets.length).toBeGreaterThan(0);' : '// (no non-empty precondition)', c: guard ? W7_AMBER : W14_FAINT },
+        { t: 'assert(all(packets, p => p.valid));', c: '#ffffff' },
+      ];
+      lines.forEach((l, i) => {
+        ctx.font = `600 10px ${W7_MONO}`;
+        w7Text(ctx, w10Fit(ctx, l.t, leftW - 30), x0 + 14, top + 36 + i * 15, `600 10px ${W7_MONO}`, l.c);
+      });
+
+      // sample grids (enemies + packets)
+      const gy = top + 36 + 6 * 15 + 12;
+      const cell = Math.max(10, Math.min(22, (leftW - 40) / VAC_SLOTS - 3));
+      const rowsDef: [string, number][] = [
+        ['enemies', failEnemy],
+        ['packets', failPacket],
+      ];
+      rowsDef.forEach(([nm, failIdx], r) => {
+        const ry = gy + r * (cell + 30);
+        w7Text(ctx, `${nm}.length = ${blockedRun ? n : n}`, x0 + 14, ry, `700 10px ${W7_MONO}`, n === 0 ? W7_AMBER : '#ffffff');
+        for (let i = 0; i < VAC_SLOTS; i += 1) {
+          const cx = x0 + 14 + i * (cell + 3);
+          const cy = ry + 8;
+          if (i < n) {
+            const checkedAt = ((i + 1) / Math.max(1, n)) * 0.9;
+            const checked = !blockedRun && prog >= checkedAt;
+            const isFail = checked && i === failIdx;
+            ctx.fillStyle = isFail ? W7_RED : checked ? W7_GREEN : NET_PANEL_2;
+            ctx.fillRect(cx, cy, cell, cell);
+            ctx.strokeStyle = isFail ? W7_RED : NET_LINE;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(cx + 0.5, cy + 0.5, cell - 1, cell - 1);
+          } else {
+            ctx.save();
+            ctx.setLineDash([2, 2]);
+            ctx.strokeStyle = 'rgba(220,218,226,0.14)';
+            ctx.strokeRect(cx + 0.5, cy + 0.5, cell - 1, cell - 1);
+            ctx.restore();
+          }
+        }
+        if (n === 0) w7Text(ctx, '∅  EMPTY SET', x0 + 14 + (cell + 3) * 8, ry, `700 10px ${W7_MONO}`, W7_AMBER);
+      });
+
+      // result rows
+      const ay = gy + 2 * (cell + 30) + 4;
+      const assertions = ['all(enemies, e => e.hp > 0)', 'all(packets, p => p.valid)'];
+      assertions.forEach((a, i) => {
+        const yy = ay + i * 26;
+        const fi = i === 0 ? failEnemy : failPacket;
+        w10Box(ctx, x0 + 10, yy, leftW - 20, 22, NET_BG, finished ? (blockedRun ? W7_AMBER : fi >= 0 ? W7_RED : vacuous ? W7_AMBER : W7_GREEN) : NET_LINE, 1);
+        ctx.font = `600 10px ${W7_MONO}`;
+        w7Text(ctx, w10Fit(ctx, a, leftW - 190), x0 + 18, yy + 15, `600 10px ${W7_MONO}`, '#ffffff');
+        const res = !finished
+          ? 'running…'
+          : blockedRun
+            ? 'BLOCKED · 0 samples'
+            : fi >= 0
+              ? `FAIL at #${fi + 1}`
+              : n === 0
+                ? 'PASS (vacuous)'
+                : `PASS ${n}/${n}`;
+        const rc = !finished ? W14_DIM : blockedRun ? W7_AMBER : fi >= 0 ? W7_RED : n === 0 ? W7_GREEN : W7_GREEN;
+        w7Text(ctx, res, x0 + leftW - 18, yy + 15, `700 10px ${W7_MONO}`, rc, 'right');
+      });
+
+      // verdict banner
+      const by2 = ay + 60;
+      if (finished) {
+        const txt = blockedRun
+          ? 'VACUOUS TEST BLOCKED (0 SAMPLES)'
+          : vacuous
+            ? '100% GREEN PASS · 0 CHECKED!'
+            : realFail
+              ? 'REAL FAILURE CAUGHT'
+              : `REAL PASS · ${samples} CHECKED`;
+        const bc = blockedRun ? W7_AMBER : vacuous ? W7_GREEN : realFail ? W7_RED : W7_GREEN;
+        w10Box(ctx, x0 + 10, by2, leftW - 20, 34, NET_BG, bc, 2);
+        w7Text(ctx, txt, x0 + leftW / 2, by2 + 22, `700 15px ${W7_HEAD}`, bc, 'center');
+        if (vacuous) w7Text(ctx, 'but nothing was actually tested', x0 + leftW / 2, by2 + 50, `600 10px ${W7_MONO}`, W7_AMBER, 'center');
+      }
+
+      if (xOn) {
+        const rx = x0 + leftW + 10;
+        w10Box(ctx, rx, top, rightW, panelH, NET_BG, NET_LINE);
+        w7Text(ctx, 'TRUTH TABLE', rx + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+        const rows = [
+          { f: '∀x ∈ ∅ : P(x)', v: 'TRUE', hot: n === 0 },
+          { f: `∀x ∈ S, |S|=${n} : P(x)`, v: n === 0 ? '—' : realFail ? 'FALSE' : 'TRUE', hot: n > 0 },
+        ];
+        rows.forEach((r, i) => {
+          const yy = top + 28 + i * 40;
+          w10Box(ctx, rx + 8, yy, rightW - 16, 34, NET_PANEL, r.hot ? (i === 0 ? W7_AMBER : W7_GREEN) : NET_LINE, r.hot ? 2 : 1);
+          w7Text(ctx, r.f, rx + 16, yy + 21, `700 10px ${W7_MONO}`, '#ffffff');
+          w7Text(ctx, `≡ ${r.v}`, rx + rightW - 16, yy + 21, `700 11px ${W7_MONO}`, r.hot ? (i === 0 ? W7_AMBER : W7_GREEN) : W14_FAINT, 'right');
+        });
+        w7Text(ctx, 'empty ⇒ P is never evaluated', rx + 10, top + 118, `500 9px ${W7_MONO}`, W14_DIM);
+        w7Text(ctx, '[].every(fn) === true', rx + 10, top + 132, `500 9px ${W7_MONO}`, W14_DIM);
+        const sy = top + 160;
+        w7Text(ctx, 'SAMPLES vs ASSERTIONS', rx + 10, sy, `700 9px ${W7_PIX}`, NET_CYAN);
+        const bw = rightW - 20;
+        ctx.fillStyle = NET_PANEL_2;
+        ctx.fillRect(rx + 10, sy + 10, bw, 12);
+        ctx.fillStyle = samples === 0 ? W7_AMBER : W7_GREEN;
+        ctx.fillRect(rx + 10, sy + 10, Math.max(samples === 0 ? 3 : 0, (bw * samples) / (2 * VAC_SLOTS)), 12);
+        w7Text(ctx, `${samples} samples  ·  2 assertions`, rx + 10, sy + 40, `700 11px ${W7_MONO}`, samples === 0 ? W7_AMBER : '#ffffff');
+        w7Text(ctx, `${(samples / 2).toFixed(1)} samples per assertion`, rx + 10, sy + 56, `500 9px ${W7_MONO}`, samples === 0 ? W7_AMBER : W14_DIM);
+        if (samples === 0) w7Text(ctx, '2 assertions, 0 evidence', rx + 10, sy + 76, `700 10px ${W7_MONO}`, W7_RED);
+      }
+
+      hits = [];
+      const by = top + panelH + 8;
+      w12Btn(ctx, hits, hover, 'run', 'RUN SUITE', x0, by, 140, 28, NET_CYAN, !finished && ran);
+      w12Btn(ctx, hits, hover, 'bug', bug ? 'PLANT BUG: ON' : 'PLANT BUG: OFF', x0 + 150, by, 160, 28, bug ? W7_RED : W7_GREEN, bug);
+      w7Text(ctx, `Filter / Spawn Count ${n}`, x0 + 326, by + 18, `700 10px ${W7_MONO}`, W14_DIM);
+
+      const vTxt = finished ? verdict : '…';
+      w7Text(
+        ctx,
+        `SAMPLES CHECKED ${finished ? samples : '…'}   VERDICT ${vTxt}   ASSERTIONS 2`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        finished ? vCol : '#ffffff'
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`${finished ? samples : '…'} checked · ${vTxt}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB: GOLDEN SNAPSHOT TESTS (committed baseline vs candidate, real SHA-256 + LCS diff)
+   ============================================================================ */
+const W14_K = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be,
+  0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa,
+  0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85,
+  0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+  0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
+  0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/** Synchronous SHA-256 of a UTF-8 string (hex). */
+const w14Sha256 = (msg: string): string => {
+  const data = new TextEncoder().encode(msg);
+  const bitLen = data.length * 8;
+  const padded = new Uint8Array((((data.length + 9 + 63) >> 6) << 6));
+  padded.set(data);
+  padded[data.length] = 0x80;
+  const dv = new DataView(padded.buffer);
+  dv.setUint32(padded.length - 8, Math.floor(bitLen / 0x100000000));
+  dv.setUint32(padded.length - 4, bitLen >>> 0);
+  const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  const W = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+  for (let off = 0; off < padded.length; off += 64) {
+    for (let i = 0; i < 16; i += 1) W[i] = dv.getUint32(off + i * 4);
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = rotr(W[i - 15], 7) ^ rotr(W[i - 15], 18) ^ (W[i - 15] >>> 3);
+      const s1 = rotr(W[i - 2], 17) ^ rotr(W[i - 2], 19) ^ (W[i - 2] >>> 10);
+      W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = H;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (hh + S1 + ch + W14_K[i] + W[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      hh = g;
+      g = f;
+      f = e;
+      e = (d + t1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (t1 + t2) >>> 0;
+    }
+    H[0] = (H[0] + a) >>> 0;
+    H[1] = (H[1] + b) >>> 0;
+    H[2] = (H[2] + c) >>> 0;
+    H[3] = (H[3] + d) >>> 0;
+    H[4] = (H[4] + e) >>> 0;
+    H[5] = (H[5] + f) >>> 0;
+    H[6] = (H[6] + g) >>> 0;
+    H[7] = (H[7] + hh) >>> 0;
+  }
+  return H.map((x) => x.toString(16).padStart(8, '0')).join('');
+};
+
+interface GoldEnt {
+  id: string;
+  kind: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  hpKey: 'hp' | 'health';
+  hp: number;
+}
+interface GoldWorld {
+  ents: GoldEnt[];
+  inv: { gold: number; potion: number; key: number };
+  quest: [string, boolean][];
+}
+
+const GOLD_BASE: GoldWorld = {
+  ents: [
+    { id: 'player', kind: 'hero', x: 142.5, y: 36.25, vx: 3.1, vy: -0.4, hpKey: 'hp', hp: 100 },
+    { id: 'goblin_01', kind: 'enemy', x: 88, y: 12.75, vx: -1.2, vy: 0.6, hpKey: 'hp', hp: 34 },
+  ],
+  inv: { gold: 1250, potion: 3, key: 1 },
+  quest: [
+    ['intro_done', true],
+    ['boss_defeated', false],
+    ['door_unlocked', false],
+  ],
+};
+
+/** Build a candidate world from drift events + noise, deterministic for a given input. */
+const goldBuild = (events: number, noisePct: number): GoldWorld => {
+  const wd: GoldWorld = {
+    ents: GOLD_BASE.ents.map((e) => ({ ...e })),
+    inv: { ...GOLD_BASE.inv },
+    quest: GOLD_BASE.quest.map(([k, v]) => [k, v] as [string, boolean]),
+  };
+  let fi = 0;
+  wd.ents.forEach((e) => {
+    (['x', 'y', 'vx', 'vy'] as const).forEach((f) => {
+      fi += 1;
+      if (netHash01(fi * 13 + 7) < (noisePct / 100) * 0.6) {
+        let dlt = r2((netHash01(fi * 31 + 3) - 0.5) * 1.6);
+        if (dlt === 0) dlt = 0.05;
+        e[f] = r2(e[f] + dlt);
+      }
+    });
+  });
+  for (let i = 0; i < events; i += 1) {
+    const k = i % 4;
+    const round = Math.floor(i / 4);
+    if (k === 0) wd.ents[i % 2].x = r2(wd.ents[i % 2].x + 0.62);
+    else if (k === 1) wd.ents[round % 2].hpKey = 'health';
+    else if (k === 2) wd.quest[round % 3][1] = !wd.quest[round % 3][1];
+    else wd.inv.potion = Math.max(0, wd.inv.potion - 1);
+  }
+  return wd;
+};
+
+const goldHash32 = (s: string): string => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+};
+
+const goldLines = (wd: GoldWorld): string[] => {
+  const out: string[] = [];
+  const f = (n: number) => n.toFixed(2);
+  const physics = wd.ents.map((e) => `${e.id}:${f(e.x)},${f(e.y)},${f(e.vx)},${f(e.vy)}`).join('|');
+  out.push('{');
+  out.push('  "version": 3,');
+  out.push(`  "physicsHash": "${goldHash32(physics)}",`);
+  out.push('  "entities": [');
+  wd.ents.forEach((e, i) => {
+    out.push('    {');
+    out.push(`      "id": "${e.id}",`);
+    out.push(`      "x": ${f(e.x)},`);
+    out.push(`      "y": ${f(e.y)},`);
+    out.push(`      "vx": ${f(e.vx)},`);
+    out.push(`      "vy": ${f(e.vy)},`);
+    out.push(`      "${e.hpKey}": ${e.hp}`);
+    out.push(i < wd.ents.length - 1 ? '    },' : '    }');
+  });
+  out.push('  ],');
+  out.push('  "inventory": {');
+  out.push(`    "gold": ${wd.inv.gold},`);
+  out.push(`    "potion": ${wd.inv.potion},`);
+  out.push(`    "key": ${wd.inv.key}`);
+  out.push('  },');
+  out.push('  "quest": {');
+  wd.quest.forEach(([k, v], i) => out.push(`    "${k}": ${v}${i < wd.quest.length - 1 ? ',' : ''}`));
+  out.push('  }');
+  out.push('}');
+  return out;
+};
+
+interface GoldOp {
+  t: '=' | '-' | '+';
+  s: string;
+  ia: number; // line index in golden (or -1)
+  ib: number; // line index in candidate (or -1)
+}
+
+/** Line diff via longest-common-subsequence. */
+const goldDiff = (a: string[], b: string[]): GoldOp[] => {
+  const n = a.length;
+  const m = b.length;
+  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i -= 1)
+    for (let j = m - 1; j >= 0; j -= 1) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const ops: GoldOp[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      ops.push({ t: '=', s: a[i], ia: i, ib: j });
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      ops.push({ t: '-', s: a[i], ia: i, ib: -1 });
+      i += 1;
+    } else {
+      ops.push({ t: '+', s: b[j], ia: -1, ib: j });
+      j += 1;
+    }
+  }
+  while (i < n) {
+    ops.push({ t: '-', s: a[i], ia: i, ib: -1 });
+    i += 1;
+  }
+  while (j < m) {
+    ops.push({ t: '+', s: b[j], ia: -1, ib: j });
+    j += 1;
+  }
+  return ops;
+};
+
+const GoldenSnapshotLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const noise = params.noise ?? 15;
+  const propsRef = useRef({ enabled, noise, xray, onReadout });
+  propsRef.current = { enabled, noise, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let events = 1;
+    let goldenLines = goldLines(goldBuild(0, 0));
+    let goldenHash = w14Sha256(goldenLines.join('\n'));
+    let scanAt = -1;
+    let key = '';
+    let hover = '';
+    let hits: W10Hit[] = [];
+
+    const runDiff = (now: number) => {
+      scanAt = now;
+      soundEngine.playKnobTick(0.7);
+    };
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id) => {
+        hover = id;
+      },
+      (id) => {
+        const now = performance.now();
+        if (id === 'diff') runDiff(now);
+        else if (id === 'drift') {
+          events += 1;
+          soundEngine.playHit(0.8, 0.5, false);
+          if (propsRef.current.enabled) runDiff(now);
+        } else if (id === 'update') {
+          goldenLines = goldLines(goldBuild(events, propsRef.current.noise));
+          goldenHash = w14Sha256(goldenLines.join('\n'));
+          soundEngine.playPresetSnap();
+          if (propsRef.current.enabled) runDiff(now);
+        }
+      }
+    );
+
+    let rafId = 0;
+    let frame = 0;
+    const loop = (now: number) => {
+      const { enabled: on, noise: nz, xray: xOn, onReadout: report } = propsRef.current;
+      const k = `${on}|${nz}`;
+      if (k !== key) {
+        key = k;
+        if (on) runDiff(now);
+      }
+      const candLines = goldLines(goldBuild(events, nz));
+      const candHash = w14Sha256(candLines.join('\n'));
+      const ops = goldDiff(goldenLines, candLines);
+      const changedPlus = ops.filter((o) => o.t === '+').length;
+      const match = candHash === goldenHash;
+      const scan = on && scanAt >= 0 ? w7Clamp((now - scanAt) / 700, 0, 1) : 0;
+      const scanned = on && scan >= 1;
+
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · GOLDEN SNAPSHOT TESTS',
+        'WORLD STATE vs GOLDEN MASTER',
+        on ? 'Every serialized field is diffed line by line against the committed golden snapshot.' : 'No snapshot comparison: drift and schema changes pass silently.'
+      );
+      const x0 = 14;
+      const W = w - 28;
+      const top = 92;
+      const totalH = Math.max(280, h - top - 70);
+      const xrayH = xOn ? Math.min(170, totalH * 0.42) : 0;
+      const panelH = totalH - xrayH - (xOn ? 8 : 0);
+      const half = (W - 10) / 2;
+
+      const lineH = 11;
+      const vis = Math.max(6, Math.floor((panelH - 34) / lineH));
+      const firstChange = ops.findIndex((o) => o.t !== '=');
+      const goldChangedIdx = new Set(ops.filter((o) => o.t === '-').map((o) => o.ia));
+      const candChangedIdx = new Set(ops.filter((o) => o.t === '+').map((o) => o.ib));
+      const focusLine = on && firstChange >= 0 ? (ops[firstChange].ib >= 0 ? ops[firstChange].ib : ops[firstChange].ia) : 0;
+      const startLine = candLines.length > vis ? w7Clamp(focusLine - 3, 0, candLines.length - vis) : 0;
+
+      const drawPanel = (px: number, title: string, lines: string[], changed: Set<number>, isGolden: boolean) => {
+        w10Box(ctx, px, top, half, panelH, NET_PANEL, NET_LINE);
+        w7Text(ctx, title, px + 10, top + 16, `700 9px ${W7_PIX}`, isGolden ? W7_AMBER : NET_CYAN);
+        w7Text(ctx, isGolden ? 'committed' : 'this run', px + half - 10, top + 16, `500 9px ${W7_MONO}`, W14_DIM, 'right');
+        for (let i = 0; i < vis; i += 1) {
+          const li = startLine + i;
+          if (li >= lines.length) break;
+          const ly = top + 30 + i * lineH;
+          const lineScan = on && li / Math.max(1, lines.length) <= scan;
+          const isChanged = on && lineScan && changed.has(li);
+          if (isChanged) {
+            ctx.fillStyle = isGolden ? 'rgba(244,91,122,0.22)' : 'rgba(52,211,153,0.22)';
+            ctx.fillRect(px + 4, ly - 9, half - 8, lineH);
+          }
+          ctx.font = `500 10px ${W7_MONO}`;
+          w7Text(ctx, String(li + 1).padStart(2, ' '), px + 8, ly, `500 9px ${W7_MONO}`, W14_FAINT);
+          w7Text(ctx, w10Fit(ctx, `${isChanged ? (isGolden ? '- ' : '+ ') : '  '}${lines[li]}`, half - 40), px + 28, ly, `500 10px ${W7_MONO}`, isChanged ? (isGolden ? W7_RED : W7_GREEN) : 'rgba(220,218,226,0.78)');
+        }
+        if (on && scan > 0 && scan < 1) {
+          ctx.fillStyle = 'rgba(6,182,212,0.5)';
+          ctx.fillRect(px + 4, top + 22 + scan * (panelH - 30), half - 8, 2);
+        }
+      };
+      drawPanel(x0, 'GOLDEN MASTER', goldenLines, goldChangedIdx, true);
+      drawPanel(x0 + half + 10, 'CANDIDATE OUTPUT', candLines, candChangedIdx, false);
+      if (!on) {
+        w10Box(ctx, x0 + W / 2 - 150, top + panelH - 40, 300, 28, NET_BG, W7_AMBER, 2);
+        w7Text(ctx, 'SNAPSHOT COMPARISON DISABLED', x0 + W / 2, top + panelH - 22, `700 10px ${W7_PIX}`, W7_AMBER, 'center');
+      }
+
+      // x-ray: unified diff + hashes
+      if (xOn) {
+        const ry = top + panelH + 8;
+        w10Box(ctx, x0, ry, W, xrayH, NET_BG, NET_LINE);
+        w7Text(ctx, 'UNIFIED DIFF + SHA-256', x0 + 10, ry + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+        const hw = Math.min(360, W * 0.46);
+        const hx = x0 + W - hw - 10;
+        w7Text(ctx, 'GOLDEN   ' + (on ? goldenHash.slice(0, 24) + '…' : '—'), hx, ry + 36, `600 10px ${W7_MONO}`, W7_AMBER);
+        w7Text(ctx, 'CANDIDATE ' + (on ? candHash.slice(0, 24) + '…' : '—'), hx, ry + 52, `600 10px ${W7_MONO}`, on ? (match ? W7_GREEN : W7_RED) : W14_FAINT);
+        w7Text(ctx, on ? (match ? 'HASHES MATCH' : 'HASHES DIFFER') : 'no hash compared', hx, ry + 72, `700 11px ${W7_MONO}`, on ? (match ? W7_GREEN : W7_RED) : W7_AMBER);
+        const dl = Math.max(4, Math.floor((xrayH - 34) / 12));
+        if (!on) {
+          w7Text(ctx, 'diff skipped: turn the concept ON', x0 + 12, ry + 38, `500 10px ${W7_MONO}`, W14_DIM);
+        } else if (match) {
+          w7Text(ctx, 'no differences', x0 + 12, ry + 38, `500 10px ${W7_MONO}`, W7_GREEN);
+        } else {
+          // hunks with 1 line of context
+          const show: GoldOp[] = [];
+          ops.forEach((o, i) => {
+            const near = ops.slice(Math.max(0, i - 1), i + 2).some((q) => q.t !== '=');
+            if (o.t !== '=' || near) show.push(o);
+          });
+          const dtxt: { t: string; c: string }[] = [];
+          const first = show[0];
+          dtxt.push({ t: `@@ -${first.ia >= 0 ? first.ia + 1 : 1} +${first.ib >= 0 ? first.ib + 1 : 1} @@`, c: NET_CYAN });
+          show.forEach((o) => dtxt.push({ t: `${o.t === '=' ? ' ' : o.t} ${o.s.trim()}`, c: o.t === '-' ? W7_RED : o.t === '+' ? W7_GREEN : W14_DIM }));
+          dtxt.slice(0, dl).forEach((l, i) => {
+            ctx.font = `600 10px ${W7_MONO}`;
+            w7Text(ctx, w10Fit(ctx, l.t, hx - x0 - 30), x0 + 12, ry + 34 + i * 12, `600 10px ${W7_MONO}`, scanned || scan > 0.5 ? l.c : W14_FAINT);
+          });
+          if (dtxt.length > dl) w7Text(ctx, `… ${dtxt.length - dl} more lines`, x0 + 12, ry + xrayH - 8, `500 9px ${W7_MONO}`, W14_DIM);
+        }
+      }
+
+      hits = [];
+      const by = top + totalH + 8;
+      w12Btn(ctx, hits, hover, 'diff', 'RUN SNAPSHOT DIFF', x0, by, 180, 28, NET_CYAN, on && scan > 0 && scan < 1);
+      w12Btn(ctx, hits, hover, 'drift', 'INJECT DRIFT', x0 + 190, by, 140, 28, W7_RED);
+      w12Btn(ctx, hits, hover, 'update', 'UPDATE GOLDEN', x0 + 340, by, 150, 28, W7_AMBER);
+
+      const hashTxt = !on ? 'UNCHECKED' : match ? 'MATCH' : 'MISMATCH';
+      const statTxt = !on ? 'PASS (unchecked)' : match ? 'PASS' : 'DIFF DETECTED';
+      const changed = on ? changedPlus : 0;
+      w7Text(
+        ctx,
+        `HASH ${hashTxt}   CHANGED FIELDS ${on ? changed : '—'}   STATUS ${statTxt}`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        !on ? W7_AMBER : match ? W7_GREEN : W7_RED
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`${hashTxt} · ${on ? changed : '—'} changed · ${statTxt}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
+   LAB: REGRESSION GATES (4-stage automated merge gate vs unchecked merges)
+   ============================================================================ */
+const RG_GATES = ['Build & Types', 'Unit & Property', 'Perf Budget ≤16.6ms', 'Visual & Golden Diff'];
+const RG_LAT = [12, 38, 24, 31];
+const RG_BASE_MS = 12.8;
+const RG_STAGE_SECS = 0.75;
+
+type RgKind = 'clean' | 'perf' | 'bug';
+interface RgPr {
+  id: number;
+  kind: RgKind;
+  title: string;
+  ms: number;
+  failing: number;
+  visual: number;
+  stage: number; // 0..4 = gates done
+  stageAt: number;
+  status: 'running' | 'merged' | 'blocked' | 'escaped';
+  failGate: number;
+  failMetric: string;
+}
+
+const RegressionGatesLab: React.FC<Omit<UiNetStageProps, 'conceptId'>> = ({
+  enabled,
+  params,
+  xray,
+  resetSignal,
+  onReadout,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const strict = params.strict ?? 50;
+  const propsRef = useRef({ enabled, strict, xray, onReadout });
+  propsRef.current = { enabled, strict, xray, onReadout };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let rnd = w10Rand(0x6a7e);
+    let mode = propsRef.current.enabled;
+    let sim = 0;
+    let prs: RgPr[] = [];
+    let queue: RgPr[] = [];
+    let nextId = 101;
+    let armed: RgKind = 'clean';
+    let mainMs = RG_BASE_MS;
+    let desyncLive = false;
+    let blockedN = 0;
+    let escaped = 0;
+    let autoStep = 0;
+    let hover = '';
+    let hits: W10Hit[] = [];
+
+    const thresholds = (s: number) => ({
+      perf: 16.6 + (1 - s / 100) * 6,
+      visual: 0.3 + (1 - s / 100) * 3.6,
+    });
+
+    const init = () => {
+      rnd = w10Rand(0x6a7e);
+      sim = 0;
+      prs = [];
+      queue = [];
+      nextId = 101;
+      armed = 'clean';
+      mainMs = RG_BASE_MS;
+      desyncLive = false;
+      blockedN = 0;
+      escaped = 0;
+      autoStep = 0;
+    };
+    init();
+
+    const submit = (kind: RgKind): RgPr => {
+      const id = nextId++;
+      const titles = {
+        clean: ['Tweak HUD padding', 'Refactor loot table', 'Fix typo in dialogue', 'Cache nav-mesh queries'],
+        perf: ['Add per-frame particle sort', 'Enable full-res SSAO'],
+        bug: ['Optimize snapshot packing', 'Reorder physics substeps'],
+      };
+      const list = titles[kind];
+      const pr: RgPr = {
+        id,
+        kind,
+        title: list[Math.floor(rnd() * list.length)],
+        ms: kind === 'perf' ? RG_BASE_MS + 7.4 : RG_BASE_MS + rnd() * 1.2,
+        failing: kind === 'bug' ? 1 : 0,
+        visual: kind === 'bug' ? 3.8 : 0.05 + rnd() * 0.3,
+        stage: 0,
+        stageAt: sim,
+        status: 'running',
+        failGate: -1,
+        failMetric: '',
+      };
+      prs.unshift(pr);
+      if (prs.length > 7) prs.pop();
+      if (mode) queue.push(pr);
+      else {
+        pr.status = 'merged';
+        mainMs = pr.ms;
+        if (kind !== 'clean') {
+          escaped += 1;
+          pr.status = 'escaped';
+          if (kind === 'bug') desyncLive = true;
+          soundEngine.playHit(0.5, 0.8, true);
+        }
+      }
+      return pr;
+    };
+
+    const detach = w10Pointer(
+      canvas,
+      () => hits,
+      (id) => {
+        hover = id;
+      },
+      (id) => {
+        if (id === 'submit') {
+          submit(armed);
+          armed = 'clean';
+        } else if (id === 'inject') {
+          armed = armed === 'clean' ? 'perf' : armed === 'perf' ? 'bug' : 'clean';
+          soundEngine.playKnobTick(0.5);
+        }
+      }
+    );
+
+    const evalGate = (pr: RgPr, gate: number, s: number): boolean => {
+      const th = thresholds(s);
+      if (gate === 0) return true;
+      if (gate === 1) {
+        if (pr.failing > 0) {
+          pr.failMetric = `${pr.failing} failing · netcode.desync.checksum`;
+          return false;
+        }
+        return true;
+      }
+      if (gate === 2) {
+        if (pr.ms > th.perf) {
+          pr.failMetric = `frame ${pr.ms.toFixed(1)}ms > budget ${th.perf.toFixed(1)}ms (+${(pr.ms - RG_BASE_MS).toFixed(1)}ms)`;
+          return false;
+        }
+        return true;
+      }
+      if (pr.visual > th.visual) {
+        pr.failMetric = `visual diff ${pr.visual.toFixed(1)}% > ${th.visual.toFixed(1)}%`;
+        return false;
+      }
+      return true;
+    };
+
+    let rafId = 0;
+    let last = performance.now();
+    let frame = 0;
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const { enabled: en, strict: s, xray: xOn, onReadout: report } = propsRef.current;
+      if (en !== mode) {
+        mode = en;
+        init();
+      }
+      sim += dt;
+      // scripted opening: a perf regression, then a netcode bug, then manual control
+      if (autoStep === 0 && sim > 0.4) {
+        autoStep = 1;
+        submit('perf');
+      } else if (autoStep === 1 && sim > 2.6) {
+        autoStep = 2;
+        submit('bug');
+      }
+
+      // gate runner: one PR at a time
+      const cur = queue[0];
+      if (cur) {
+        if (sim - cur.stageAt >= RG_STAGE_SECS) {
+          const ok = evalGate(cur, cur.stage, s);
+          if (!ok) {
+            cur.status = 'blocked';
+            cur.failGate = cur.stage;
+            blockedN += 1;
+            queue.shift();
+            soundEngine.playHit(0.6, 0.7, false);
+          } else {
+            cur.stage += 1;
+            cur.stageAt = sim;
+            if (cur.stage >= 4) {
+              cur.status = 'merged';
+              mainMs = cur.ms;
+              queue.shift();
+              soundEngine.playPresetSnap();
+            }
+          }
+        }
+      }
+
+      const th = thresholds(s);
+      const shown = prs[0];
+      const { w, h } = netPrep(canvas, ctx);
+      netBackdrop(
+        ctx,
+        w,
+        h,
+        'SCENE · REGRESSION GATES',
+        'PR MERGE PIPELINE',
+        mode ? 'Four automated gates stand between every PR and main.' : 'No merge gates: whatever is submitted ships straight to main.'
+      );
+      const x0 = 14;
+      const W = w - 28;
+      const top = 92;
+      const panelH = Math.max(260, h - top - 70);
+
+      // pipeline DAG
+      const pipeH = xOn ? 130 : 96;
+      w10Box(ctx, x0, top, W, pipeH, NET_PANEL, NET_LINE);
+      w7Text(ctx, shown ? `PR #${shown.id} · ${shown.title}` : 'NO PR YET', x0 + 10, top + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      if (shown) {
+        const tag = shown.kind === 'perf' ? '+7.4ms PERF REGRESSION' : shown.kind === 'bug' ? 'DESYNC BUG' : 'clean change';
+        w7Text(ctx, tag, x0 + W - 12, top + 16, `700 9px ${W7_PIX}`, shown.kind === 'clean' ? W7_GREEN : W7_RED, 'right');
+      }
+      const nodeCount = 6;
+      const gapW = 22;
+      const nodeW = (W - 24 - gapW * (nodeCount - 1)) / nodeCount;
+      const ny = top + 28;
+      const nodeH = pipeH - 40;
+      const nodes = ['PR', ...RG_GATES, 'main'];
+      nodes.forEach((nm, i) => {
+        const nx = x0 + 12 + i * (nodeW + gapW);
+        const gi = i - 1;
+        let col: string = NET_LINE;
+        let tag = '';
+        if (i === 0) {
+          col = NET_CYAN;
+          tag = 'submitted';
+        } else if (i === 5) {
+          if (shown?.status === 'merged') {
+            col = W7_GREEN;
+            tag = 'shipped';
+          } else if (shown?.status === 'escaped') {
+            col = W7_RED;
+            tag = 'SHIPPED BROKEN';
+          } else if (shown?.status === 'blocked') {
+            col = W7_RED;
+            tag = 'protected';
+          }
+        } else if (shown) {
+          if (!mode) {
+            tag = 'skipped';
+          } else if (shown.status === 'blocked' && shown.failGate === gi) {
+            col = W7_RED;
+            tag = 'FAIL';
+          } else if (shown.stage > gi) {
+            col = W7_GREEN;
+            tag = 'pass';
+          } else if (shown.stage === gi && shown.status === 'running') {
+            col = NET_CYAN;
+            tag = 'running…';
+          } else tag = 'waiting';
+        }
+        w10Box(ctx, nx, ny, nodeW, nodeH, NET_BG, col, col === NET_LINE ? 1 : 2);
+        ctx.font = `700 9px ${W7_MONO}`;
+        w7Text(ctx, w10Fit(ctx, nm, nodeW - 10), nx + nodeW / 2, ny + 16, `700 9px ${W7_MONO}`, '#ffffff', 'center');
+        w7Text(ctx, tag, nx + nodeW / 2, ny + 32, `700 8px ${W7_PIX}`, col === NET_LINE ? W14_DIM : col, 'center');
+        if (xOn && gi >= 0 && gi < 4) {
+          const metric = gi === 0 ? 'tsc 0 errors' : gi === 1 ? `${shown ? shown.failing : 0} failing / 212` : gi === 2 ? `${shown ? shown.ms.toFixed(1) : RG_BASE_MS.toFixed(1)}ms ≤ ${th.perf.toFixed(1)}` : `${shown ? shown.visual.toFixed(1) : '0.0'}% ≤ ${th.visual.toFixed(1)}%`;
+          ctx.font = `500 8px ${W7_MONO}`;
+          w7Text(ctx, w10Fit(ctx, metric, nodeW - 8), nx + nodeW / 2, ny + 48, `500 8px ${W7_MONO}`, W14_DIM, 'center');
+          w7Text(ctx, `latency ${RG_LAT[gi]}s`, nx + nodeW / 2, ny + 62, `500 8px ${W7_MONO}`, W14_FAINT, 'center');
+          if (shown && mode && shown.stage === gi && shown.status === 'running') {
+            const p = w7Clamp((sim - shown.stageAt) / RG_STAGE_SECS, 0, 1);
+            ctx.fillStyle = NET_CYAN;
+            ctx.fillRect(nx, ny + nodeH - 3, nodeW * p, 3);
+          }
+        }
+        if (i < nodeCount - 1) w14Arrow(ctx, nx + nodeW + 2, ny + nodeH / 2, nx + nodeW + gapW - 2, ny + nodeH / 2, mode ? NET_CYAN : W14_FAINT, 1.5, !mode && i > 0 && i < 4);
+      });
+
+      // blocked / escaped banner
+      const by0 = top + pipeH + 8;
+      const lowerH = panelH - pipeH - 8;
+      const leftW = Math.min(W * 0.58, W - 280);
+      w10Box(ctx, x0, by0, leftW, lowerH, NET_PANEL, NET_LINE);
+      w7Text(ctx, 'RECENT PULL REQUESTS', x0 + 10, by0 + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      const rowH = Math.min(26, (lowerH - 28) / 7);
+      prs.forEach((p, i) => {
+        const ry = by0 + 26 + i * rowH;
+        const st = p.status;
+        const col = st === 'merged' ? W7_GREEN : st === 'running' ? NET_CYAN : W7_RED;
+        w10Box(ctx, x0 + 8, ry, leftW - 16, rowH - 3, NET_BG, col, 1);
+        ctx.font = `600 10px ${W7_MONO}`;
+        w7Text(ctx, w10Fit(ctx, `#${p.id} ${p.title}`, leftW - 230), x0 + 14, ry + rowH / 2 + 2, `600 10px ${W7_MONO}`, '#ffffff');
+        const badge = st === 'blocked' ? `MERGE BLOCKED · ${RG_GATES[p.failGate].split(' ')[0]}` : st === 'escaped' ? 'MERGED · BUG ESCAPED' : st === 'merged' ? 'MERGED' : 'checking…';
+        w7Text(ctx, badge, x0 + leftW - 14, ry + rowH / 2 + 2, `700 9px ${W7_MONO}`, col, 'right');
+      });
+
+      // main + failing metric panel
+      const mx = x0 + leftW + 10;
+      const mw = W - leftW - 10;
+      const lastBlocked = prs.find((p) => p.status === 'blocked');
+      w10Box(ctx, mx, by0, mw, lowerH, NET_BG, desyncLive || mainMs > 16.6 ? W7_RED : NET_LINE, desyncLive || mainMs > 16.6 ? 2 : 1);
+      w7Text(ctx, 'main BRANCH (PRODUCTION)', mx + 10, by0 + 16, `700 9px ${W7_PIX}`, NET_CYAN);
+      w7Text(ctx, `${mainMs.toFixed(1)} ms`, mx + 10, by0 + 48, `700 24px ${W7_HEAD}`, mainMs > 16.6 ? W7_RED : W7_GREEN);
+      w7Text(ctx, mainMs > 16.6 ? 'OVER 16.6ms BUDGET' : 'frame time within budget', mx + 10, by0 + 64, `600 10px ${W7_MONO}`, mainMs > 16.6 ? W7_RED : W14_DIM);
+      w7Text(ctx, desyncLive ? '✗ netcode desync LIVE' : '✓ netcode in sync', mx + 10, by0 + 82, `700 10px ${W7_MONO}`, desyncLive ? W7_RED : W7_GREEN);
+      if (mode && lastBlocked) {
+        w10Box(ctx, mx + 8, by0 + 94, mw - 16, 40, NET_PANEL, W7_RED, 2);
+        w7Text(ctx, 'MERGE BLOCKED', mx + 16, by0 + 110, `700 11px ${W7_HEAD}`, W7_RED);
+        ctx.font = `600 9px ${W7_MONO}`;
+        w7Text(ctx, w10Fit(ctx, lastBlocked.failMetric, mw - 32), mx + 16, by0 + 126, `600 9px ${W7_MONO}`, '#ffffff');
+      } else if (!mode && escaped > 0) {
+        w7Text(ctx, `${escaped} regressions shipped unchecked`, mx + 10, by0 + 108, `700 10px ${W7_MONO}`, W7_RED);
+      }
+
+      hits = [];
+      const bBtn = top + panelH + 8;
+      w12Btn(ctx, hits, hover, 'submit', armed === 'clean' ? 'SUBMIT PR' : 'SUBMIT PR (REGRESSION)', x0, bBtn, 220, 28, NET_CYAN);
+      const armLbl = armed === 'clean' ? 'INJECT PERF/BUG REGRESSION' : armed === 'perf' ? 'ARMED: +7.4ms PERF' : 'ARMED: DESYNC BUG';
+      w12Btn(ctx, hits, hover, 'inject', armLbl, x0 + 230, bBtn, 240, 28, armed === 'clean' ? W7_AMBER : W7_RED, armed !== 'clean');
+      w7Text(ctx, mode ? `perf budget ${th.perf.toFixed(1)}ms · visual ≤ ${th.visual.toFixed(1)}%` : 'gates disabled', x0 + 486, bBtn + 18, `700 10px ${W7_MONO}`, W14_DIM);
+
+      const gateStatus = !mode ? 'OFF' : queue.length ? 'RUNNING' : blockedN > 0 && lastBlocked && prs[0]?.status === 'blocked' ? 'BLOCKED' : 'PASSING';
+      w7Text(
+        ctx,
+        `PRS BLOCKED ${blockedN}   ESCAPED BUGS ${escaped}   GATE ${gateStatus}`,
+        18,
+        h - 12,
+        `600 12px ${W7_MONO}`,
+        escaped > 0 ? W7_RED : '#ffffff'
+      );
+      frame += 1;
+      if (frame % 6 === 0) report(`${blockedN} blocked · ${escaped} escaped · ${gateStatus}`);
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(rafId);
+      detach();
+    };
+  }, [resetSignal]);
+
+  return <canvas ref={canvasRef} className="stage-canvas" />;
+};
+
+/* ============================================================================
    STAGE ROUTER
    ============================================================================ */
 export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
@@ -22156,6 +24461,20 @@ export const UiNetStage: React.FC<UiNetStageProps> = (props) => {
       return <FuzzingLab {...props} />;
     case 'property-based-testing':
       return <PropertyTestingLab {...props} />;
+    case 'systems-correctness':
+      return <SystemsCorrectnessLab {...props} />;
+    case 'liveness':
+      return <LivenessLab {...props} />;
+    case 'serializability':
+      return <SerializabilityLab {...props} />;
+    case 'invariants':
+      return <InvariantsLab {...props} />;
+    case 'vacuously-true':
+      return <VacuouslyTrueLab {...props} />;
+    case 'golden-snapshot-tests':
+      return <GoldenSnapshotLab {...props} />;
+    case 'regression-gates':
+      return <RegressionGatesLab {...props} />;
     default:
       return <ClientPredictionLab {...props} />;
   }

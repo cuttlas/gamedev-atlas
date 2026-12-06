@@ -1736,6 +1736,211 @@ export const BUILT_UINET_CONCEPTS: UiNetConceptModule[] = [
         'Write property-based tests for the inventory and economy engine: generate random operation sequences with a fast-check arbitrary, assert conservation of total gold, non-negative item counts and encode/decode round-trips after every step, and let the library shrink failures to a minimal counterexample.',
     },
   },
+  {
+    id: 'systems-correctness',
+    shortName: 'Sys Correctness',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'fault',
+        label: 'Fault Injection',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 50,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: duplicated and re-ordered messages push wallets negative and some lobbies freeze in MATCHED forever. ON: the very same faults are rejected by the state machine or retried by a timeout, so nothing illegal ever happens and every lobby finishes.',
+      whyItWorks:
+        'Correctness has two independent halves. Safety says nothing bad ever happens (no double-spend, no illegal transition QUEUED to COMMITTED); it is enforced with guards, idempotency keys and invariants. Liveness says something good eventually happens (every queued player is matched and committed); it is enforced with timeouts, retries and failover. A system with only safety can deadlock politely, and one with only liveness can race ahead into corruption, so you need both.',
+      tryThis:
+        'Leave Fault Injection at 50% with the concept OFF and watch Safety flip to VIOLATED and Liveness to STUCK. Turn it ON: illegal transitions stay at 0 and every lobby keeps cycling. Enable X-Ray to see the IDLE, QUEUED, MATCHED, COMMITTED automaton and both assertions.',
+      examples: ['Lamport safety/liveness properties', 'TLA+ models of matchmaking and trading', 'Steam / console trade and purchase flows', 'Game server lobby state machines'],
+      promptTip:
+        'Model the lobby and economy as an explicit state machine: allow only declared transitions, make commits idempotent with request ids, assert balance >= 0 as an invariant, and add timeouts with bounded retries so every non-terminal state eventually progresses. Test safety and liveness separately.',
+    },
+  },
+  {
+    id: 'liveness',
+    shortName: 'Liveness',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'lease',
+        label: 'Lease Timeout',
+        min: 0.5,
+        max: 4,
+        step: 0.1,
+        defaultValue: 1.5,
+        unit: 's',
+        format: (v) => `${v.toFixed(1)} s`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: the host crashes holding the room lock and every waiting player stares at WAITING FOR HOST... forever. ON: a few seconds later the lease expires, a healthy worker takes over, and the queue flows again.',
+      whyItWorks:
+        'A plain lock is safe (never two hosts) but not live: if the holder dies, nobody can ever acquire it. A lease is a lock with an expiry that the holder must keep renewing with heartbeats. When heartbeats stop, the lease runs out after the timeout and another worker can be elected. Stall time is bounded by roughly the lease timeout plus election time, trading failover speed against false positives from slow heartbeats.',
+      tryThis:
+        'With the concept OFF press CRASH LEADER and watch Max Wait climb without end. Turn it ON and crash again: the lease bar drains, the failover event fires and the queue resumes. Drag Lease Timeout to 4.0 s to feel slower recovery, and to 0.5 s for near-instant failover.',
+      examples: ['etcd / ZooKeeper leader leases', 'Redis Redlock-style room locks', 'Kubernetes leader election', 'Dedicated game server fleets (Agones, GameLift)'],
+      promptTip:
+        'Guard each match room with a lease, not a bare lock: the host renews it with a heartbeat every timeout/3, expiry hands the room to another worker with a fencing token so a zombie host cannot write, and queued players show a bounded-wait message instead of waiting forever.',
+    },
+  },
+  {
+    id: 'serializability',
+    shortName: 'Serializability',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'interleave',
+        label: 'Interleaving',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 50,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: while a 50g transfer is in flight, the audit sees account A already debited and account B not yet credited, and reports 950g in a 1000g economy. ON: the audit always sees 1000g, as if it ran strictly before or strictly after the transfer.',
+      whyItWorks:
+        'A schedule is serializable when its outcome equals some serial execution of the same transactions. Two operations conflict if they touch the same item and at least one writes; each conflict adds an edge to the precedence graph, and the schedule is serializable exactly when that graph has no cycle. Two-phase locking or serializable snapshot isolation prevents cycles by delaying or aborting one side.',
+      tryThis:
+        'Move Interleaving to about 50% with the concept OFF: the graph grows a red Tx1 to Tx2 to Tx1 cycle and Total drops to 950g. Slide to 0% or 100% and the transactions no longer overlap. Turn the concept ON and drag through the whole range: always SERIALIZABLE. Press the TX2 button to switch to Interest +10%.',
+      examples: ['PostgreSQL SERIALIZABLE (SSI)', 'Google Spanner', 'CockroachDB', 'Guild banks, auction houses and trade windows'],
+      promptTip:
+        'Run multi-account transfers and audits in serializable transactions: lock or version every row they touch, validate read/write conflicts at commit, retry the loser, and add a property test that total currency is conserved under random concurrent transactions.',
+    },
+  },
+  {
+    id: 'invariants',
+    shortName: 'Invariants',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'stress',
+        label: 'Stress Rate',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 35,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: an edge case quietly drives HP to -42, gold to NaN or the player to y = -99999, and the game keeps ticking until some unrelated crash much later. ON: the exact tick and operation that broke a rule is caught and repaired the moment it happens.',
+      whyItWorks:
+        'An invariant is a property that must hold after every state change: HP stays within 0 and MaxHP, gold is never negative, the total number of items is conserved, positions stay inside the world. Checking them cheaply every tick makes bugs fail fast, close to their cause, instead of surfacing as a mysterious crash minutes later when the corrupted value finally gets used.',
+      tryThis:
+        'Press INJECT EDGE CASE with the concept OFF and watch a card turn BROKEN while the sim keeps going, then watch the delayed fatal error. Turn it ON and inject again: the violation is caught on the same tick with the operation named. Raise Stress Rate to see many caught per second.',
+      examples: ['assert() / debug checks in engine code', 'Design by contract (Eiffel, Dafny)', 'Anti-cheat server-side state validation', 'Rust debug_assert! and C++ contracts'],
+      promptTip:
+        'Add a checkInvariants(state) pass at the end of every simulation tick in dev and staging: assert hp in [0, maxHp], gold >= 0, conservation of item totals and position inside world bounds, and on failure log the previous tick, the operation that ran and a state diff, then clamp or abort.',
+    },
+  },
+  {
+    id: 'vacuously-true',
+    shortName: 'Vacuously True',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'count',
+        label: 'Filter / Spawn Count',
+        min: 0,
+        max: 20,
+        step: 1,
+        defaultValue: 0,
+        unit: '',
+        format: (v) => `${Math.round(v)} items`,
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: the suite proudly reports 100% GREEN PASS with 0 items checked, because a typo in a filter matched nothing. ON: the same run is stopped with a loud VACUOUS TEST BLOCKED (0 SAMPLES) warning.',
+      whyItWorks:
+        'A universal statement over an empty set is vacuously true: for all x in the empty set, P(x) holds, whatever P is. JavaScript [].every(fn) returns true for the same reason. If a filter, spawn function or fixture silently yields nothing, every for-all assertion passes without testing anything. A non-empty precondition (expect(items.length).toBeGreaterThan(0)) turns that silent pass into an explicit failure.',
+      tryThis:
+        'Press RUN SUITE with Filter / Spawn Count at 0 and the concept OFF: all green, 0 checked. Turn the concept ON: blocked. Raise the count to 8 for a REAL PASS, then press PLANT BUG to watch a real failure get caught.',
+      examples: ['Jest / Vitest expect(arr.length).toBeGreaterThan(0)', 'Property-based tests that generate empty inputs', 'CI suites after a renamed tag or test fixture', 'Python all([]) and Rust iter().all() on empty iterators'],
+      promptTip:
+        'In tests, assert the sample is non-empty before every for-all check (expect(enemies.length).toBeGreaterThan(0)), or use a helper such as assertAllNonEmpty(items, predicate) that fails on zero samples, and report how many items each assertion actually checked.',
+    },
+  },
+  {
+    id: 'golden-snapshot-tests',
+    shortName: 'Golden Snapshots',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'noise',
+        label: 'Noise / Drift',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 15,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: physics drift and a renamed field slip through without a single red test. ON: the candidate world state is compared with the committed golden snapshot line by line, and the exact changed lines and mismatched hash light up.',
+      whyItWorks:
+        'A golden-master (snapshot) test serializes a deterministic result to a canonical text form, commits it as the approved baseline and diffs every later run against it. Hashing the serialization gives a cheap equality check (SHA-256 match or mismatch), while the line diff shows exactly which field changed. Intended changes are accepted by deliberately updating the golden file, which makes every behavior change a reviewed decision.',
+      tryThis:
+        'With the concept OFF press INJECT DRIFT and RUN SNAPSHOT DIFF: nothing is checked. Turn it ON and run again: the hashes differ and the diff hunk names the field. Raise Noise / Drift to see more lines change, then press UPDATE GOLDEN to accept the new baseline and watch the hashes match again.',
+      examples: ['Jest toMatchSnapshot / insta (Rust)', 'Replay and save-file golden files', 'Physics regression scenes with state hashes', 'Rendering reference-image comparisons'],
+      promptTip:
+        'Add golden snapshot tests: run a fixed-seed deterministic simulation, serialize world state to canonical sorted-key JSON with rounded floats, compare to a committed golden file in CI, print a unified diff on mismatch, and require an explicit UPDATE_GOLDEN=1 run to accept changes.',
+    },
+  },
+  {
+    id: 'regression-gates',
+    shortName: 'Regression Gates',
+    category: 'multiplayer',
+    color: '#06B6D4',
+    stage: 'ui-net',
+    params: [
+      {
+        id: 'strict',
+        label: 'Budget Strictness',
+        min: 0,
+        max: 100,
+        step: 5,
+        defaultValue: 50,
+        unit: '%',
+      },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF: every PR merges straight to main, including the one that adds 7.4 ms to the frame and the one that desyncs netcode, and the escaped-bug counter climbs. ON: the same PRs hit a red MERGE BLOCKED with the exact failing metric, and only clean PRs reach main.',
+      whyItWorks:
+        'A regression gate is an automated, objective check that must pass before a change can merge: build and type check, unit and property tests, a performance budget (a frame must stay under 16.6 ms for 60 fps), and visual or golden diffs. Ordering gates from cheap to expensive fails fast, and a stricter budget lowers the threshold so smaller regressions are caught at the cost of more false alarms.',
+      tryThis:
+        'Press INJECT PERF/BUG REGRESSION then SUBMIT PR with the concept OFF and watch main get slower and the escaped bugs rise. Turn it ON and repeat: the PR is blocked at the gate that caught it. Drag Budget Strictness to 0% to see the perf regression sneak through, and to 100% to demand the full 16.6 ms budget.',
+      examples: ['GitHub required status checks and merge queues', 'Unity / Unreal build farms with perf budgets', 'Console certification (TRC / TCR) pipelines', 'Chromium and Mozilla perf regression bots'],
+      promptTip:
+        'Add merge gates in CI: typecheck and build, unit and property tests, a headless benchmark that fails if p95 frame time exceeds 16.6 ms or regresses more than a set percentage against main, and golden image or state-hash diffs, all required checks before merge with the failing metric printed in the PR.',
+    },
+  },
 ];
 
 export const BUILT_UINET_MAP = new Map<string, UiNetConceptModule>(

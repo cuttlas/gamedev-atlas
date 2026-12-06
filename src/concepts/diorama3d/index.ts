@@ -2008,6 +2008,116 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'In the material shader compute mask = smoothstep(threshold, 1.0, pow(max(dot(worldNormal, vec3(0,1,0)), 0.0), sharpness) + noise), blend albedo/roughness toward snow by that mask, and add sparse hash-based glints. Use the world normal (not the tangent-space one) so rotated props accumulate correctly.',
     },
   },
+  {
+    id: 'blue-noise-dithering',
+    shortName: 'Blue Noise',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      { id: 'bits', label: 'Bit Depth', min: 3, max: 6, step: 1, defaultValue: 4, unit: ' bits', format: (v) => `${Math.round(v)}` },
+      { id: 'strength', label: 'Dither Strength', min: 0, max: 1.5, step: 0.05, defaultValue: 1.0, unit: '', format: (v) => v.toFixed(2) },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the spotlight gradient on the studio backdrop collapses into hard concentric contour bands — a visible staircase of flat colour. ON, the very same 4-bit palette melts into a silky smooth gradient with only a fine, even stipple you can barely see.',
+      whyItWorks:
+        'Quantising to few bits rounds every pixel to the nearest level, so the error is correlated across neighbours and forms low-frequency bands. Adding a threshold offset before rounding decorrelates it. White noise does this randomly but leaves clumps and voids (low-frequency blobs the eye notices). Blue noise — generated here at runtime by void-and-cluster — has almost no low-frequency energy, so the error is pushed into high spatial frequencies that the eye’s contrast sensitivity ignores and spatially averages away.',
+      tryThis:
+        'Toggle OFF/ON on the backdrop gradient. Drop Bit Depth to 3 bits to exaggerate the effect, push Dither Strength past 1.0 to see grain creep in, and enable X-Ray to compare the white-noise pattern (clumpy) with the blue-noise pattern (uniform stipple) side by side.',
+      examples: ['Playdead’s LIMBO / INSIDE gradient dithering', 'Return of the Obra Dinn 1-bit rendering', 'Unreal & Unity tonemapper output dithering', 'Stochastic transparency & TAA noise masks'],
+      promptTip:
+        'Before the final 8-bit (or lower) write, add a tiled 64×64 blue-noise texture lookup (frag coord / 64, optionally offset per frame by the golden ratio) scaled to ±0.5 LSB and then round: out = floor(v · levels + noise) / levels. Never dither in linear space — do it after tonemapping and sRGB encode.',
+    },
+  },
+  {
+    id: 'msaa-fxaa-smaa',
+    shortName: 'Anti-Aliasing',
+    category: 'camera',
+    color: '#6366F1',
+    stage: '3d-diorama',
+    params: [
+      { id: 'threshold', label: 'Edge Threshold', min: 0.03, max: 0.25, step: 0.01, defaultValue: 0.08, unit: '', format: (v) => v.toFixed(2) },
+      { id: 'subpixel', label: 'Subpixel Blend', min: 0, max: 1.0, step: 0.05, defaultValue: 0.85, unit: '', format: (v) => v.toFixed(2) },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, every diagonal cable and blind slat is a crawling staircase — jagged steps that shimmer as the camera sways. ON, the same edges become clean, smooth lines with no visible stair-stepping, yet the picture stays sharp.',
+      whyItWorks:
+        'A pixel is a single point sample, so a thin or diagonal edge is either "in" or "out" of each pixel and produces stair-steps. FXAA is a post-process: it measures local luma contrast around each pixel, detects edge pixels, determines whether the edge is horizontal or vertical, walks along the edge to find its ends, and then blends the pixel toward the neighbour across the edge by the sub-pixel coverage it implies — recovering the missing partial coverage without extra geometry samples.',
+      tryThis:
+        'Toggle OFF/ON and watch the loupe inset (8× magnification of one cable crossing). Raise Edge Threshold to skip faint edges, set Subpixel Blend to 0 for edges only, and enable X-Ray to see the cyan edge mask that FXAA actually blends along.',
+      examples: ['Console and mobile games where MSAA is too costly', 'Deferred renderers (Unreal, Unity) which cannot use hardware MSAA', 'SMAA / TAA in modern AAA titles', 'Browser WebGL post-processing stacks'],
+      promptTip:
+        'Render the scene to an offscreen target, convert to display-referred (tonemapped, sRGB) colour, then run a full-screen FXAA pass: compute luma of N/S/E/W, skip pixels with range < max(0.0312, rangeMax·threshold), find the edge orientation, march along it up to ~12 steps, and offset the final bilinear fetch by the sub-pixel amount.',
+    },
+  },
+  {
+    id: 'displacement-tessellation',
+    shortName: 'Displacement',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      { id: 'height', label: 'Displacement Height', min: 0, max: 0.45, step: 0.01, defaultValue: 0.25, unit: ' m', format: (v) => v.toFixed(2) },
+      { id: 'subdiv', label: 'Mesh Subdivision', min: 0, max: 2, step: 1, defaultValue: 2, unit: '', detents: [0, 1, 2], format: (v) => (['Low', 'Med', 'High'][Math.round(v)] ?? 'High') },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the rock sphere and carved slab look bumpy under the light yet their silhouettes stay perfectly smooth — the illusion breaks at every edge. ON, jagged ridges physically erupt from the outline and cast real shadows across their own valleys.',
+      whyItWorks:
+        'Normal and bump maps only change the shading normal, so geometry and silhouette are untouched. Displacement mapping moves each vertex along its normal by height(uv) × scale, so the surface genuinely changes shape: the outline, occlusion and self-shadowing are all correct. The catch is that you can only displace vertices you have — a coarse mesh can’t represent fine detail, which is why hardware tessellation subdivides patches first.',
+      tryThis:
+        'Orbit until the grazing light rakes across the slab edge and toggle OFF/ON. Drop Mesh Subdivision to Low to see the heightfield alias into chunky facets, raise Displacement Height to 0.45 for deep crags, then enable X-Ray to see the displaced wireframe.',
+      examples: ['Unreal Engine 5 Nanite displacement', 'DirectX 11 hardware tessellation (Crysis 2)', 'Offline film terrain & rock sculpts', 'Landscape / heightfield terrain meshes'],
+      promptTip:
+        'Subdivide the mesh enough to resolve the heightmap (≈ one vertex per 1–2 texels on screen), set material.displacementMap, displacementScale and a displacementBias of −scale/2 to keep volume centred, and keep a matching normal map so lighting stays consistent. Fade subdivision with distance.',
+    },
+  },
+  {
+    id: 'decals',
+    shortName: 'Projected Decals',
+    category: 'materials',
+    color: '#EC4899',
+    stage: '3d-diorama',
+    params: [
+      { id: 'opacity', label: 'Decal Opacity', min: 0, max: 100, step: 1, defaultValue: 100, unit: '%' },
+      { id: 'scale', label: 'Decal Scale', min: 0.5, max: 1.8, step: 0.05, defaultValue: 1.0, unit: '×', format: (v) => v.toFixed(2) },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, the stone pillars, stairs and slabs are clean and sterile — a set with no history. ON, a scorched blast crater, a painted stencil and a cracked impact wrap tightly over curved pillar surfaces, step edges and a wall corner, instantly telling a story.',
+      whyItWorks:
+        'A decal is a texture projected through a box volume onto whatever geometry intersects that box. Each triangle is clipped against the box’s six planes and its vertices are given UVs by projecting onto the box’s local XY plane, so the stamp conforms to curves, stairs and corners without touching the base material or UV layout. A small polygon offset stops z-fighting with the surface underneath.',
+      tryThis:
+        'Toggle OFF/ON, then slide Decal Scale from 0.5× to 1.8× and watch the stamps re-wrap across the pillar curve and step edge. Fade Decal Opacity to blend them in, and enable X-Ray to draw each decal’s projection box volume.',
+      examples: ['Battlefield / Call of Duty bullet holes and scorch marks', 'DOOM Eternal gore & blast decals', 'Deferred decals in Unreal & Unity HDRP', 'Racing-game tyre skid marks'],
+      promptTip:
+        'Use DecalGeometry (or deferred box decals): pick a hit point and normal, orient a projector box with lookAt(point + normal), size it to the stamp, clip the target mesh against it, and render with transparent, depthWrite false and polygonOffset so it floats just above the surface.',
+    },
+  },
+  {
+    id: 'foliage-translucency',
+    shortName: 'Foliage Glow',
+    category: 'nature',
+    color: '#22C55E',
+    stage: '3d-diorama',
+    params: [
+      { id: 'translucency', label: 'Translucency', min: 0, max: 2.0, step: 0.05, defaultValue: 1.3, unit: '', format: (v) => v.toFixed(2) },
+      { id: 'angle', label: 'Sun Backlight Angle', min: 0, max: 180, step: 1, defaultValue: 145, unit: '°' },
+    ],
+    explainer: {
+      whatYouFeel:
+        'OFF, backlit leaves are dead, muddy olive cards silhouetted against the sun. ON, sunlight pours through the thin blades and the whole canopy glows luminous chartreuse-emerald, with darker veins and thick midribs visibly blocking the light.',
+      whyItWorks:
+        'A leaf is a thin slab, so light hitting its back face scatters through and exits the front. Real-time foliage approximates this with a back-translucency term: pow(saturate(dot(V, −L)), p) × thickness mask × warm yellow-green tint — brightest when you look straight into the sun through the leaf. Veins and midribs are thicker, so the mask darkens them, making the leaf structure appear as if lit from behind.',
+      tryThis:
+        'Look toward the sun and toggle OFF/ON. Sweep Sun Backlight Angle from 0° (front-lit, no glow) to 180° (directly behind the canopy), push Translucency to 2.0 for stained-glass glow, and enable X-Ray to see the thickness mask and back-scatter transmittance.',
+      examples: ['Uncharted & The Last of Us foliage', 'Horizon Zero Dawn jungle', 'Unreal Engine two-sided foliage shading model', 'Ghost of Tsushima bamboo and maple'],
+      promptTip:
+        'In the foliage fragment shader, render both faces, flip the normal for back faces, add front diffuse, then add trans = pow(saturate(dot(V, −L)), 3.0) × thicknessMask × vec3(0.6, 1.0, 0.2) × sunColour × translucency. Author a thickness map where veins and stems are dark.',
+    },
+  },
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

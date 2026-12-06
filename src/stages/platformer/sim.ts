@@ -1,11 +1,33 @@
 import { soundEngine } from '../../engine/audio';
 import type { PedalConfig, SimInput } from '../../engine/types';
-import { DIEG_MAX_PIPS, GOLD_EXIT, TEACH_PIT } from './api';
+import {
+  COL_RELICS,
+  DIEG_MAX_PIPS,
+  EXPR_MOVE_COLOR,
+  EXPR_RINGS,
+  EXPR_TARGETS,
+  GOLD_EXIT,
+  TEACH_PIT,
+  type ExprMove,
+} from './api';
 import {
   DIEG_REGEN_S,
   createCrumbs,
+  createAgency,
+  createCollect,
   createDiegetic,
+  createExpression,
   createGolden,
+  createPoi,
+  createRhythm,
+  exprBonusPoints,
+  exprRegister,
+  exprTick,
+  rhyCrystalPos,
+  stepAgency,
+  stepCollect,
+  stepPoi,
+  stepRhythm,
   createLandmark,
   createTeach,
   dieEyeShift,
@@ -254,7 +276,7 @@ const SLOPE_SLIDE_MAX = 640;
  */
 function instantiateScene(sceneId: string): SceneDef {
   const base = getScene(sceneId);
-  if (!base.platforms.some((p) => p.motion || p.role)) return base;
+  if (!base.platforms.some((p) => p.motion || p.role || p.tag)) return base;
   return { ...base, platforms: base.platforms.map((p) => ({ ...p })) };
 }
 
@@ -431,6 +453,11 @@ export class PlatformerSim {
       landmark: this.scene.landmarkVista ? createLandmark() : null,
       teach: this.scene.teachRoom ? createTeach() : null,
       diegetic: this.scene.diegeticArena ? createDiegetic() : null,
+      agency: this.scene.agencyVault ? createAgency() : null,
+      expression: this.scene.styleArena ? createExpression() : null,
+      poi: this.scene.poiStretch ? createPoi() : null,
+      collect: this.scene.relicGallery ? createCollect() : null,
+      rhythm: this.scene.villageTerrace ? createRhythm() : null,
       camera: {
         x: 0,
         y: 0,
@@ -1216,6 +1243,11 @@ export class PlatformerSim {
     this.updateLandmark();
     this.updateTeach(dt);
     this.updateDiegetic(dt, input);
+    this.updateAgency(dt);
+    this.updateExpression(dt, input);
+    this.updatePoi(dt);
+    this.updateCollect(dt);
+    this.updateRhythm(dt);
 
     for (const crate of this.world.crates) {
       if (crate.hitFlash > 0) crate.hitFlash = Math.max(0, crate.hitFlash - dt);
@@ -2676,6 +2708,165 @@ export class PlatformerSim {
       else p.vx = dg.dashVx;
     }
     dg.eyeTravel = on ? 0 : dieEyeShift(p, this.world.camera.x, this.world.camera.y);
+  }
+
+
+  /** Player Agency: seals scale with Route Openness, route choice is read off the wall crossing, the vault resets after a clear. */
+  private updateAgency(dt: number) {
+    const ag = this.world.agency;
+    if (!ag) return;
+    const p = this.world.player;
+    const on = this.sceneConceptParams('player-agency') !== null;
+    const open = this.paramOf('player-agency', 'openness', 100) / 100;
+    const r = stepAgency(ag, { dt, on, openness: open, p, plats: this.scene.platforms });
+    if (r.cleared) {
+      this.fountain(p.x + p.w / 2, p.y, '#FDE68A', 26, 1);
+      if (this.playAudio) playFanfare(on ? 5 : 3);
+    }
+    if (ag.cleared) {
+      ag.resetTimer -= dt;
+      if (ag.resetTimer <= 0) {
+        ag.cleared = false;
+        ag.chosen = 'NONE';
+        ag.prevCx = 0;
+        p.x = this.scene.spawnX;
+        p.y = this.scene.spawnY;
+        p.vx = 0;
+        p.vy = 0;
+        p.grounded = false;
+      }
+    }
+  }
+
+  /** Player Expression: classifies each performed move, feeds the variety ring buffer, targets / rings / trail. */
+  private updateExpression(dt: number, input: SimInput) {
+    const ex = this.world.expression;
+    if (!ex) return;
+    const p = this.world.player;
+    const on = this.sceneConceptParams('player-expression') !== null;
+    const bonus = Math.max(0, Math.min(2, this.paramOf('player-expression', 'variety', 100) / 100));
+    exprTick(ex, dt, on, bonus);
+    const cx = p.x + p.w / 2;
+    const cy = p.y + p.h / 2;
+    const perform = (move: ExprMove, connected: boolean) => {
+      exprRegister(ex, move, connected);
+      if (this.playAudio) soundEngine.playJump(on ? 1.2 + 0.1 * ex.unique + 0.05 * Math.min(6, ex.moves % 7) : 1.1, 0.05);
+    };
+    // Strike: grounded = Spin-Slash, airborne = Jump-Strike (+ target hit-test)
+    const atkStart = p.attackTimer > 0 && ex.prevAtk <= 0;
+    if (atkStart) {
+      let connected = false;
+      const hitX = p.facing === 1 ? p.x + p.w - 2 : p.x - 44;
+      EXPR_TARGETS.forEach((t, i) => {
+        if (ex.targetCd[i] > 0) return;
+        if (this.overlaps(hitX - 14, p.y - 14, 74, p.h + 28, t.x - 16, t.y - 16, 32, 32)) {
+          ex.targetCd[i] = 2.4;
+          connected = true;
+          this.spawnParticles(t.x, t.y, '#FF6B4A', 10, 220);
+        }
+      });
+      if (p.grounded) ex.spinT = 0.32;
+      perform(p.grounded ? 'SPIN-SLASH' : 'JUMP-STRIKE', connected);
+      if (connected) {
+        const pts = exprBonusPoints(ex, 50);
+        if (ex.popup) ex.popup.text += ` · HIT +${pts}`;
+      }
+    }
+    ex.prevAtk = p.attackTimer;
+    // Air-Bounce: a spring-pad launch
+    const sp = this.world.interactions.spring;
+    if (sp > ex.prevSpring) perform('AIR-BOUNCE', false);
+    ex.prevSpring = sp;
+    // Rapid-Dash: a second Jump press in mid-air
+    if (input.jumpJustPressed && !p.grounded && !p.wasGrounded && ex.dashCd <= 0 && ex.dashT <= 0) {
+      ex.dashT = 0.18;
+      ex.dashVx = p.facing * 560;
+      ex.dashCd = 0.3;
+      p.vy = -40;
+      this.spawnParticles(cx - p.facing * 10, cy, EXPR_MOVE_COLOR['RAPID-DASH'], 10, 190);
+      perform('RAPID-DASH', false);
+    }
+    if (ex.dashT > 0) {
+      ex.dashT -= dt;
+      if (p.grounded) ex.dashT = 0;
+      else p.vx = ex.dashVx;
+    }
+    // Airborne rings
+    EXPR_RINGS.forEach((r, i) => {
+      if (ex.ringCd[i] > 0) return;
+      if (Math.hypot(cx - r.x, cy - r.y) < 28) {
+        ex.ringCd[i] = 1.8;
+        const pts = exprBonusPoints(ex, 40);
+        ex.popup = { text: `RING +${pts}`, color: '#FDE68A', age: 0 };
+        this.spawnParticles(r.x, r.y, '#FDE68A', 8, 150);
+        if (this.playAudio) soundEngine.playJump(1.8, 0.04);
+      }
+    });
+    // Style trail: coloured squares behind the hero, brighter with rank
+    if (on && ex.lastMove && ex.idle < 1.2 && (Math.abs(p.vx) > 60 || !p.grounded)) {
+      ex.trail.push({ x: cx, y: cy, age: 0, color: EXPR_MOVE_COLOR[ex.lastMove] });
+      if (ex.trail.length > 90) ex.trail.shift();
+    }
+  }
+
+  /** POI Density: layout follows the POI Spacing slider; discovery by proximity (relics also shatter on strike). */
+  private updatePoi(dt: number) {
+    const po = this.world.poi;
+    if (!po) return;
+    const p = this.world.player;
+    const on = this.sceneConceptParams('points-of-interest-density') !== null;
+    const spacing = Math.max(250, Math.min(900, this.paramOf('points-of-interest-density', 'spacing', 420)));
+    const atkStart = p.attackTimer > 0 && po.prevAtk <= 0;
+    po.prevAtk = p.attackTimer;
+    const r = stepPoi(po, { dt, on, spacing, p, camX: this.world.camera.x, viewW: this.world.viewW, atkStart, plats: this.scene.platforms });
+    for (const f of r.found) {
+      this.fountain(f.x, 380, '#FDE68A', 12, 0.7);
+      if (this.playAudio) soundEngine.playJump(1.4 + 0.1 * (po.discovered % 5), 0.05);
+    }
+    for (const b of r.broke) {
+      this.spawnParticles(b.x, 396, '#F472B6', 16, 260);
+      if (this.playAudio) soundEngine.playHit(1.3, 0.35, true);
+    }
+    if (r.goal) {
+      this.fountain(p.x + p.w / 2, p.y, '#FDE68A', 22, 0.9);
+      if (this.playAudio) playFanfare(4);
+    }
+  }
+
+  /** Collections: relic pickups, tray slots, escalating chimes, completion burst. OFF: relics vanish silently. */
+  private updateCollect(dt: number) {
+    const cl = this.world.collect;
+    if (!cl) return;
+    const p = this.world.player;
+    const on = this.sceneConceptParams('collections-completionism') !== null;
+    const hint = Math.max(0, Math.min(1, this.paramOf('collections-completionism', 'hint', 75) / 100));
+    const r = stepCollect(cl, { dt, on, hint, p });
+    if (on) {
+      for (const i of r.grabbed) {
+        const semis = [0, 2, 4, 5, 7, 9, 11, 12][Math.min(7, cl.collected - 1)];
+        this.spawnParticles(COL_RELICS[i].x, COL_RELICS[i].y, '#FDE68A', 10, 200);
+        if (this.playAudio) soundEngine.playJump(1.2 * Math.pow(2, semis / 12), 0.06);
+      }
+      if (r.complete) {
+        this.fountain(p.x + p.w / 2, p.y, '#FDE68A', 40, 1.3);
+        if (this.playAudio) playFanfare(6);
+      }
+    }
+  }
+
+  /** Day/Night Rhythm: clock, phase weights, night-only bridges + moon-crystals. */
+  private updateRhythm(dt: number) {
+    const rh = this.world.rhythm;
+    if (!rh) return;
+    const p = this.world.player;
+    const params = this.sceneConceptParams('daily-rhythm-day-night-routines');
+    const speed = Math.max(0.2, Math.min(3, this.paramOf('daily-rhythm-day-night-routines', 'speed', 100) / 100));
+    const r = stepRhythm(rh, { dt, on: params !== null, speed, p, plats: this.scene.platforms });
+    for (const i of r.grabbed) {
+      const c = rhyCrystalPos(i);
+      this.spawnParticles(c.x, c.y, '#A5B4FC', 12, 200);
+      if (this.playAudio) soundEngine.playJump(1.5 + 0.12 * i, 0.05);
+    }
   }
 
   /** Applies the Meta Loop on/gain slider and wipes persistence when OFF (called at the top of the movement step). */

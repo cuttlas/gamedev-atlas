@@ -1,4 +1,43 @@
 import {
+  AGENCY_FIT_GAP,
+  AGENCY_FLOOR_Y,
+  AGENCY_LOW_Y0,
+  AGENCY_LOW_Y1,
+  AGENCY_DOOR_Y0,
+  AGENCY_DOOR_Y1,
+  AGENCY_RAFTS,
+  AGENCY_SHAFT_X1,
+  AGENCY_SPRING,
+  AGENCY_TRENCH_X,
+  AGENCY_TRENCH_Y,
+  AGENCY_VAULT,
+  AGENCY_WALL_TOP,
+  AGENCY_WALL_W,
+  AGENCY_WALL_X,
+  COL_COUNT,
+  COL_RELICS,
+  COL_WORLD_W,
+  EXPR_BUFFER,
+  EXPR_FLOOR_Y,
+  EXPR_MOVE_COLOR,
+  EXPR_PADS,
+  EXPR_RANKS,
+  EXPR_RANK_AT,
+  EXPR_RINGS,
+  EXPR_TARGETS,
+  EXPR_WORLD_W,
+  POI_FLOOR_Y,
+  POI_GOAL_X,
+  POI_KIND_COLOR,
+  POI_NAMES,
+  POI_WORLD_W,
+  RHY_FLOOR_Y,
+  RHY_BIRDS,
+  RHY_HOUSES,
+  RHY_LEDGES,
+  RHY_ROUTINES,
+  RHY_STALLS,
+  RHY_WINDOWS,
   CRUMB_G,
   CRUMB_JUMPS,
   CRUMB_PLATS,
@@ -134,6 +173,8 @@ import {
   TOY_BUMP_VY,
   TOY_TRAMP_V,
   ambFarBird,
+  rhyClock,
+  rhyCrystalPos,
   boxGap,
   lanternBob,
   paceDroneY,
@@ -6127,6 +6168,1176 @@ function drawWave13Hud(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
   }
 }
 
+// ───────────────────────── Wave 14 study scenes ─────────────────────────
+
+const W14_DIM = 'rgba(255,255,255,0.22)';
+const W14_TXT = 'rgba(255,255,255,0.88)';
+
+function w14Hex(h: string): [number, number, number] {
+  const n = parseInt(h.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function w14Mix(colors: string[], w: number[]): string {
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let s = 0;
+  colors.forEach((c, i) => {
+    const [cr, cg, cb] = w14Hex(c);
+    r += cr * w[i];
+    g += cg * w[i];
+    b += cb * w[i];
+    s += w[i];
+  });
+  s = s || 1;
+  return `rgb(${Math.round(r / s)},${Math.round(g / s)},${Math.round(b / s)})`;
+}
+function w14Lerp(a: string, b: string, t: number): string {
+  return w14Mix([a, b], [1 - t, t]);
+}
+
+function w14Row(ctx: CanvasRenderingContext2D, world: WorldSnapshot, idx: number, label: string, value: string, vx: number, border: string, valueCol: string, w = 190) {
+  const x = world.camera.x + world.viewW - w - 14;
+  const yy = world.camera.y + 14 + idx * 34;
+  hudPanel(ctx, x, yy, w, 26, border);
+  ctx.textAlign = 'left';
+  ctx.font = '700 11px "JetBrains Mono", monospace';
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillText(label, x + 10, yy + 17);
+  ctx.fillStyle = valueCol;
+  ctx.fillText(value, x + vx, yy + 17);
+}
+
+function w14Pad(ctx: CanvasRenderingContext2D, pl: { x: number; y: number; w: number; h: number; squash?: number }, t: number) {
+  const sq = pl.squash ?? 0;
+  const h = Math.max(4, pl.h - sq * 4);
+  ctx.fillStyle = '#25252E';
+  ctx.fillRect(pl.x, pl.y + (pl.h - h), pl.w, h);
+  ctx.fillStyle = GOLD;
+  ctx.fillRect(pl.x + 4, pl.y + (pl.h - h) - 4, pl.w - 8, 5);
+  ctx.strokeStyle = '#050507';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(pl.x + 4, pl.y + (pl.h - h) - 4, pl.w - 8, 5);
+  // pulsing launch chevrons
+  const a = 0.45 + 0.3 * Math.sin(t * 5 + pl.x);
+  ctx.fillStyle = `rgba(253,230,138,${a})`;
+  const cx = pl.x + pl.w / 2;
+  for (let k = 0; k < 2; k++) {
+    const y = pl.y - 12 - k * 9 - ((t * 14) % 9);
+    ctx.beginPath();
+    ctx.moveTo(cx, y - 5);
+    ctx.lineTo(cx + 7, y + 2);
+    ctx.lineTo(cx - 7, y + 2);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function w14Diamond(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, fill: string, stroke: string) {
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.moveTo(x, y - s);
+  ctx.lineTo(x + s * 0.8, y);
+  ctx.lineTo(x, y + s);
+  ctx.lineTo(x - s * 0.8, y);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+}
+
+function w14Glow(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, rgb: string, a: number) {
+  if (a <= 0) return;
+  ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createRadialGradient(x, y, 1, x, y, r);
+  g.addColorStop(0, `rgba(${rgb},${a})`);
+  g.addColorStop(1, `rgba(${rgb},0)`);
+  ctx.fillStyle = g;
+  ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+function w14Lock(ctx: CanvasRenderingContext2D, cx: number, cy: number, color: string) {
+  ctx.fillStyle = color;
+  ctx.fillRect(cx - 7, cy - 2, 14, 11);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy - 2, 5, Math.PI, 0);
+  ctx.stroke();
+  ctx.fillStyle = '#050507';
+  ctx.fillRect(cx - 1.5, cy + 2, 3, 4);
+}
+
+// ── Player Agency ──
+
+const AG_COL: Record<'HIGH' | 'MID' | 'LOW', string> = { HIGH: '#38D9E8', MID: '#F59E0B', LOW: '#34D399' };
+
+function drawAgencyBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot, scene: SceneDef) {
+  const ag = world.agency;
+  if (!ag) return;
+  const t = world.time;
+  const X = AGENCY_WALL_X;
+  const W = AGENCY_WALL_W;
+  // trench shadow + tunnel under the wall
+  ctx.fillStyle = 'rgba(0,0,0,0.38)';
+  ctx.fillRect(AGENCY_TRENCH_X, AGENCY_FLOOR_Y, AGENCY_SHAFT_X1 - AGENCY_TRENCH_X, AGENCY_TRENCH_Y - AGENCY_FLOOR_Y);
+  // fortress wall body
+  const body = (y0: number, y1: number) => {
+    ctx.fillStyle = '#1F1F27';
+    ctx.fillRect(X, y0, W, y1 - y0);
+    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+    ctx.lineWidth = 1;
+    for (let y = y0 + 22; y < y1; y += 22) {
+      ctx.beginPath();
+      ctx.moveTo(X, y);
+      ctx.lineTo(X + W, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#050507';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(X, y0, W, y1 - y0);
+  };
+  body(AGENCY_WALL_TOP, AGENCY_DOOR_Y0);
+  body(AGENCY_DOOR_Y1, AGENCY_LOW_Y0);
+  // crenellated cap on the wall top
+  ctx.fillStyle = '#34343C';
+  for (let i = 0; i < 3; i++) ctx.fillRect(X + 2 + i * 20, AGENCY_WALL_TOP - 8, 14, 8);
+  // mid door: smashable barrier, or the open doorway
+  const door = scene.platforms.find((pl) => pl.tag === 'ag-door');
+  const doorIntact = !!door && door.x >= 0;
+  if (doorIntact && door) {
+    const flash = (door.hitFlash ?? 0) > 0;
+    ctx.fillStyle = flash ? '#FFFFFF' : '#6B4A24';
+    ctx.fillRect(X, AGENCY_DOOR_Y0, W, AGENCY_DOOR_Y1 - AGENCY_DOOR_Y0);
+    ctx.strokeStyle = '#2B1C0B';
+    ctx.lineWidth = 2;
+    for (let y = AGENCY_DOOR_Y0 + 16; y < AGENCY_DOOR_Y1; y += 16) {
+      ctx.beginPath();
+      ctx.moveTo(X, y);
+      ctx.lineTo(X + W, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#050507';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(X, AGENCY_DOOR_Y0, W, AGENCY_DOOR_Y1 - AGENCY_DOOR_Y0);
+    ctx.fillStyle = '#FF3366';
+    const hp = door.hp ?? 2;
+    ctx.fillRect(X + 8, AGENCY_DOOR_Y0 + 8, 6 + 8 * hp, 4);
+    w11Text(ctx, 'STRIKE', X + W / 2, AGENCY_DOOR_Y1 + 22, 'rgba(255,255,255,0.45)', 8, 'center');
+  } else {
+    ctx.fillStyle = '#0B0B0F';
+    ctx.fillRect(X, AGENCY_DOOR_Y0, W, AGENCY_DOOR_Y1 - AGENCY_DOOR_Y0);
+    ctx.strokeStyle = 'rgba(245,158,11,0.5)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(X, AGENCY_DOOR_Y0, W, AGENCY_DOOR_Y1 - AGENCY_DOOR_Y0);
+  }
+  // lower doorway: locked plug, partial shutter, or open tunnel
+  const plug = scene.platforms.find((pl) => pl.tag === 'ag-lower');
+  const plugH = plug && plug.x >= 0 ? plug.h : 0;
+  ctx.fillStyle = '#0B0B0F';
+  ctx.fillRect(X, AGENCY_LOW_Y0, W, AGENCY_LOW_Y1 - AGENCY_LOW_Y0);
+  if (plugH > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(X, AGENCY_LOW_Y0, W, plugH);
+    ctx.clip();
+    ctx.fillStyle = '#3A1620';
+    ctx.fillRect(X, AGENCY_LOW_Y0, W, plugH);
+    ctx.fillStyle = '#FF3366';
+    for (let x = X - 40; x < X + W + 40; x += 18) {
+      ctx.beginPath();
+      ctx.moveTo(x, AGENCY_LOW_Y0 + plugH);
+      ctx.lineTo(x + 9, AGENCY_LOW_Y0 + plugH);
+      ctx.lineTo(x + 49, AGENCY_LOW_Y0);
+      ctx.lineTo(x + 40, AGENCY_LOW_Y0);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.strokeStyle = '#FF3366';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(X, AGENCY_LOW_Y0, W, plugH);
+    if (plugH > 36) w14Lock(ctx, X + W / 2, AGENCY_LOW_Y0 + plugH / 2 - 2, '#FF6B8A');
+  }
+  // upper seal: a force-field shutter hanging above the wall top
+  const seal = scene.platforms.find((pl) => pl.tag === 'ag-upper');
+  if (seal) {
+    const bottom = seal.y + seal.h;
+    if (bottom > 0) {
+      const g = ctx.createLinearGradient(0, 0, 0, bottom);
+      g.addColorStop(0, 'rgba(255,51,102,0.05)');
+      g.addColorStop(1, 'rgba(255,51,102,0.32)');
+      ctx.fillStyle = g;
+      ctx.fillRect(X, 0, W, bottom);
+      ctx.strokeStyle = `rgba(255,107,138,${0.5 + 0.25 * Math.sin(t * 4)})`;
+      ctx.lineWidth = 2;
+      for (let y = 20 + ((t * 20) % 20); y < bottom; y += 20) {
+        ctx.beginPath();
+        ctx.moveTo(X, y);
+        ctx.lineTo(X + W, y);
+        ctx.stroke();
+      }
+      ctx.strokeRect(X, 0, W, bottom);
+      if (bottom > 50) w14Lock(ctx, X + W / 2, bottom - 30, '#FF6B8A');
+    }
+  }
+  // catwalk beyond the door + spring pad
+  w14Pad(ctx, { ...AGENCY_SPRING, squash: scene.platforms.find((pl) => pl.kind === 'bounce')?.squash ?? 0 }, t);
+  // vault
+  const v = AGENCY_VAULT;
+  const open = ag.cleared;
+  w14Glow(ctx, v.x + v.w / 2, v.y + 14, 90, '253,230,138', open ? 0.5 : 0.22 + 0.08 * Math.sin(t * 3));
+  ctx.fillStyle = open ? '#1F3B2C' : '#2A2112';
+  ctx.fillRect(v.x, v.y, v.w, v.h);
+  ctx.strokeStyle = open ? '#34D399' : GOLD;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(v.x, v.y, v.w, v.h);
+  ctx.fillStyle = open ? '#34D399' : GOLD_HI;
+  ctx.fillRect(v.x + v.w / 2 - 5, v.y + 12, 10, 14);
+  w11Text(ctx, open ? 'CLEARED' : 'VAULT', v.x + v.w / 2, v.y - 8, open ? '#34D399' : GOLD_HI, 11, 'center');
+  if (ag.flash > 0) {
+    ctx.fillStyle = `rgba(253,230,138,${0.18 * ag.flash})`;
+    ctx.fillRect(world.camera.x, world.camera.y, world.viewW, WORLD_HEIGHT);
+  }
+}
+
+function drawAgencyXray(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const ag = world.agency;
+  if (!ag) return;
+  const taking = ag.chosen !== 'NONE' ? ag.chosen : ag.live;
+  const start = { x: 80, y: 398 };
+  const end = { x: AGENCY_VAULT.x + AGENCY_VAULT.w / 2, y: 396 };
+  const high = [start, { x: 430, y: 398 }, ...AGENCY_RAFTS.map((r) => ({ x: r.x + r.w / 2, y: r.y - 24 })), { x: 1030, y: AGENCY_WALL_TOP - 24 }, { x: 1110, y: 306 }, { x: 1230, y: 398 }, end];
+  const mid = [start, { x: 760, y: 398 }, { x: 820, y: 351 }, { x: 930, y: 306 }, { x: 1030, y: 306 }, { x: 1110, y: 306 }, { x: 1230, y: 398 }, end];
+  const low = [start, { x: 770, y: 398 }, { x: 830, y: 476 }, { x: 1040, y: 476 }, { x: 1110, y: 470 }, { x: 1118, y: 268 }, { x: 1180, y: 360 }, { x: 1240, y: 398 }, end];
+  const draw = (pts: { x: number; y: number }[], key: 'HIGH' | 'MID' | 'LOW', open: boolean) => {
+    const live = taking === key;
+    ctx.strokeStyle = open ? AG_COL[key] : 'rgba(255,51,102,0.55)';
+    ctx.globalAlpha = live ? 1 : 0.5;
+    ctx.lineWidth = live ? 4 : 2;
+    ctx.setLineDash(live ? [] : [8, 6]);
+    if (live) {
+      ctx.shadowColor = AG_COL[key];
+      ctx.shadowBlur = 12;
+    }
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  };
+  const upOpen = ag.upperGap >= AGENCY_FIT_GAP;
+  const loOpen = ag.lowerGap >= AGENCY_FIT_GAP;
+  draw(high, 'HIGH', upOpen);
+  draw(mid, 'MID', true);
+  draw(low, 'LOW', loOpen);
+  w12Chip(ctx, upOpen ? (taking === 'HIGH' ? 'HIGH · RAFTS ◀ YOU' : 'HIGH · RAFTS') : 'HIGH · SEALED', 700, 120, upOpen ? AG_COL.HIGH : '#FF3366');
+  w12Chip(ctx, taking === 'MID' ? 'MID · SMASH ◀ YOU' : 'MID · SMASH', 880, 288, AG_COL.MID);
+  w12Chip(ctx, loOpen ? (taking === 'LOW' ? 'LOW · SPRING ◀ YOU' : 'LOW · SPRING') : 'LOW · SEALED', 920, 510, loOpen ? AG_COL.LOW : '#FF3366');
+  w12Chip(ctx, `ROUTES ${ag.routes}/3 · OPENNESS ${Math.round(ag.openness * 100)}%`, world.camera.x + world.viewW / 2, world.camera.y + 282, ag.routes >= 3 ? '#34D399' : ag.routes === 2 ? GOLD : '#FF3366');
+}
+
+// ── Player Expression ──
+
+const EXPR_RANK_COL = ['#7C7C88', '#38D9E8', '#34D399', '#FBBF24', '#FF6B4A', '#F472B6'];
+const EXPR_SHORT: Record<string, string> = { 'JUMP-STRIKE': 'JS', 'AIR-BOUNCE': 'AB', 'SPIN-SLASH': 'SS', 'RAPID-DASH': 'RD' };
+
+function drawExpressionBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const ex = world.expression;
+  if (!ex) return;
+  const t = world.time;
+  // neon floor stripe
+  ctx.fillStyle = ex.on ? 'rgba(244,114,182,0.5)' : 'rgba(255,255,255,0.12)';
+  ctx.fillRect(0, EXPR_FLOOR_Y, EXPR_WORLD_W, 2);
+  for (const pad of EXPR_PADS) w14Pad(ctx, { ...pad, squash: world.platforms.find((pl) => pl.kind === 'bounce' && pl.x === pad.x)?.squash ?? 0 }, t);
+  // targets
+  EXPR_TARGETS.forEach((tg, i) => {
+    const cd = ex.targetCd[i];
+    const alive = cd <= 0;
+    ctx.globalAlpha = alive ? 1 : 0.25;
+    ctx.strokeStyle = alive ? '#FF6B4A' : '#777';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(tg.x, tg.y, 15, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = alive ? '#FF3366' : '#444';
+    ctx.beginPath();
+    ctx.arc(tg.x, tg.y, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(tg.x, tg.y, 15 + 3 * Math.sin(t * 4 + i), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  });
+  // airborne rings
+  EXPR_RINGS.forEach((r, i) => {
+    const alive = ex.ringCd[i] <= 0;
+    ctx.globalAlpha = alive ? 1 : 0.25;
+    ctx.strokeStyle = alive ? '#FDE68A' : '#777';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.ellipse(r.x, r.y, 11, 26, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    if (alive) w14Glow(ctx, r.x, r.y, 36, '253,230,138', 0.14 + 0.06 * Math.sin(t * 4 + i));
+    ctx.globalAlpha = 1;
+  });
+  // style trail
+  for (const tr of ex.trail) {
+    const a = Math.max(0, 1 - tr.age / 0.7);
+    ctx.globalAlpha = a * 0.8;
+    ctx.fillStyle = tr.color;
+    const s = 4 + 8 * a;
+    ctx.fillRect(tr.x - s / 2, tr.y - s / 2, s, s);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawExprHeroFx(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const ex = world.expression;
+  if (!ex) return;
+  const p = world.player;
+  const cx = p.x + p.w / 2;
+  const cy = p.y + p.h / 2;
+  if (ex.spinT > 0) {
+    const k = 1 - ex.spinT / 0.32;
+    ctx.strokeStyle = ex.on ? EXPR_MOVE_COLOR['SPIN-SLASH'] : 'rgba(255,255,255,0.7)';
+    ctx.lineWidth = 4;
+    ctx.globalAlpha = 1 - k * 0.7;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 30 + k * 14, k * 7, k * 7 + Math.PI * 1.5);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  if (ex.on && ex.rank !== 'D') {
+    const ri = EXPR_RANKS.indexOf(ex.rank);
+    w14Glow(ctx, cx, cy, 40 + ri * 6, w14Hex(EXPR_RANK_COL[ri]).join(','), 0.1 + ri * 0.04);
+  }
+}
+
+function drawExprHud(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const ex = world.expression;
+  if (!ex) return;
+  const ri = EXPR_RANKS.indexOf(ex.rank);
+  w14Row(ctx, world, 0, 'STYLE', ex.on ? `RANK ${ex.rank}` : 'FLAT SCORE', 62, ex.on ? EXPR_RANK_COL[ri] : W14_DIM, ex.on ? EXPR_RANK_COL[ri] : W14_TXT);
+  w14Row(ctx, world, 1, 'VARIETY', `${ex.unique} moves · ×${ex.mult.toFixed(1)}`, 74, ex.on ? GOLD : W14_DIM, W14_TXT);
+  w14Row(ctx, world, 2, 'SCORE', String(ex.score), 62, W14_DIM, W14_TXT);
+  const rx = world.camera.x + world.viewW - 204;
+  const ry = world.camera.y + 118;
+  if (ex.on) {
+    // Devil-May-Cry style rank letter + live move popup
+    ctx.font = '900 54px "Chakra Petch", sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(5,5,8,0.85)';
+    ctx.fillText(ex.rank, rx + 190 + 3, ry + 46 + 3);
+    ctx.fillStyle = EXPR_RANK_COL[ri];
+    ctx.fillText(ex.rank, rx + 190, ry + 46);
+    ctx.textAlign = 'left';
+  }
+  if (ex.popup) {
+    const a = Math.max(0, 1 - ex.popup.age / 1.1);
+    ctx.globalAlpha = a;
+    ctx.font = '700 12px "JetBrains Mono", monospace';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(5,5,8,0.85)';
+    ctx.fillText(ex.popup.text, rx + 191, ry + 71 - ex.popup.age * 10);
+    ctx.fillStyle = ex.popup.color;
+    ctx.fillText(ex.popup.text, rx + 190, ry + 70 - ex.popup.age * 10);
+    ctx.textAlign = 'left';
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawExprXray(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const ex = world.expression;
+  if (!ex) return;
+  const cx = world.camera.x + world.viewW / 2;
+  const y0 = world.camera.y + 252;
+  // ring buffer
+  const sw = 30;
+  const x0 = cx - (EXPR_BUFFER * (sw + 4)) / 2;
+  for (let i = 0; i < EXPR_BUFFER; i++) {
+    const m = ex.buffer[ex.buffer.length - EXPR_BUFFER + i];
+    const x = x0 + i * (sw + 4);
+    ctx.fillStyle = 'rgba(5,5,8,0.88)';
+    ctx.fillRect(x, y0, sw, 22);
+    ctx.strokeStyle = m ? EXPR_MOVE_COLOR[m] : 'rgba(255,255,255,0.2)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y0, sw, 22);
+    if (m) w11Text(ctx, EXPR_SHORT[m], x + sw / 2, y0 + 15, EXPR_MOVE_COLOR[m], 10, 'center');
+  }
+  w11Text(ctx, 'RECENT MOVES (ring buffer of 6)', cx, y0 - 5, 'rgba(255,255,255,0.55)', 9, 'center');
+  // style meter with rank ticks
+  const mw = EXPR_BUFFER * (sw + 4) - 4;
+  const my = y0 + 32;
+  ctx.fillStyle = 'rgba(5,5,8,0.88)';
+  ctx.fillRect(x0, my, mw, 12);
+  const ri = EXPR_RANKS.indexOf(ex.rank);
+  ctx.fillStyle = ex.on ? EXPR_RANK_COL[ri] : '#444';
+  ctx.fillRect(x0, my, (mw * ex.meter) / 100, 12);
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x0, my, mw, 12);
+  EXPR_RANK_AT.forEach((at, i) => {
+    if (i === 0) return;
+    ctx.beginPath();
+    ctx.moveTo(x0 + (mw * at) / 100, my);
+    ctx.lineTo(x0 + (mw * at) / 100, my + 12);
+    ctx.stroke();
+    w11Text(ctx, EXPR_RANKS[i], x0 + (mw * at) / 100 + 2, my + 24, EXPR_RANK_COL[i], 8);
+  });
+  const stale = ex.on && ex.repeat >= 1 && ex.idle < 1.6;
+  w12Chip(ctx, ex.on ? (stale ? `STALE MOVE ×${Math.max(0.25, 1 - 0.3 * Math.min(3, ex.repeat)).toFixed(1)}` : 'FRESH') : 'NO STYLE SYSTEM · SPAM = SAME', cx, my + 30, stale ? '#FF3366' : ex.on ? '#34D399' : 'rgba(255,255,255,0.55)');
+  w12Chip(ctx, `METER ${Math.round(ex.meter)} · UNIQUE ${ex.unique}/4`, cx, my + 50, ex.on ? GOLD : 'rgba(255,255,255,0.55)');
+}
+
+// ── POI Density ──
+
+function drawPoiBackdrop(ctx: CanvasRenderingContext2D, world: WorldSnapshot, viewW: number) {
+  const camX = world.camera.x;
+  const sky = ctx.createLinearGradient(0, -300, 0, 440);
+  sky.addColorStop(0, '#120C16');
+  sky.addColorStop(0.7, '#3A2216');
+  sky.addColorStop(1, '#8A5424');
+  ctx.fillStyle = sky;
+  ctx.fillRect(camX - 20, -300, viewW + 40, 760);
+  // low desert sun
+  ctx.fillStyle = 'rgba(253,230,138,0.85)';
+  ctx.beginPath();
+  ctx.arc(camX + viewW * 0.78, 300, 34, 0, Math.PI * 2);
+  ctx.fill();
+  // parallax dune bands
+  const bands: [number, number, number, string][] = [
+    [0.18, 330, 46, '#3A2519'],
+    [0.38, 365, 38, '#4A2E1B'],
+    [0.62, 395, 28, '#5A3820'],
+  ];
+  for (const [par, base, amp, col] of bands) {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.moveTo(camX - 20, 460);
+    for (let x = camX - 20; x <= camX + viewW + 40; x += 20) {
+      const wx = x + camX * (par - 1) * -1;
+      ctx.lineTo(x, base - amp * (0.5 + 0.5 * Math.sin(wx * 0.006 + par * 9)) - amp * 0.3 * Math.sin(wx * 0.017));
+    }
+    ctx.lineTo(camX + viewW + 40, 460);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function drawPoiBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot, viewW: number) {
+  const po = world.poi;
+  if (!po) return;
+  const t = world.time;
+  const F = POI_FLOOR_Y;
+  ctx.fillStyle = '#B8863E';
+  ctx.fillRect(0, F, POI_WORLD_W, 3);
+  // distance posts (both modes): the only furniture of the empty desert
+  for (let x = 200; x < POI_WORLD_W; x += 200) {
+    if (x < world.camera.x - 30 || x > world.camera.x + viewW + 30) continue;
+    ctx.fillStyle = 'rgba(255,255,255,0.28)';
+    ctx.fillRect(x - 1, F - 14, 2, 14);
+    w11Text(ctx, `${x}`, x, F - 18, 'rgba(255,255,255,0.3)', 8, 'center');
+  }
+  // goal flag
+  const gx = POI_GOAL_X;
+  ctx.fillStyle = '#E5E7EB';
+  ctx.fillRect(gx, F - 80, 3, 80);
+  ctx.fillStyle = po.finished ? '#34D399' : GOLD;
+  ctx.fillRect(gx + 3, F - 80, 30, 18);
+  w11Text(ctx, 'END', gx + 18, F - 86, 'rgba(255,255,255,0.65)', 9, 'center');
+  for (const poi of po.pois) {
+    if (poi.x < world.camera.x - 80 || poi.x > world.camera.x + viewW + 80) continue;
+    const col = POI_KIND_COLOR[poi.kind];
+    const rgb = w14Hex(col).join(',');
+    const x = poi.x;
+    const dim = poi.found ? 0.5 : 1;
+    // beacon shaft so the POI is spotted from afar
+    if (!poi.found) {
+      const g = ctx.createLinearGradient(0, F - 240, 0, F);
+      g.addColorStop(0, `rgba(${rgb},0)`);
+      g.addColorStop(1, `rgba(${rgb},0.2)`);
+      ctx.fillStyle = g;
+      ctx.fillRect(x - 10, F - 240, 20, 240);
+    }
+    switch (poi.kind) {
+      case 'SHRINE': {
+        ctx.fillStyle = '#2A2A33';
+        ctx.fillRect(x - 16, F - 20, 32, 20);
+        ctx.fillRect(x - 9, F - 70, 18, 52);
+        ctx.strokeStyle = '#050507';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x - 9, F - 70, 18, 52);
+        const r = 7 + 2 * Math.sin(t * 3);
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(x, F - 82, r, 0, Math.PI * 2);
+        ctx.fill();
+        w14Glow(ctx, x, F - 82, 56, rgb, 0.4 * dim);
+        break;
+      }
+      case 'RELIC': {
+        if (poi.broken) {
+          ctx.fillStyle = col;
+          for (let k = 0; k < 5; k++) ctx.fillRect(x - 18 + k * 8, F - 5 - (k % 2) * 4, 6, 5);
+        } else {
+          const bob = Math.sin(t * 2.4) * 4;
+          w14Diamond(ctx, x, F - 40 + bob, 18, col, '#050507');
+          w14Glow(ctx, x, F - 40 + bob, 50, rgb, 0.3 * dim);
+          ctx.fillStyle = '#2A2A33';
+          ctx.fillRect(x - 14, F - 14, 28, 14);
+        }
+        break;
+      }
+      case 'VISTA': {
+        // pad is a real platform (drawn below); a flag marks the lookout
+        ctx.fillStyle = col;
+        ctx.fillRect(x + 80, 240, 3, 22);
+        ctx.fillRect(x + 83, 240, 16, 10);
+        w14Glow(ctx, x - 22, F - 14, 50, rgb, 0.25 * dim);
+        break;
+      }
+      case 'CHEST': {
+        // half-buried in a dune
+        ctx.fillStyle = '#4A2E1B';
+        ctx.beginPath();
+        ctx.ellipse(x, F, 44, 16, 0, Math.PI, 0);
+        ctx.fill();
+        ctx.fillStyle = '#7A4F1D';
+        ctx.fillRect(x - 17, F - 24, 34, 18);
+        ctx.fillStyle = poi.found ? '#FDE68A' : '#9A6A26';
+        ctx.fillRect(x - 17, F - 30, 34, poi.found ? 4 : 8);
+        ctx.strokeStyle = '#050507';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x - 17, F - 24, 34, 18);
+        ctx.fillStyle = col;
+        ctx.fillRect(x - 3, F - 18, 6, 6);
+        if (!poi.found) w14Glow(ctx, x, F - 30, 36 + 8 * Math.sin(t * 5), rgb, 0.32);
+        break;
+      }
+      case 'BELL': {
+        ctx.fillStyle = '#2A2A33';
+        ctx.fillRect(x - 15, F - 190, 30, 190);
+        ctx.strokeStyle = '#050507';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x - 15, F - 190, 30, 190);
+        ctx.fillStyle = '#3A3A45';
+        ctx.beginPath();
+        ctx.moveTo(x - 22, F - 190);
+        ctx.lineTo(x, F - 222);
+        ctx.lineTo(x + 22, F - 190);
+        ctx.closePath();
+        ctx.fill();
+        const sw = Math.sin(t * 2.2) * 0.25 * (poi.found ? 1.8 : 1);
+        ctx.save();
+        ctx.translate(x, F - 176);
+        ctx.rotate(sw);
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.moveTo(-9, 18);
+        ctx.quadraticCurveTo(-9, 0, 0, -2);
+        ctx.quadraticCurveTo(9, 0, 9, 18);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+        w14Glow(ctx, x, F - 170, 50, rgb, 0.25 * dim);
+        break;
+      }
+    }
+    if (poi.pulse > 0) {
+      ctx.strokeStyle = `rgba(${rgb},${poi.pulse})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(x, F - 40, 20 + (1 - poi.pulse) * 70, 0, Math.PI * 2);
+      ctx.stroke();
+      w11Text(ctx, POI_NAMES[poi.kind], x, F - 100 - (1 - poi.pulse) * 20, `rgba(${rgb},${Math.min(1, poi.pulse * 1.6)})`, 11, 'center');
+    }
+  }
+}
+
+function drawPoiXray(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const po = world.poi;
+  if (!po) return;
+  const p = world.player;
+  const cx = p.x + p.w / 2;
+  const ey = p.y + 8;
+  const right = world.camera.x + world.viewW;
+  // horizon sightline cone (the visible window ahead of the hero)
+  const next = po.pois.find((q) => !q.found && q.x >= cx - 105);
+  const tx = next ? next.x : right;
+  const ty = next ? POI_FLOOR_Y - 60 : ey - 40;
+  const len = Math.max(60, Math.min(right + 40, tx) - cx);
+  const half = 0.28;
+  const inView = po.nextVisible;
+  const col = !po.on ? '#FF3366' : inView ? '#34D399' : GOLD;
+  ctx.fillStyle = col;
+  ctx.globalAlpha = 0.1;
+  ctx.beginPath();
+  ctx.moveTo(cx, ey);
+  ctx.lineTo(cx + len, ey - len * Math.tan(half) * 1.6);
+  ctx.lineTo(cx + len, ey + len * Math.tan(half) * 1.6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([6, 5]);
+  ctx.beginPath();
+  ctx.moveTo(cx, ey);
+  ctx.lineTo(next ? tx : cx + len, next ? ty : ey);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // all POI ticks + spacing bracket
+  for (const q of po.pois) {
+    ctx.fillStyle = q.found ? 'rgba(255,255,255,0.3)' : POI_KIND_COLOR[q.kind];
+    ctx.fillRect(q.x - 2, POI_FLOOR_Y + 6, 4, 14);
+  }
+  if (po.pois.length >= 2) {
+    const a = po.pois[0].x;
+    const b = po.pois[1].x;
+    w12Arrow(ctx, a, POI_FLOOR_Y + 34, b, POI_FLOOR_Y + 34, GOLD, 1.5);
+    w12Arrow(ctx, b, POI_FLOOR_Y + 34, a, POI_FLOOR_Y + 34, GOLD, 1.5);
+    w12Chip(ctx, `SPACING ${Math.round(po.spacing)} px ≈ ${po.secPerPoi.toFixed(1)} s`, (a + b) / 2, POI_FLOOR_Y + 40, GOLD);
+  }
+  const mean = po.gaps.length > 0 ? po.gaps.reduce((s, g) => s + g, 0) / po.gaps.length : 0;
+  const lbl = !po.on
+    ? 'NOTHING ON THE HORIZON'
+    : next
+      ? `NEXT ${POI_NAMES[next.kind]} · ${Math.round(po.nextDx)} px · ${inView ? 'IN SIGHT' : 'OVER THE HORIZON'}`
+      : 'NO MORE POIs AHEAD';
+  w12Chip(ctx, lbl, world.camera.x + world.viewW / 2, world.camera.y + 282, col);
+  w12Chip(ctx, po.gaps.length > 0 ? `AVG ${mean.toFixed(1)} s BETWEEN DISCOVERIES (${po.gaps.length})` : 'AVG — s BETWEEN DISCOVERIES', world.camera.x + world.viewW / 2, world.camera.y + 302, 'rgba(255,255,255,0.7)');
+}
+
+// ── Collections / Completionism ──
+
+function drawCollectBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const cl = world.collect;
+  if (!cl) return;
+  const t = world.time;
+  const p = world.player;
+  // gallery back-wall niches
+  ctx.fillStyle = 'rgba(255,255,255,0.025)';
+  for (let x = 120; x < COL_WORLD_W - 100; x += 240) {
+    ctx.fillRect(x, 110, 110, 290);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(x + 10, 120, 90, 270);
+    ctx.fillStyle = 'rgba(255,255,255,0.025)';
+  }
+  for (let i = 0; i < COL_RELICS.length; i++) {
+    const r = COL_RELICS[i];
+    if (cl.got[i]) {
+      if (cl.on && cl.pop[i] > 0) {
+        ctx.strokeStyle = `rgba(253,230,138,${cl.pop[i]})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, 12 + (1 - cl.pop[i]) * 40, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      continue;
+    }
+    const bob = Math.sin(t * 2.4 + i) * 3;
+    if (cl.on) {
+      const near = i === cl.nearest;
+      w14Glow(ctx, r.x, r.y + bob, 34 + 10 * Math.sin(t * 4 + i), '253,230,138', 0.22 + (near ? 0.18 * cl.hint : 0));
+      w14Diamond(ctx, r.x, r.y + bob, 13, GOLD_HI, '#7C4A03');
+      w11Text(ctx, String(i + 1).padStart(2, '0'), r.x, r.y + bob + 28, GOLD_HI, 10, 'center');
+      // Hint Glint: a periodic sparkle star on every missing relic, strongest on the nearest
+      const ph = (cl.glintT * 0.7 + i * 0.37) % 1;
+      if (ph < 0.35 && cl.hint > 0) {
+        const k = Math.sin((ph / 0.35) * Math.PI);
+        const sz = (6 + 14 * k) * (0.4 + 0.6 * cl.hint);
+        ctx.fillStyle = `rgba(255,255,255,${k * cl.hint})`;
+        ctx.fillRect(r.x - 1, r.y + bob - sz, 2, sz * 2);
+        ctx.fillRect(r.x - sz, r.y + bob - 1, sz * 2, 2);
+      }
+    } else {
+      w14Diamond(ctx, r.x, r.y + bob, 12, '#B8B8C4', '#44444C');
+    }
+  }
+  // directional glint toward the nearest missing relic
+  if (cl.on && cl.hint > 0 && cl.nearest >= 0) {
+    const r = COL_RELICS[cl.nearest];
+    const cx = p.x + p.w / 2;
+    const cy = p.y + p.h / 2;
+    const ang = Math.atan2(r.y - cy, r.x - cx);
+    const d = Math.hypot(r.x - cx, r.y - cy);
+    if (d > 70) {
+      const ax = cx + Math.cos(ang) * 46;
+      const ay = cy + Math.sin(ang) * 46;
+      ctx.save();
+      ctx.translate(ax, ay);
+      ctx.rotate(ang);
+      ctx.globalAlpha = (0.35 + 0.25 * Math.sin(t * 6)) * cl.hint;
+      ctx.fillStyle = GOLD_HI;
+      ctx.beginPath();
+      ctx.moveTo(9, 0);
+      ctx.lineTo(-5, -6);
+      ctx.lineTo(-2, 0);
+      ctx.lineTo(-5, 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+function drawCollectXray(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const cl = world.collect;
+  if (!cl) return;
+  const p = world.player;
+  const cx = p.x + p.w / 2;
+  const cy = p.y + p.h / 2;
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 64, 0, Math.PI * 2);
+  ctx.stroke();
+  for (let i = 0; i < COL_RELICS.length; i++) {
+    if (cl.got[i]) continue;
+    const r = COL_RELICS[i];
+    const ang = Math.atan2(r.y - cy, r.x - cx);
+    const d = Math.hypot(r.x - cx, r.y - cy);
+    const len = 8 + Math.max(0, 14 - d / 40);
+    const col = i === cl.nearest ? '#34D399' : GOLD;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = i === cl.nearest ? 3 : 2;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(ang) * 64, cy + Math.sin(ang) * 64);
+    ctx.lineTo(cx + Math.cos(ang) * (64 + len), cy + Math.sin(ang) * (64 + len));
+    ctx.stroke();
+    w11Text(ctx, String(i + 1).padStart(2, '0'), cx + Math.cos(ang) * (64 + len + 12), cy + Math.sin(ang) * (64 + len + 12) + 3, col, 9, 'center');
+  }
+  w12Chip(ctx, cl.collected >= COL_COUNT ? 'SET COMPLETE' : `MISSING ${COL_COUNT - cl.collected} · NEAREST #${String(cl.nearest + 1).padStart(2, '0')}`, world.camera.x + world.viewW / 2, world.camera.y + 282, cl.collected >= COL_COUNT ? '#34D399' : GOLD);
+}
+
+function drawCollectHud(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const cl = world.collect;
+  if (!cl) return;
+  if (!cl.on) {
+    w14Row(ctx, world, 0, 'COUNTER', 'NONE', 78, W14_DIM, 'rgba(255,255,255,0.6)');
+    w14Row(ctx, world, 1, 'SET TRACKER', 'NONE', 98, W14_DIM, 'rgba(255,255,255,0.6)');
+    return;
+  }
+  const pct = Math.round((cl.collected / COL_COUNT) * 100);
+  w14Row(ctx, world, 0, 'COLLECTED', `${cl.collected}/${COL_COUNT}`, 96, GOLD, GOLD_HI);
+  w14Row(ctx, world, 1, 'COMPLETE', `${pct}%`, 96, cl.completed ? '#34D399' : W14_DIM, cl.completed ? '#34D399' : W14_TXT);
+  // 8-slot tray, pinned top-centre
+  const sw = 26;
+  const gap = 6;
+  const tw = COL_COUNT * sw + (COL_COUNT - 1) * gap;
+  const x0 = world.camera.x + world.viewW / 2 - tw / 2;
+  const y0 = world.camera.y + 14;
+  hudPanel(ctx, x0 - 8, y0 - 6, tw + 16, sw + 32, cl.completed ? '#34D399' : GOLD);
+  for (let i = 0; i < COL_COUNT; i++) {
+    const x = x0 + i * (sw + gap);
+    const filled = cl.got[i];
+    ctx.fillStyle = filled ? GOLD : '#16161C';
+    ctx.fillRect(x, y0, sw, sw);
+    ctx.strokeStyle = filled ? GOLD_HI : 'rgba(255,255,255,0.25)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y0, sw, sw);
+    if (filled) {
+      w11Text(ctx, String(i + 1).padStart(2, '0'), x + sw / 2, y0 + 17, '#1A1000', 11, 'center');
+      if (i === cl.lastSlot && cl.slotFlash > 0) {
+        ctx.fillStyle = `rgba(255,255,255,${0.7 * cl.slotFlash})`;
+        ctx.fillRect(x, y0, sw, sw);
+      }
+    } else w11Text(ctx, '○', x + sw / 2, y0 + 18, 'rgba(255,255,255,0.3)', 13, 'center');
+  }
+  const dots = Array.from({ length: COL_COUNT }, (_, i) => (cl.got[i] ? '●' : '○')).join(' ');
+  w11Text(ctx, dots, world.camera.x + world.viewW / 2, y0 + sw + 15, GOLD_HI, 10, 'center');
+  if (cl.completeT > 0 || cl.completed) {
+    const k = cl.completeT > 0 ? Math.min(1, cl.completeT / 1.2) : 0;
+    const cxm = world.camera.x + world.viewW / 2;
+    const cym = world.camera.y + 130;
+    if (cl.completeT > 0) {
+      ctx.globalCompositeOperation = 'lighter';
+      for (let r = 0; r < 12; r++) {
+        const a = (r / 12) * Math.PI * 2 + world.time * 0.6;
+        ctx.strokeStyle = `rgba(253,230,138,${0.35 * k})`;
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(cxm + Math.cos(a) * 60, cym + Math.sin(a) * 30);
+        ctx.lineTo(cxm + Math.cos(a) * (150 + (1 - k) * 80), cym + Math.sin(a) * (80 + (1 - k) * 40));
+        ctx.stroke();
+      }
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.font = '900 34px "Chakra Petch", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(5,5,8,0.85)';
+      ctx.fillText('100% COMPLETE!', cxm + 3, cym + 3);
+      ctx.fillStyle = GOLD_HI;
+      ctx.fillText('100% COMPLETE!', cxm, cym);
+      ctx.textAlign = 'left';
+    }
+  }
+  if (cl.completed) w14Row(ctx, world, 2, 'SET BONUS', '+1000', 96, '#34D399', '#34D399');
+  else w14Row(ctx, world, 2, 'SET BONUS', 'LOCKED', 96, W14_DIM, 'rgba(255,255,255,0.6)');
+}
+
+// ── Day / Night Rhythm ──
+
+const RHY_SKY_TOP = ['#2A2350', '#1E5FA8', '#2B1A4A', '#050816'];
+const RHY_SKY_BOT = ['#F59E6B', '#7CC4EE', '#EF6B3F', '#0F1B3D'];
+
+function drawRhythmBackdrop(ctx: CanvasRenderingContext2D, world: WorldSnapshot, viewW: number) {
+  const rh = world.rhythm;
+  if (!rh) return;
+  const camX = world.camera.x;
+  const t = world.time;
+  const w = [rh.w.DAWN, rh.w.DAY, rh.w.DUSK, rh.w.NIGHT];
+  const sky = ctx.createLinearGradient(0, -300, 0, 440);
+  sky.addColorStop(0, w14Mix(RHY_SKY_TOP, w));
+  sky.addColorStop(1, w14Mix(RHY_SKY_BOT, w));
+  ctx.fillStyle = sky;
+  ctx.fillRect(camX - 20, -300, viewW + 40, 760);
+  // stars
+  if (rh.night > 0.05) {
+    ctx.fillStyle = `rgba(255,255,255,${0.8 * rh.night})`;
+    for (let i = 0; i < 46; i++) {
+      const sx = camX + ((i * 163) % Math.floor(viewW));
+      const sy = 20 + ((i * 71) % 230);
+      const tw = 0.6 + 0.4 * Math.sin(t * 2 + i);
+      ctx.globalAlpha = rh.night * tw;
+      ctx.fillRect(sx, sy, i % 4 === 0 ? 3 : 2, i % 4 === 0 ? 3 : 2);
+    }
+    ctx.globalAlpha = 1;
+  }
+  // sun + moon on their arcs (6→18 sun above the horizon, 18→30 moon)
+  const hor = 372;
+  const ccx = camX + viewW / 2;
+  const rx = viewW * 0.42;
+  const ry = 250;
+  const arc = (h: number) => {
+    const th = ((h - 6) / 12) * Math.PI;
+    return { x: ccx - rx * Math.cos(th), y: hor - ry * Math.sin(th) };
+  };
+  const sun = rh.on ? arc(rh.hour) : { x: ccx, y: hor - ry };
+  const moon = arc(rh.hour + 12);
+  w14Glow(ctx, sun.x, sun.y, 110, '253,230,138', 0.35 * (1 - rh.night));
+  ctx.fillStyle = '#FDE68A';
+  ctx.fillRect(sun.x - 14, sun.y - 14, 28, 28);
+  if (rh.on) {
+    ctx.fillStyle = '#E5E7EB';
+    ctx.beginPath();
+    ctx.arc(moon.x, moon.y, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = w14Mix(RHY_SKY_TOP, w);
+    ctx.beginPath();
+    ctx.arc(moon.x + 7, moon.y - 3, 12, 0, Math.PI * 2);
+    ctx.fill();
+    w14Glow(ctx, moon.x, moon.y, 90, '165,180,252', 0.25 * rh.night);
+  }
+  // clouds (drift only while the clock runs)
+  const drift = rh.on ? t * 8 : 0;
+  ctx.fillStyle = w14Mix(['#6A4C7A', '#EAF4FB', '#8A4A5A', '#1A2448'], w);
+  ctx.globalAlpha = 0.5;
+  for (let i = 0; i < 5; i++) {
+    const cx = camX + ((i * 330 + drift * (0.6 + i * 0.1)) % (viewW + 200)) - 100;
+    const cy = 70 + i * 34;
+    ctx.fillRect(cx, cy, 90, 12);
+    ctx.fillRect(cx + 18, cy - 9, 54, 12);
+  }
+  ctx.globalAlpha = 1;
+  // distant hills hide the below-horizon bodies
+  const hillCol = w14Mix(['#3A2E4A', '#3F6B5A', '#3A2440', '#0B1226'], w);
+  ctx.fillStyle = hillCol;
+  ctx.beginPath();
+  ctx.moveTo(camX - 20, 460);
+  for (let x = camX - 20; x <= camX + viewW + 40; x += 20) {
+    const wx = x + camX * 0.3;
+    ctx.lineTo(x, 380 - 34 * (0.5 + 0.5 * Math.sin(wx * 0.007)) - 14 * Math.sin(wx * 0.019));
+  }
+  ctx.lineTo(camX + viewW + 40, 460);
+  ctx.closePath();
+  ctx.fill();
+  const lit = rh.lantern;
+  const wallCol = w14Mix(['#4A3F5C', '#C9B79C', '#5A3A4A', '#161B33'], w);
+  // houses + windows + rooftop birds
+  RHY_HOUSES.forEach((h, hi) => {
+    if (h.x + h.w < camX - 40 || h.x > camX + viewW + 40) return;
+    const top = RHY_FLOOR_Y - h.h;
+    ctx.fillStyle = wallCol;
+    ctx.fillRect(h.x, top, h.w, h.h);
+    ctx.fillStyle = w14Mix(['#2A2036', '#7A3F2B', '#3A1F2A', '#0B0E1E'], w);
+    ctx.beginPath();
+    ctx.moveTo(h.x - 10, top);
+    ctx.lineTo(h.x + h.w / 2, top - 40);
+    ctx.lineTo(h.x + h.w + 10, top);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#050507';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(h.x, top, h.w, h.h);
+    for (let wy = top + 28; wy < RHY_FLOOR_Y - 50; wy += 54) {
+      for (let wx = h.x + 20; wx < h.x + h.w - 30; wx += 52) {
+        ctx.fillStyle = lit > 0.02 ? w14Lerp('#1A1A22', '#FDBA4C', lit) : '#1A1A22';
+        ctx.fillRect(wx, wy, 26, 30);
+        ctx.strokeStyle = '#050507';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(wx, wy, 26, 30);
+        w14Glow(ctx, wx + 13, wy + 15, 46, '253,186,76', 0.32 * lit);
+      }
+    }
+    ctx.fillStyle = '#2B1C10';
+    ctx.fillRect(h.x + h.w / 2 - 12, RHY_FLOOR_Y - 42, 24, 42);
+    // perched birds (static, resting) when not foraging
+    if (rh.birds < 0.5) {
+      ctx.fillStyle = '#9CA3AF';
+      ctx.fillRect(h.x + 14 + (hi % 2) * 20, top - 10 + 4, 9, 7);
+      ctx.fillRect(h.x + h.w - 34, top - 6, 9, 7);
+    }
+  });
+  // string lanterns between houses
+  if (lit > 0.02) {
+    for (let i = 0; i < RHY_HOUSES.length - 1; i++) {
+      const a = RHY_HOUSES[i];
+      const b = RHY_HOUSES[i + 1];
+      const x0 = a.x + a.w;
+      const x1 = b.x;
+      if (x1 < camX - 40 || x0 > camX + viewW + 40) continue;
+      const y0 = RHY_FLOOR_Y - 130;
+      for (let k = 0; k <= 6; k++) {
+        const u = k / 6;
+        const lx = x0 + (x1 - x0) * u;
+        const ly = y0 + 30 * Math.sin(u * Math.PI) + (k === 0 || k === 6 ? 0 : 0);
+        ctx.fillStyle = '#FDBA4C';
+        ctx.globalAlpha = lit;
+        ctx.fillRect(lx - 4, ly, 8, 11);
+        w14Glow(ctx, lx, ly + 5, 36, '253,186,76', 0.35 * lit);
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+  // market stalls
+  RHY_STALLS.forEach((s, si) => {
+    if (s.x + s.w < camX - 40 || s.x > camX + viewW + 40) return;
+    const m = rh.market;
+    const base = RHY_FLOOR_Y;
+    ctx.fillStyle = '#3A2A1A';
+    ctx.fillRect(s.x, base - 52, s.w, 52);
+    ctx.strokeStyle = '#050507';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(s.x, base - 52, s.w, 52);
+    // shutter (closed) vs awning (open)
+    const shut = 1 - m;
+    ctx.fillStyle = '#4A4A55';
+    ctx.fillRect(s.x + 3, base - 50, s.w - 6, 46 * shut);
+    const awH = 10 + 24 * m;
+    ctx.fillStyle = si % 2 === 0 ? '#EF4444' : '#38BDF8';
+    ctx.fillRect(s.x - 6, base - 52 - awH * 0.2, s.w + 12, 12);
+    ctx.fillStyle = '#F4F4F5';
+    for (let k = 0; k < 6; k++) ctx.fillRect(s.x - 6 + k * ((s.w + 12) / 6) + 4, base - 52 - awH * 0.2, (s.w + 12) / 12, 12);
+    // goods + banners when open
+    if (m > 0.05) {
+      ctx.globalAlpha = m;
+      ctx.fillStyle = '#F59E0B';
+      for (let k = 0; k < 4; k++) ctx.fillRect(s.x + 10 + k * 28, base - 28, 18, 14);
+      for (let k = 0; k < 3; k++) {
+        const bx = s.x + 8 + k * (s.w / 3);
+        const fl = Math.sin(t * 4 + k + si) * 5;
+        ctx.fillStyle = ['#F472B6', '#FBBF24', '#34D399'][k];
+        ctx.beginPath();
+        ctx.moveTo(bx, base - 98);
+        ctx.lineTo(bx + 22 + fl, base - 92);
+        ctx.lineTo(bx + 4, base - 80);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#E5E7EB';
+        ctx.fillRect(bx - 1, base - 100, 2, 48);
+      }
+      ctx.globalAlpha = 1;
+      w14Glow(ctx, s.x + s.w / 2, base - 40, 90, '253,230,138', 0.22 * m);
+    }
+  });
+  // night tint over the whole backdrop layer
+  if (rh.night > 0.02) {
+    ctx.fillStyle = `rgba(4,8,30,${0.28 * rh.night})`;
+    ctx.fillRect(camX - 20, -300, viewW + 40, 760);
+  }
+}
+
+function drawRhythmPlatform(ctx: CanvasRenderingContext2D, plat: { x: number; y: number; w: number; h: number; kind: string; tag?: string }, rh: NonNullable<WorldSnapshot['rhythm']>) {
+  if (plat.tag === 'rh-moon') {
+    ctx.fillStyle = 'rgba(99,102,241,0.55)';
+    ctx.fillRect(plat.x, plat.y, plat.w, plat.h);
+    ctx.fillStyle = '#C7D2FE';
+    ctx.fillRect(plat.x, plat.y, plat.w, 4);
+    ctx.strokeStyle = '#818CF8';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(plat.x, plat.y, plat.w, plat.h);
+    return;
+  }
+  const n = rh.night;
+  ctx.fillStyle = w14Lerp('#4A4F5C', '#12152A', n);
+  ctx.fillRect(plat.x, plat.y, plat.w, plat.h);
+  ctx.fillStyle = w14Lerp('#6FB36A', '#244A5A', n);
+  ctx.fillRect(plat.x, plat.y, plat.w, 6);
+  ctx.strokeStyle = '#050507';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(plat.x, plat.y, plat.w, plat.h);
+}
+
+function drawRhythmBase(ctx: CanvasRenderingContext2D, world: WorldSnapshot, viewW: number) {
+  const rh = world.rhythm;
+  if (!rh) return;
+  const t = world.time;
+  const camX = world.camera.x;
+  // dawn: birds foraging on the cobbles
+  if (rh.birds > 0.05) {
+    ctx.globalAlpha = Math.min(1, rh.birds * 1.3);
+    RHY_BIRDS.forEach((bx, i) => {
+      if (bx < camX - 30 || bx > camX + viewW + 30) return;
+      const ph = t * 3 + i * 1.7;
+      const peck = Math.max(0, Math.sin(ph)) * 6;
+      const hop = Math.max(0, Math.sin(ph * 0.5)) > 0.96 ? 10 : 0;
+      const x = bx + Math.sin(t * 0.6 + i) * 24;
+      const y = RHY_FLOOR_Y - 9 - hop;
+      ctx.fillStyle = i % 2 ? '#F59E0B' : '#E5E7EB';
+      ctx.fillRect(x - 6, y - 4, 12, 9);
+      ctx.fillRect(x + 4, y - 8 + peck * 0.4, 6, 6 + peck * 0.2);
+      ctx.fillStyle = '#FB923C';
+      ctx.fillRect(x + 10, y - 5 + peck * 0.5, 4, 2);
+      ctx.fillStyle = '#050507';
+      ctx.fillRect(x + 7, y - 6 + peck * 0.4, 2, 2);
+      ctx.fillRect(x - 3, y + 5, 2, 4);
+      ctx.fillRect(x + 2, y + 5, 2, 4);
+    });
+    ctx.globalAlpha = 1;
+  }
+  // night: moon-crystals + fireflies
+  if (rh.night > 0.05) {
+    RHY_LEDGES.forEach((_, i) => {
+      if (rh.crystalGot[i]) {
+        if (rh.crystalPop[i] > 0) {
+          const c = rhyCrystalPos(i);
+          ctx.strokeStyle = `rgba(165,180,252,${rh.crystalPop[i]})`;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(c.x, c.y, 10 + (1 - rh.crystalPop[i]) * 36, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        return;
+      }
+      const c = rhyCrystalPos(i);
+      ctx.globalAlpha = Math.min(1, rh.night * 1.4);
+      const bob = Math.sin(t * 2 + i) * 4;
+      w14Glow(ctx, c.x, c.y + bob, 46, '165,180,252', 0.4);
+      w14Diamond(ctx, c.x, c.y + bob, 14, '#C7D2FE', '#4F46E5');
+      ctx.globalAlpha = 1;
+    });
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 20; i++) {
+      const fx = camX + ((i * 197 + Math.sin(t * 0.5 + i) * 60 + t * 6) % (viewW + 40));
+      const fy = 250 + ((i * 53) % 150) + Math.sin(t * 1.3 + i * 2) * 18;
+      const a = rh.night * (0.4 + 0.6 * Math.max(0, Math.sin(t * 2.5 + i * 1.3)));
+      const g = ctx.createRadialGradient(fx, fy, 0, fx, fy, 9);
+      g.addColorStop(0, `rgba(190,242,100,${a})`);
+      g.addColorStop(1, 'rgba(190,242,100,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(fx - 9, fy - 9, 18, 18);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+}
+
+function drawRhythmHud(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const rh = world.rhythm;
+  if (!rh) return;
+  const col = RHY_WINDOWS.find((w) => w.phase === rh.phase)?.color ?? GOLD;
+  w14Row(ctx, world, 0, 'TIME', rhyClock(rh.hour), 60, rh.on ? col : W14_DIM, rh.on ? col : W14_TXT, 210);
+  w14Row(ctx, world, 1, 'PHASE', rh.on ? rh.phase : 'FROZEN', 66, rh.on ? col : W14_DIM, rh.on ? col : 'rgba(255,255,255,0.6)', 210);
+  const short: Record<string, string> = { DAWN: 'BIRDS FORAGE', DAY: 'MARKET OPEN', DUSK: 'LANTERNS LIT', NIGHT: 'MOON-CRYSTALS' };
+  w14Row(ctx, world, 2, 'ROUTINE', rh.on ? short[rh.phase] : 'NONE', 82, rh.on ? col : W14_DIM, rh.on ? W14_TXT : 'rgba(255,255,255,0.6)', 210);
+  if (rh.on) w14Row(ctx, world, 3, 'CRYSTALS', String(rh.crystals), 82, rh.crystals > 0 ? '#818CF8' : W14_DIM, rh.crystals > 0 ? '#C7D2FE' : 'rgba(255,255,255,0.6)', 210);
+}
+
+function drawRhythmXray(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const rh = world.rhythm;
+  if (!rh) return;
+  const cx = world.camera.x + world.viewW - 120;
+  const cy = world.camera.y + 212;
+  const R = 62;
+  const ang = (h: number) => Math.PI / 2 + (h / 24) * Math.PI * 2;
+  ctx.fillStyle = 'rgba(5,5,8,0.82)';
+  ctx.beginPath();
+  ctx.arc(cx, cy, R + 34, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  for (const win of RHY_WINDOWS) {
+    const active = rh.on && rh.phase === win.phase;
+    ctx.strokeStyle = win.color;
+    ctx.globalAlpha = active ? 1 : 0.5;
+    ctx.lineWidth = active ? 11 : 8;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, ang(win.from), ang(win.to));
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    const mid = ang((win.from + win.to) / 2);
+    w11Text(ctx, win.phase, cx + Math.cos(mid) * (R + 22), cy + Math.sin(mid) * (R + 22) + 3, win.color, 8, 'center');
+  }
+  // 6-hour ticks
+  for (let h = 0; h < 24; h += 6) {
+    const a = ang(h);
+    ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * (R - 8), cy + Math.sin(a) * (R - 8));
+    ctx.lineTo(cx + Math.cos(a) * (R - 15), cy + Math.sin(a) * (R - 15));
+    ctx.stroke();
+    w11Text(ctx, String(h).padStart(2, '0'), cx + Math.cos(a) * (R - 25), cy + Math.sin(a) * (R - 25) + 3, 'rgba(255,255,255,0.45)', 8, 'center');
+  }
+  // sun + moon orbit markers, hour hand
+  const sa = ang(rh.hour);
+  const ma = ang(rh.hour + 12);
+  ctx.strokeStyle = rh.on ? GOLD : W14_DIM;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(sa) * R, cy + Math.sin(sa) * R);
+  ctx.stroke();
+  ctx.fillStyle = '#FDE68A';
+  ctx.fillRect(cx + Math.cos(sa) * R - 6, cy + Math.sin(sa) * R - 6, 12, 12);
+  ctx.fillStyle = '#E5E7EB';
+  ctx.beginPath();
+  ctx.arc(cx + Math.cos(ma) * R, cy + Math.sin(ma) * R, 5, 0, Math.PI * 2);
+  ctx.fill();
+  w11Text(ctx, rhyClock(rh.hour), cx, cy + 4, rh.on ? W14_TXT : 'rgba(255,255,255,0.5)', 11, 'center');
+  w12Chip(ctx, rh.on ? `${rh.phase} · ${RHY_ROUTINES[rh.phase]}` : 'FROZEN AT 12:00 · NO ROUTINES', cx, cy + R + 40, rh.on ? (RHY_WINDOWS.find((w) => w.phase === rh.phase)?.color ?? GOLD) : '#FF3366');
+}
+
+// ── Wave 14 HUD dispatch ──
+
+function drawWave14Hud(ctx: CanvasRenderingContext2D, world: WorldSnapshot) {
+  const ag = world.agency;
+  if (ag) {
+    w14Row(ctx, world, 0, 'ACTIVE ROUTES', String(ag.routes), 128, ag.routes >= 3 ? '#34D399' : ag.routes === 1 ? '#FF3366' : GOLD, ag.routes >= 3 ? '#34D399' : ag.routes === 1 ? '#FF6B8A' : GOLD_HI);
+    w14Row(ctx, world, 1, 'ROUTE CHOSEN', ag.chosen === 'NONE' ? '— —' : ag.chosen, 118, ag.chosen === 'NONE' ? W14_DIM : AG_COL[ag.chosen], ag.chosen === 'NONE' ? 'rgba(255,255,255,0.6)' : AG_COL[ag.chosen]);
+    w14Row(ctx, world, 2, 'VAULT', ag.cleared ? 'CLEARED' : ag.clears > 0 ? `${ag.clears}× before` : 'LOCKED', 56, ag.cleared ? '#34D399' : W14_DIM, ag.cleared ? '#34D399' : W14_TXT);
+  }
+  drawExprHud(ctx, world);
+  const po = world.poi;
+  if (po) {
+    w14Row(ctx, world, 0, 'DISCOVERED', String(po.discovered), 98, po.on ? GOLD : W14_DIM, po.on ? GOLD_HI : 'rgba(255,255,255,0.6)');
+    w14Row(ctx, world, 1, 'NEXT POI', po.nextDx >= 0 ? `${Math.round(po.nextDx)} px` : '— —', 88, W14_DIM, W14_TXT);
+    const pc = po.pacing === 'IDEAL' ? '#34D399' : po.pacing === 'CROWDED' ? '#FF3366' : GOLD;
+    w14Row(ctx, world, 2, 'PACING', po.on ? po.pacing : 'EMPTY', 68, po.on ? pc : '#FF3366', po.on ? pc : '#FF6B8A');
+  }
+  drawCollectHud(ctx, world);
+  drawRhythmHud(ctx, world);
+}
+
+
 export interface RenderOptions {
   width: number;
   height: number;
@@ -6193,7 +7404,7 @@ export function renderPlatformer(
   const bldgSpacing = 96;
   const startBldg = Math.floor((camX * 0.22) / bldgSpacing) - 1;
   const endBldg = startBldg + Math.ceil(viewWorldW / bldgSpacing) + 3;
-  const noCity = !!(world.golden || world.landmark);
+  const noCity = !!(world.golden || world.landmark || world.rhythm || world.poi);
   for (let i = startBldg; !noCity && i <= endBldg; i++) {
     const bx = i * bldgSpacing - camX * 0.22;
     const bh = 95 + (Math.abs(i * 53 + 17) % 135);
@@ -6261,6 +7472,8 @@ export function renderPlatformer(
   if (world.story) drawStoryBackdrop(ctx, world, viewWorldW);
   if (world.golden) drawGoldenBackdrop(ctx, world, viewWorldW);
   if (world.landmark) drawLandmarkBackdrop(ctx, world, viewWorldW);
+  if (world.rhythm) drawRhythmBackdrop(ctx, world, viewWorldW);
+  if (world.poi) drawPoiBackdrop(ctx, world, viewWorldW);
 
   // Danger pit hazard stripes (Coyote Gap)
   if (scene.dangerZones) {
@@ -6303,6 +7516,12 @@ export function renderPlatformer(
       drawGoldenPlatform(ctx, plat, world.golden);
       continue;
     }
+    if (world.rhythm) {
+      drawRhythmPlatform(ctx, plat, world.rhythm);
+      continue;
+    }
+    if (world.agency && plat.tag && plat.tag.startsWith('ag-')) continue; // drawn by the Agency base pass
+    if (plat.kind === 'bounce' && (world.agency || world.expression || world.poi)) continue; // pads drawn by their scene
     if (scene.secret) {
       const m = scene.secret.mass;
       if (plat.x >= m.x && plat.x + plat.w <= m.x + m.w && plat.y >= m.y) continue; // drawn as one stone mass
@@ -6472,6 +7691,11 @@ export function renderPlatformer(
   if (world.ambient) drawAmbientBase(ctx, world, viewWorldW);
   if (world.golden) drawGoldenBase(ctx, world);
   if (world.crumbs) drawCrumbsBase(ctx, world);
+  if (world.agency) drawAgencyBase(ctx, world, scene);
+  if (world.expression) drawExpressionBase(ctx, world);
+  if (world.poi) drawPoiBase(ctx, world, viewWorldW);
+  if (world.collect) drawCollectBase(ctx, world);
+  if (world.rhythm) drawRhythmBase(ctx, world, viewWorldW);
   if (world.teach) drawTeachBase(ctx, scene, world);
   if (world.coins.length > 0) drawCoins(ctx, world, sterile);
   if (world.flow) drawFlowBase(ctx, world);
@@ -6631,6 +7855,7 @@ export function renderPlatformer(
 
   if (world.trigger) drawTriggerWeapon(ctx, world);
   if (world.diegetic) drawDiegeticHero(ctx, world);
+  if (world.expression) drawExprHeroFx(ctx, world);
   if (scene.aim) drawAimRange(ctx, scene, world);
   if (world.choice) drawChoiceHeroTint(ctx, world);
 
@@ -6643,6 +7868,7 @@ export function renderPlatformer(
   drawWave11Hud(ctx, world);
   drawWave12Hud(ctx, world);
   drawWave13Hud(ctx, world);
+  drawWave14Hud(ctx, world);
   drawDiegeticHud(ctx, world);
   if (world.trigger) drawTriggerGauge(ctx, world);
   if (world.turn) drawTurnStickGauge(ctx, world);
@@ -6676,6 +7902,11 @@ export function renderPlatformer(
     if (world.landmark) drawLandmarkXray(ctx, world);
     if (world.teach) drawTeachXray(ctx, world);
     if (world.diegetic) drawDiegeticXray(ctx, world);
+    if (world.agency) drawAgencyXray(ctx, world);
+    if (world.expression) drawExprXray(ctx, world);
+    if (world.poi) drawPoiXray(ctx, world);
+    if (world.collect) drawCollectXray(ctx, world);
+    if (world.rhythm) drawRhythmXray(ctx, world);
     for (const rt of sim.runtimes.values()) {
       if (!rt.enabled || !rt.module.renderXray) continue;
       if (soloId && rt.module.id !== soloId) continue;

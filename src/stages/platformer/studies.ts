@@ -1,5 +1,42 @@
 import { soundEngine } from '../../engine/audio';
 import {
+  AGENCY_FIT_GAP,
+  AGENCY_LOWER_MAX_GAP,
+  AGENCY_LOW_Y0,
+  AGENCY_UPPER_MAX_GAP,
+  AGENCY_VAULT,
+  AGENCY_WALL_TOP,
+  AGENCY_WALL_W,
+  AGENCY_WALL_X,
+  COL_COUNT,
+  COL_RELICS,
+  EXPR_BUFFER,
+  EXPR_MOVE_COLOR,
+  EXPR_RANKS,
+  EXPR_RANK_AT,
+  EXPR_RINGS,
+  EXPR_TARGETS,
+  POI_DESIGN_SPEED,
+  POI_GOAL_X,
+  POI_KINDS,
+  POI_MAX,
+  POI_START_X,
+  POI_WORLD_W,
+  RHY_LEDGES,
+  RHY_WINDOWS,
+  type AgencyRoute,
+  type AgencyState,
+  type CollectState,
+  type ExprMove,
+  type ExprRank,
+  type ExpressionState,
+  type PoiItem,
+  type PoiPacing,
+  type PoiState,
+  type RhyPhase,
+  type RhythmState,
+} from './api';
+import {
   CRUMB_JUMPS,
   CRUMB_PLATS,
   CRUMB_POINTS,
@@ -2966,4 +3003,491 @@ export function dieEyeShift(p: PlayerState, camX: number, camY: number): number 
   const hx = p.x + p.w / 2 - camX;
   const hy = p.y + p.h / 2 - camY;
   return Math.hypot(hx - DIEG_CORNER.x, hy - DIEG_CORNER.y);
+}
+
+
+// ───────────────────────── Wave 14 ─────────────────────────
+
+const w14Clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const w14Smooth = (e0: number, e1: number, x: number) => {
+  const t = w14Clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const w14Overlap = (ax: number, ay: number, aw: number, ah: number, bx: number, by: number, bw: number, bh: number) =>
+  ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+
+// ── Player Agency ──
+
+export function createAgency(): AgencyState {
+  return {
+    on: false,
+    openness: 0,
+    upperGap: 0,
+    lowerGap: 0,
+    routes: 1,
+    chosen: 'NONE',
+    live: 'NONE',
+    taken: { HIGH: 0, MID: 0, LOW: 0 },
+    cleared: false,
+    clears: 0,
+    flash: 0,
+    resetTimer: 0,
+    prevCx: 0,
+  };
+}
+
+export function agencyLive(cx: number, feet: number): AgencyRoute {
+  if (cx >= 440 && cx < AGENCY_WALL_X + AGENCY_WALL_W && feet < 260) return 'HIGH';
+  if (cx >= 760 && cx < 1160 && feet >= 470) return 'LOW';
+  if (cx >= 760 && cx < 1160 && feet >= 300 && feet < 400) return 'MID';
+  return 'NONE';
+}
+
+export function stepAgency(st: AgencyState, a: { dt: number; on: boolean; openness: number; p: PlayerState; plats: Platform[] }): { cleared: boolean } {
+  const { p, dt, plats } = a;
+  st.on = a.on;
+  // OFF = Railroaded: both side approaches stay sealed; ON scales the seals open with Route Openness
+  const o = a.on ? w14Clamp(a.openness, 0, 1) : 0;
+  st.openness = o;
+  st.upperGap = AGENCY_UPPER_MAX_GAP * o;
+  st.lowerGap = AGENCY_LOWER_MAX_GAP * o;
+  st.routes = 1 + (st.upperGap >= AGENCY_FIT_GAP ? 1 : 0) + (st.lowerGap >= AGENCY_FIT_GAP ? 1 : 0);
+  st.flash = Math.max(0, st.flash - dt * 1.4);
+
+  const up = plats.find((pl) => pl.tag === 'ag-upper');
+  if (up) {
+    const h = AGENCY_WALL_TOP + 400 - st.upperGap;
+    if (h <= up.h || !w14Overlap(p.x, p.y, p.w, p.h, up.x, up.y, up.w, h)) up.h = h;
+  }
+  const lo = plats.find((pl) => pl.tag === 'ag-lower');
+  if (lo) {
+    const h = AGENCY_LOWER_MAX_GAP - st.lowerGap;
+    if (h < 1) {
+      lo.x = -5000;
+      lo.h = 0;
+    } else if (h <= lo.h || !w14Overlap(p.x, p.y, p.w, p.h, AGENCY_WALL_X, AGENCY_LOW_Y0, AGENCY_WALL_W, h)) {
+      lo.x = AGENCY_WALL_X;
+      lo.y = AGENCY_LOW_Y0;
+      lo.h = h;
+    }
+  }
+
+  const cx = p.x + p.w / 2;
+  const feet = p.y + p.h;
+  st.live = agencyLive(cx, feet);
+  const mid = AGENCY_WALL_X + AGENCY_WALL_W / 2;
+  if (st.prevCx > 0 && st.prevCx < mid && cx >= mid && !st.cleared && st.chosen === 'NONE') {
+    const r: AgencyRoute = feet < 200 ? 'HIGH' : feet < 420 ? 'MID' : 'LOW';
+    st.chosen = r;
+    st.taken[r] += 1;
+  }
+  if (st.prevCx >= mid && cx < mid && !st.cleared) st.chosen = 'NONE';
+  st.prevCx = cx;
+
+  let cleared = false;
+  const v = AGENCY_VAULT;
+  if (!st.cleared && cx > v.x && cx < v.x + v.w && feet >= v.y) {
+    st.cleared = true;
+    st.clears += 1;
+    st.flash = 1;
+    st.resetTimer = 3;
+    cleared = true;
+  }
+  return { cleared };
+}
+
+// ── Player Expression ──
+
+export function createExpression(): ExpressionState {
+  return {
+    on: false,
+    bonus: 1,
+    buffer: [],
+    lastMove: null,
+    repeat: 0,
+    meter: 0,
+    rank: 'D',
+    unique: 0,
+    mult: 1,
+    score: 0,
+    moves: 0,
+    idle: 0,
+    prevAtk: 0,
+    prevSpring: 0,
+    dashT: 0,
+    dashVx: 0,
+    dashCd: 0,
+    spinT: 0,
+    popup: null,
+    targetCd: new Array(EXPR_TARGETS.length).fill(0),
+    ringCd: new Array(EXPR_RINGS.length).fill(0),
+    trail: [],
+    maxRank: 0,
+  };
+}
+
+export function exprRankOf(meter: number): ExprRank {
+  let r = 0;
+  for (let i = 0; i < EXPR_RANK_AT.length; i++) if (meter >= EXPR_RANK_AT[i]) r = i;
+  return EXPR_RANKS[r];
+}
+
+/** Style multiplier from the live ring buffer: distinct moves raise it, an immediate repeat taxes it. */
+export function exprMultOf(buffer: ExprMove[], repeat: number, bonus: number): number {
+  const unique = new Set(buffer).size;
+  const base = 1 + bonus * 0.5 * Math.max(0, unique - 1);
+  const stale = repeat >= 1 ? Math.max(0.25, 1 - 0.3 * Math.min(3, repeat)) : 1;
+  return Math.max(0.25, base * stale);
+}
+
+/** Registers one performed move; returns the points awarded. */
+export function exprRegister(st: ExpressionState, move: ExprMove, connected: boolean): number {
+  const prev = st.lastMove;
+  const inLast2 = st.buffer.slice(-2).includes(move);
+  st.buffer.push(move);
+  if (st.buffer.length > EXPR_BUFFER) st.buffer.shift();
+  st.repeat = prev === move ? st.repeat + 1 : 0;
+  st.lastMove = move;
+  st.moves += 1;
+  st.idle = 0;
+  st.unique = new Set(st.buffer).size;
+  const hitMul = connected ? 1.5 : 1;
+  let pts: number;
+  if (!st.on) {
+    // Spam Optimal: every move is worth exactly the same
+    st.mult = 1;
+    st.meter = 0;
+    st.rank = 'D';
+    pts = Math.round(100 * hitMul);
+  } else {
+    const b = st.bonus;
+    const stale = st.repeat >= 1;
+    if (stale) st.meter -= 14 * Math.min(1, b * 2);
+    else if (inLast2) st.meter += 6 * b;
+    else st.meter += 18 * b;
+    st.meter = w14Clamp(st.meter, 0, 100);
+    st.rank = exprRankOf(st.meter);
+    st.maxRank = Math.max(st.maxRank, EXPR_RANKS.indexOf(st.rank));
+    st.mult = exprMultOf(st.buffer, st.repeat, b);
+    pts = Math.round(100 * st.mult * hitMul);
+  }
+  st.score += pts;
+  st.popup = { text: `${move} +${pts}${st.on ? ` ×${st.mult.toFixed(1)}` : ''}`, color: st.on ? EXPR_MOVE_COLOR[move] : 'rgba(255,255,255,0.7)', age: 0 };
+  return pts;
+}
+
+export function exprBonusPoints(st: ExpressionState, base: number): number {
+  const pts = Math.round(base * (st.on ? st.mult : 1));
+  st.score += pts;
+  if (st.on) {
+    st.meter = w14Clamp(st.meter + 3 * st.bonus, 0, 100);
+    st.rank = exprRankOf(st.meter);
+    st.maxRank = Math.max(st.maxRank, EXPR_RANKS.indexOf(st.rank));
+  }
+  return pts;
+}
+
+export function exprTick(st: ExpressionState, dt: number, on: boolean, bonus: number) {
+  st.on = on;
+  st.bonus = bonus;
+  st.idle += dt;
+  if (st.popup) {
+    st.popup.age += dt;
+    if (st.popup.age > 1.1) st.popup = null;
+  }
+  if (!on) {
+    st.meter = 0;
+    st.rank = 'D';
+    st.mult = 1;
+  } else {
+    if (st.idle > 1.6) st.meter = Math.max(0, st.meter - 7 * dt);
+    st.rank = exprRankOf(st.meter);
+    st.mult = exprMultOf(st.buffer, st.idle < 1.6 ? st.repeat : 0, bonus);
+  }
+  if (st.idle > 3 && st.buffer.length > 0) {
+    st.buffer.length = 0;
+    st.repeat = 0;
+    st.lastMove = null;
+  }
+  st.unique = new Set(st.buffer).size;
+  st.dashCd = Math.max(0, st.dashCd - dt);
+  st.spinT = Math.max(0, st.spinT - dt);
+  for (let i = 0; i < st.targetCd.length; i++) st.targetCd[i] = Math.max(0, st.targetCd[i] - dt);
+  for (let i = 0; i < st.ringCd.length; i++) st.ringCd[i] = Math.max(0, st.ringCd[i] - dt);
+  for (const t of st.trail) t.age += dt;
+  while (st.trail.length > 0 && st.trail[0].age > 0.7) st.trail.shift();
+}
+
+// ── POI Density ──
+
+export function createPoi(): PoiState {
+  return {
+    on: false,
+    spacing: 420,
+    pois: [],
+    discovered: 0,
+    gaps: [],
+    runT: 0,
+    lastFoundT: 0,
+    speed: POI_DESIGN_SPEED,
+    nextDx: -1,
+    nextVisible: false,
+    nextKind: null,
+    pacing: 'SPARSE',
+    secPerPoi: 0,
+    finished: false,
+    prevAtk: 0,
+    started: false,
+    foundXs: [],
+    layoutSpacing: 0,
+  };
+}
+
+export function poiPacingOf(spacing: number): { pacing: PoiPacing; sec: number } {
+  const sec = spacing / POI_DESIGN_SPEED;
+  return { pacing: sec < 1.6 ? 'CROWDED' : sec > 3.6 ? 'SPARSE' : 'IDEAL', sec };
+}
+
+export function poiLayout(spacing: number): number[] {
+  const xs: number[] = [];
+  for (let x = POI_START_X; x <= POI_WORLD_W - 140 && xs.length < POI_MAX; x += spacing) xs.push(Math.round(x));
+  return xs;
+}
+
+export function stepPoi(
+  st: PoiState,
+  a: { dt: number; on: boolean; spacing: number; p: PlayerState; camX: number; viewW: number; atkStart: boolean; plats: Platform[] }
+): { found: PoiItem[]; broke: PoiItem[]; goal: boolean } {
+  const { p, dt } = a;
+  st.on = a.on;
+  st.spacing = a.spacing;
+  const cx = p.x + p.w / 2;
+  const found: PoiItem[] = [];
+  const broke: PoiItem[] = [];
+  if (!a.on) {
+    st.pois = [];
+    st.layoutSpacing = 0;
+  } else if (st.layoutSpacing !== a.spacing) {
+    st.layoutSpacing = a.spacing;
+    st.pois = poiLayout(a.spacing).map((x, i) => ({
+      x,
+      kind: POI_KINDS[i % POI_KINDS.length],
+      found: st.foundXs.some((fx) => Math.abs(fx - x) < 80),
+      pulse: 0,
+      broken: false,
+    }));
+  }
+  const pacing = poiPacingOf(a.spacing);
+  st.pacing = a.on ? pacing.pacing : 'SPARSE';
+  st.secPerPoi = a.on ? pacing.sec : 0;
+
+  if (Math.abs(p.vx) > 5) st.started = true;
+  if (st.started && !st.finished) st.runT += dt;
+  if (Math.abs(p.vx) > 20) st.speed += (Math.abs(p.vx) - st.speed) * (1 - Math.exp(-3 * dt));
+
+  for (const poi of st.pois) {
+    poi.pulse = Math.max(0, poi.pulse - dt * 1.3);
+    if (poi.kind === 'RELIC' && !poi.broken) {
+      const hitX = p.facing === 1 ? p.x + p.w - 2 : p.x - 44;
+      if (a.atkStart && w14Overlap(hitX, p.y - 2, 46, p.h + 4, poi.x - 22, 372, 44, 48)) {
+        poi.broken = true;
+        broke.push(poi);
+      }
+    }
+    if (!poi.found && Math.abs(cx - poi.x) <= 105) {
+      poi.found = true;
+      poi.pulse = 1;
+      st.discovered += 1;
+      st.foundXs.push(poi.x);
+      st.gaps.push(Math.max(0.1, st.runT - st.lastFoundT));
+      st.lastFoundT = st.runT;
+      found.push(poi);
+    }
+  }
+
+  // next undiscovered POI ahead of the hero
+  let next: PoiItem | null = null;
+  for (const poi of st.pois) if (!poi.found && poi.x >= cx - 105 && (!next || poi.x < next.x)) next = poi;
+  st.nextDx = next ? Math.max(0, next.x - cx) : -1;
+  st.nextVisible = !!next && next.x > a.camX && next.x < a.camX + a.viewW;
+  st.nextKind = next ? next.kind : null;
+
+  // Spring Vista pads + lookout ledges follow the layout
+  const pads = a.plats.filter((pl) => pl.tag === 'poi-spring');
+  const ledges = a.plats.filter((pl) => pl.tag === 'poi-vista');
+  const vistas = st.pois.filter((q) => q.kind === 'VISTA');
+  for (let i = 0; i < pads.length; i++) {
+    const v = vistas[i];
+    if (v) {
+      pads[i].x = v.x - 50;
+      ledges[i].x = v.x + 40;
+    } else {
+      pads[i].x = -5000;
+      ledges[i].x = -5000;
+    }
+  }
+
+  let goal = false;
+  if (!st.finished && cx > POI_GOAL_X) {
+    st.finished = true;
+    goal = true;
+  }
+  return { found, broke, goal };
+}
+
+// ── Collections / Completionism ──
+
+export function createCollect(): CollectState {
+  return {
+    on: false,
+    hint: 0.75,
+    got: new Array(COL_COUNT).fill(false),
+    pop: new Array(COL_COUNT).fill(0),
+    collected: 0,
+    lastSlot: -1,
+    slotFlash: 0,
+    completeT: 0,
+    completed: false,
+    nearest: 0,
+    glintT: 0,
+  };
+}
+
+export function stepCollect(st: CollectState, a: { dt: number; on: boolean; hint: number; p: PlayerState }): { grabbed: number[]; complete: boolean } {
+  const { p, dt } = a;
+  st.on = a.on;
+  st.hint = a.hint;
+  st.glintT += dt;
+  st.slotFlash = Math.max(0, st.slotFlash - dt * 1.8);
+  st.completeT = Math.max(0, st.completeT - dt);
+  for (let i = 0; i < st.pop.length; i++) st.pop[i] = Math.max(0, st.pop[i] - dt * 1.6);
+  const cx = p.x + p.w / 2;
+  const cy = p.y + p.h / 2;
+  const grabbed: number[] = [];
+  for (let i = 0; i < COL_COUNT; i++) {
+    if (st.got[i]) continue;
+    const r = COL_RELICS[i];
+    if (Math.abs(cx - r.x) < 26 && Math.abs(cy - r.y) < 34) {
+      st.got[i] = true;
+      st.collected += 1;
+      st.pop[i] = 1;
+      st.lastSlot = i;
+      st.slotFlash = 1;
+      grabbed.push(i);
+    }
+  }
+  let best = -1;
+  let bd = Infinity;
+  for (let i = 0; i < COL_COUNT; i++) {
+    if (st.got[i]) continue;
+    const d = Math.hypot(COL_RELICS[i].x - cx, COL_RELICS[i].y - cy);
+    if (d < bd) {
+      bd = d;
+      best = i;
+    }
+  }
+  st.nearest = best;
+  let complete = false;
+  if (st.collected >= COL_COUNT && !st.completed) {
+    st.completed = true;
+    st.completeT = 3.4;
+    complete = true;
+  }
+  return { grabbed, complete };
+}
+
+// ── Day / Night Rhythm ──
+
+export function createRhythm(): RhythmState {
+  return {
+    on: false,
+    hour: 12,
+    clock: 5,
+    speed: 1,
+    w: { DAWN: 0, DAY: 1, DUSK: 0, NIGHT: 0 },
+    phase: 'DAY',
+    night: 0,
+    lantern: 0,
+    market: 0,
+    birds: 0,
+    crystalGot: new Array(RHY_LEDGES.length).fill(false),
+    crystals: 0,
+    crystalPop: new Array(RHY_LEDGES.length).fill(0),
+    prevNight: false,
+  };
+}
+
+/** Phase weights for an hour of the day: full inside a window, cross-fading over the hour either side of its edges. */
+export function rhyWeights(hour: number): { DAWN: number; DAY: number; DUSK: number; NIGHT: number } {
+  const out = { DAWN: 0, DAY: 0, DUSK: 0, NIGHT: 0 };
+  let sum = 0;
+  for (const win of RHY_WINDOWS) {
+    let d = Infinity;
+    for (const h of [hour, hour + 24]) {
+      const dd = h < win.from ? win.from - h : h > win.to ? h - win.to : 0;
+      d = Math.min(d, dd);
+    }
+    const w = Math.max(0, 1 - d / 1);
+    out[win.phase] = w;
+    sum += w;
+  }
+  if (sum > 0) for (const k of Object.keys(out) as RhyPhase[]) out[k] /= sum;
+  return out;
+}
+
+export function rhyPhaseOf(hour: number): RhyPhase {
+  if (hour >= 5 && hour < 8) return 'DAWN';
+  if (hour >= 8 && hour < 17) return 'DAY';
+  if (hour >= 17 && hour < 20) return 'DUSK';
+  return 'NIGHT';
+}
+
+export function rhyClock(hour: number): string {
+  const h = Math.floor(hour) % 24;
+  const m = Math.floor((hour - Math.floor(hour)) * 60);
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function rhyCrystalPos(i: number): { x: number; y: number } {
+  const l = RHY_LEDGES[i];
+  return { x: l.x + l.w / 2, y: l.y - 28 };
+}
+
+export function stepRhythm(st: RhythmState, a: { dt: number; on: boolean; speed: number; p: PlayerState; plats: Platform[] }): { grabbed: number[] } {
+  const { p, dt } = a;
+  st.on = a.on;
+  st.speed = a.speed;
+  if (a.on) st.clock = (st.clock + (dt * 24 * a.speed) / 18) % 24;
+  st.hour = a.on ? st.clock : 12;
+  st.w = a.on ? rhyWeights(st.hour) : { DAWN: 0, DAY: 1, DUSK: 0, NIGHT: 0 };
+  st.phase = a.on ? rhyPhaseOf(st.hour) : 'DAY';
+  st.night = a.on ? st.w.NIGHT : 0;
+  st.lantern = a.on ? w14Clamp(st.w.DUSK * 0.9 + st.w.NIGHT + st.w.DAWN * 0.3, 0, 1) : 0;
+  st.market = a.on ? st.w.DAY : 0;
+  st.birds = a.on ? st.w.DAWN : 0;
+  const isNight = st.night > 0.5;
+  for (const pl of a.plats) {
+    if (pl.tag !== 'rh-moon' || pl.homeX === undefined) continue;
+    if (isNight) pl.x = pl.homeX;
+    else if (pl.x >= 0) pl.x = -5000;
+  }
+  for (let i = 0; i < st.crystalPop.length; i++) st.crystalPop[i] = Math.max(0, st.crystalPop[i] - dt * 1.6);
+  if (st.night < 0.05) for (let i = 0; i < st.crystalGot.length; i++) st.crystalGot[i] = false;
+  const grabbed: number[] = [];
+  if (st.night > 0.45) {
+    const cx = p.x + p.w / 2;
+    const cy = p.y + p.h / 2;
+    for (let i = 0; i < st.crystalGot.length; i++) {
+      if (st.crystalGot[i]) continue;
+      const c = rhyCrystalPos(i);
+      if (Math.abs(cx - c.x) < 28 && Math.abs(cy - c.y) < 34) {
+        st.crystalGot[i] = true;
+        st.crystals += 1;
+        st.crystalPop[i] = 1;
+        grabbed.push(i);
+      }
+    }
+  }
+  st.prevNight = isNight;
+  return { grabbed };
 }

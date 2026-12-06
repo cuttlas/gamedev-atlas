@@ -1,4 +1,33 @@
 import {
+  AGENCY_FLOOR_Y,
+  AGENCY_WORLD_W,
+  AGENCY_WALL_X,
+  AGENCY_WALL_W,
+  AGENCY_WALL_TOP,
+  AGENCY_TRENCH_Y,
+  AGENCY_TRENCH_X,
+  AGENCY_SHAFT_X1,
+  AGENCY_DOOR_Y0,
+  AGENCY_DOOR_Y1,
+  AGENCY_LOW_Y0,
+  AGENCY_LOW_Y1,
+  AGENCY_RAFTS,
+  AGENCY_STEPS,
+  AGENCY_SPRING,
+  EXPR_FLOOR_Y,
+  EXPR_WORLD_W,
+  EXPR_PADS,
+  EXPR_LEDGES,
+  POI_WORLD_W,
+  POI_FLOOR_Y,
+  POI_MAX,
+  COL_FLOOR_Y,
+  COL_WORLD_W,
+  COL_LEDGES,
+  COL_STEP,
+  RHY_FLOOR_Y,
+  RHY_WORLD_W,
+  RHY_LEDGES,
   GOLD_FLOOR_Y,
   GOLD_WORLD_W,
   GOLD_MAIN_LEDGES,
@@ -213,6 +242,16 @@ export interface SceneDef {
   teachRoom?: boolean;
   /** Energy-dash & strike arena with a pip / overcharge UI (Diegetic UI). */
   diegeticArena?: boolean;
+  /** Fortress vault with three distinct approaches (Player Agency). */
+  agencyVault?: boolean;
+  /** Acrobatic style-combo arena (Player Expression). */
+  styleArena?: boolean;
+  /** Long open traversal stretch with Points of Interest (POI Density). */
+  poiStretch?: boolean;
+  /** Multi-tier relic gallery (Collections / Completionism). */
+  relicGallery?: boolean;
+  /** Village terrace with a 24-hour day/night cycle (Day/Night Rhythm). */
+  villageTerrace?: boolean;
   /** Baseline gravity multiplier for the scene's OFF state (1 = normal; concepts' gravityMult pipelines run on top of it). */
   gravityBase?: number;
 }
@@ -2367,6 +2406,149 @@ export const SCENES_WAVE13: Record<string, SceneDef> = {
 };
 
 Object.assign(SCENES, SCENES_WAVE13);
+
+export const SCENES_WAVE14: Record<string, SceneDef> = {
+  'player-agency': {
+    id: 'player-agency',
+    worldWidth: AGENCY_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 80,
+    spawnY: 360,
+    agencyVault: true,
+    platforms: [
+      { x: 0, y: AGENCY_FLOOR_Y, w: AGENCY_TRENCH_X, h: 120, kind: 'solid' },
+      { x: AGENCY_TRENCH_X, y: AGENCY_TRENCH_Y, w: AGENCY_SHAFT_X1 - AGENCY_TRENCH_X, h: 40, kind: 'solid' },
+      { x: AGENCY_SHAFT_X1, y: AGENCY_FLOOR_Y, w: AGENCY_WORLD_W - AGENCY_SHAFT_X1, h: 120, kind: 'solid' },
+      ...WALLS_FOR(AGENCY_WORLD_W),
+      // fortress wall: top segment, smashable door, solid base, and the lower doorway (plug when sealed)
+      { x: AGENCY_WALL_X, y: AGENCY_WALL_TOP, w: AGENCY_WALL_W, h: AGENCY_DOOR_Y0 - AGENCY_WALL_TOP, kind: 'solid', tag: 'ag-wall' },
+      { x: AGENCY_WALL_X, y: AGENCY_DOOR_Y0, w: AGENCY_WALL_W, h: AGENCY_DOOR_Y1 - AGENCY_DOOR_Y0, kind: 'solid', role: 'barrier', hp: 2, maxHp: 2, tag: 'ag-door' },
+      { x: AGENCY_WALL_X, y: AGENCY_DOOR_Y1, w: AGENCY_WALL_W, h: AGENCY_LOW_Y0 - AGENCY_DOOR_Y1, kind: 'solid', tag: 'ag-wall' },
+      { x: AGENCY_WALL_X, y: -400, w: AGENCY_WALL_W, h: AGENCY_WALL_TOP + 400, kind: 'solid', tag: 'ag-upper' },
+      { x: AGENCY_WALL_X, y: AGENCY_LOW_Y0, w: AGENCY_WALL_W, h: AGENCY_LOW_Y1 - AGENCY_LOW_Y0, kind: 'solid', tag: 'ag-lower' },
+      ...AGENCY_RAFTS.map((r): Platform => ({ ...r, kind: 'ledge' })),
+      ...AGENCY_STEPS.map((r): Platform => ({ ...r, kind: 'ledge' })),
+      { x: AGENCY_WALL_X + AGENCY_WALL_W, y: AGENCY_DOOR_Y1, w: AGENCY_SHAFT_X1 - AGENCY_WALL_X - AGENCY_WALL_W, h: 16, kind: 'ledge' },
+      { ...AGENCY_SPRING, kind: 'bounce' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · PLAYER AGENCY',
+        title: 'THE FORTRESS VAULT',
+        hint: 'Reach the vault on the far side — choose your own way in',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'player-expression': {
+    id: 'player-expression',
+    worldWidth: EXPR_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 90,
+    spawnY: 360,
+    styleArena: true,
+    platforms: [
+      { x: 0, y: EXPR_FLOOR_Y, w: EXPR_WORLD_W, h: 120, kind: 'solid' },
+      ...WALLS_FOR(EXPR_WORLD_W),
+      ...EXPR_LEDGES.map((r): Platform => ({ ...r, kind: 'ledge' })),
+      ...EXPR_PADS.map((r): Platform => ({ ...r, kind: 'bounce' })),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · PLAYER EXPRESSION',
+        title: 'THE STYLE ARENA',
+        hint: 'Strike (J) · bounce off pads · air-dash with Jump · mix your moves, never spam',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'points-of-interest-density': {
+    id: 'points-of-interest-density',
+    worldWidth: POI_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 70,
+    spawnY: 360,
+    poiStretch: true,
+    platforms: [
+      { x: 0, y: POI_FLOOR_Y, w: POI_WORLD_W, h: 120, kind: 'solid' },
+      ...WALLS_FOR(POI_WORLD_W),
+      ...Array.from({ length: POI_MAX }, (): Platform => ({ x: -5000, y: POI_FLOOR_Y - 10, w: 56, h: 10, kind: 'bounce', tag: 'poi-spring' })),
+      ...Array.from({ length: POI_MAX }, (): Platform => ({ x: -5000, y: 262, w: 110, h: 14, kind: 'ledge', tag: 'poi-vista' })),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · POI DENSITY',
+        title: 'THE LONG ROAD',
+        hint: 'Run right across 2400 px — how long until something catches your eye?',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'collections-completionism': {
+    id: 'collections-completionism',
+    worldWidth: COL_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 80,
+    spawnY: 360,
+    relicGallery: true,
+    platforms: [
+      { x: 0, y: COL_FLOOR_Y, w: COL_WORLD_W, h: 120, kind: 'solid' },
+      ...WALLS_FOR(COL_WORLD_W),
+      ...COL_LEDGES.map((r): Platform => ({ ...r, kind: 'ledge' })),
+      { ...COL_STEP, kind: 'solid' },
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · COLLECTIONS',
+        title: 'THE RELIC GALLERY',
+        hint: 'Eight numbered relics hide on the ledges — find the whole set',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+
+  'daily-rhythm-day-night-routines': {
+    id: 'daily-rhythm-day-night-routines',
+    worldWidth: RHY_WORLD_W,
+    worldHeight: WORLD_HEIGHT,
+    spawnX: 70,
+    spawnY: 360,
+    villageTerrace: true,
+    platforms: [
+      { x: 0, y: RHY_FLOOR_Y, w: RHY_WORLD_W, h: 120, kind: 'solid' },
+      ...WALLS_FOR(RHY_WORLD_W),
+      ...RHY_LEDGES.map((r): Platform => ({ ...r, x: -5000, homeX: r.x, kind: 'ledge', tag: 'rh-moon' })),
+    ],
+    labels: [
+      {
+        x: 90,
+        y: 145,
+        code: 'SCENE · DAY / NIGHT RHYTHM',
+        title: 'THE VILLAGE TERRACE',
+        hint: 'Wander the terrace — the village keeps its own clock',
+      },
+    ],
+    createCrates: () => [],
+    createDummy: () => null,
+  },
+};
+
+Object.assign(SCENES, SCENES_WAVE14);
 
 export function getScene(sceneId: string): SceneDef {
   return SCENES[sceneId] ?? SCENES.sandbox;

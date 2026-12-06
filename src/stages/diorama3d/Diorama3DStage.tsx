@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
+import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
 
 export interface Diorama3DStageProps {
   conceptId: string;
@@ -350,6 +351,36 @@ const SCENE_META: Record<string, { code: string; title: string; hint: string; ac
     hint: 'Drag to orbit — ON deposits snow on every up-facing ledge via dot(N, Up), leaving overhangs bare (X-Ray: raw accumulation mask)',
     accent: '#EC4899',
   },
+  'blue-noise-dithering': {
+    code: 'SCENE · BLUE NOISE DITHERING',
+    title: 'LOW-LIGHT SPOTLIGHT CYCLORAMA',
+    hint: 'Look at the smooth spotlight gradient quantised to a few bits — OFF shows hard bands, ON dithers with runtime void-and-cluster blue noise (X-Ray: white vs blue noise patterns)',
+    accent: '#6366F1',
+  },
+  'msaa-fxaa-smaa': {
+    code: 'SCENE · ANTI-ALIASING',
+    title: 'CABLES & BLINDS STRESS TEST',
+    hint: 'Watch the diagonal cables & slats (and the 8× loupe) — OFF is a raw 1-sample staircase, ON runs edge-aware FXAA (X-Ray: live luminance edge mask)',
+    accent: '#6366F1',
+  },
+  'displacement-tessellation': {
+    code: 'SCENE · DISPLACEMENT',
+    title: 'CRAG SPHERE & CARVED SLAB',
+    hint: 'Orbit so the grazing light skims the silhouette — OFF fakes bumps with a normal map, ON truly displaces vertices (X-Ray: displaced wireframe)',
+    accent: '#EC4899',
+  },
+  decals: {
+    code: 'SCENE · PROJECTED DECALS',
+    title: 'BATTLE-WORN STONE CORNER',
+    hint: 'Drag to orbit — ON wraps a crater, stencil and impact crack across pillars, steps and a corner (X-Ray: decal projection box volumes)',
+    accent: '#EC4899',
+  },
+  'foliage-translucency': {
+    code: 'SCENE · FOLIAGE TRANSLUCENCY',
+    title: 'BACKLIT GOLDEN CANOPY',
+    hint: 'Look toward the low sun — OFF turns leaves into dead olive cards, ON lets light pour through them (X-Ray: thickness & back-scatter mask)',
+    accent: '#22C55E',
+  },
 };
 
 const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
@@ -404,6 +435,11 @@ const SCENE_ORBIT: Record<string, { radius: number; targetY: number }> = {
   'aerial-perspective': { radius: 12, targetY: 3.0 },
   'volumetric-clouds': { radius: 8, targetY: 2.0 },
   'snow-dust-accumulation': { radius: 11.5, targetY: 2.4 },
+  'blue-noise-dithering': { radius: 9, targetY: 2.2 },
+  'msaa-fxaa-smaa': { radius: 8.5, targetY: 2.0 },
+  'displacement-tessellation': { radius: 9.5, targetY: 1.6 },
+  decals: { radius: 9, targetY: 1.6 },
+  'foliage-translucency': { radius: 7.5, targetY: 2.4 },
 };
 
 const FSQ_VERT = `
@@ -1585,6 +1621,417 @@ const SKY_GLSL = `
     return c;
   }
 `;
+
+// ───────────────────────── Wave 14 helpers (blue noise / AA / displacement / decals / foliage) ─────────────────────────
+
+/** Display transform used by manual post passes: exposure → ACES (Narkowicz fit) → sRGB encode. */
+const DISPLAY_GLSL = `
+  vec3 toDisplay(vec3 c, float ex) {
+    c = max(c * ex, 0.0);
+    vec3 t = clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
+    return mix(t * 12.92, 1.055 * pow(t, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, t));
+  }
+`;
+
+function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Real Void-and-Cluster blue noise (Ulichney 1993): returns per-pixel dither ranks in [0,1) for a
+ * tileable size×size texture. Energy field = wrapped Gaussian; ranks come from repeatedly removing the
+ * tightest cluster / filling the largest void.
+ */
+function makeBlueNoise(size = 64, sigma = 1.9): Float32Array {
+  const N = size * size;
+  const R = Math.ceil(sigma * 3);
+  const KW = 2 * R + 1;
+  const kernel = new Float32Array(KW * KW);
+  for (let dy = -R; dy <= R; dy++) {
+    for (let dx = -R; dx <= R; dx++) kernel[(dy + R) * KW + dx + R] = Math.exp(-(dx * dx + dy * dy) / (2 * sigma * sigma));
+  }
+  const energy = new Float32Array(N);
+  const bits = new Uint8Array(N);
+  const apply = (idx: number, sign: number) => {
+    const x = idx % size;
+    const y = (idx / size) | 0;
+    for (let dy = -R; dy <= R; dy++) {
+      const yy = (y + dy + size) % size;
+      for (let dx = -R; dx <= R; dx++) energy[yy * size + ((x + dx + size) % size)] += sign * kernel[(dy + R) * KW + dx + R];
+    }
+  };
+  const tightest = () => {
+    let best = -1;
+    let bv = -Infinity;
+    for (let i = 0; i < N; i++) if (bits[i] === 1 && energy[i] > bv) { bv = energy[i]; best = i; }
+    return best;
+  };
+  const largestVoid = () => {
+    let best = -1;
+    let bv = Infinity;
+    for (let i = 0; i < N; i++) if (bits[i] === 0 && energy[i] < bv) { bv = energy[i]; best = i; }
+    return best;
+  };
+
+  // Initial binary pattern (~10% ones), relaxed until the tightest cluster IS the largest void
+  const rnd = mulberry32(0xb10e);
+  const ones = Math.round(N * 0.1);
+  for (let placed = 0; placed < ones; ) {
+    const i = Math.floor(rnd() * N);
+    if (bits[i] === 0) { bits[i] = 1; apply(i, 1); placed++; }
+  }
+  for (let guard = 0; guard < N; guard++) {
+    const c = tightest();
+    bits[c] = 0;
+    apply(c, -1);
+    const v = largestVoid();
+    bits[v] = 1;
+    apply(v, 1);
+    if (v === c) break;
+  }
+  const initBits = bits.slice();
+  const initEnergy = energy.slice();
+  const rank = new Float32Array(N);
+
+  // Phase 1: strip ones from the tightest cluster, ranks ones-1 … 0
+  for (let r = ones - 1; r >= 0; r--) {
+    const c = tightest();
+    bits[c] = 0;
+    apply(c, -1);
+    rank[c] = r;
+  }
+  // Phase 2/3: restore, then fill the largest voids, ranks ones … N-1
+  bits.set(initBits);
+  energy.set(initEnergy);
+  for (let r = ones; r < N; r++) {
+    const v = largestVoid();
+    bits[v] = 1;
+    apply(v, 1);
+    rank[v] = r;
+  }
+  for (let i = 0; i < N; i++) rank[i] /= N;
+  return rank;
+}
+
+function makeScalarTexture(values: Float32Array, size: number): THREE.DataTexture {
+  const tex = new THREE.DataTexture(values, size, size, THREE.RedFormat, THREE.FloatType);
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Simulates quantising a smooth ramp and returns the RMS *low-frequency* (4×4 box-blurred) error as % of full range. */
+function measureBandingError(bits: number, strength: number, noise: Float32Array | null, nSize: number): number {
+  const W = 192;
+  const H = 32;
+  const levels = Math.pow(2, bits) - 1;
+  const err = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const ideal = (x / (W - 1)) * levels;
+      const n = noise ? (noise[(y % nSize) * nSize + (x % nSize)] - 0.5) * strength + 0.5 : 0.5;
+      err[y * W + x] = Math.floor(ideal + n) - ideal;
+    }
+  }
+  let sum = 0;
+  let cnt = 0;
+  for (let y = 0; y + 4 <= H; y += 4) {
+    for (let x = 0; x + 4 <= W; x += 1) {
+      let a = 0;
+      for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) a += err[(y + j) * W + Math.min(W - 1, x + i)];
+      a /= 16;
+      sum += a * a;
+      cnt++;
+    }
+  }
+  return (Math.sqrt(sum / Math.max(1, cnt)) / levels) * 100;
+}
+
+// ── Displacement heightfields ──
+function pHash(ix: number, iy: number, seed: number): number {
+  let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 982451653)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+/** Value noise that wraps with integer period px/py (so the heightfield tiles around a sphere's seam). */
+function pNoise(x: number, y: number, px: number, py: number, seed: number): number {
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const fx = x - x0;
+  const fy = y - y0;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const w = (i: number, j: number) => pHash(((i % px) + px) % px, ((j % py) + py) % py, seed);
+  const a = w(x0, y0) + (w(x0 + 1, y0) - w(x0, y0)) * sx;
+  const b = w(x0, y0 + 1) + (w(x0 + 1, y0 + 1) - w(x0, y0 + 1)) * sx;
+  return a + (b - a) * sy;
+}
+
+function makeCragHeight(size: number, kind: 'rock' | 'slab'): Float32Array {
+  const h = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const v = y / size;
+      let amp = 0.55;
+      let sum = 0;
+      let norm = 0;
+      for (let o = 0; o < 5; o++) {
+        const f = 3 * Math.pow(2, o);
+        const n = pNoise(u * f, v * f, f, f, 11 + o * 7 + (kind === 'slab' ? 50 : 0));
+        const ridge = Math.pow(1 - Math.abs(2 * n - 1), 1.6);
+        sum += ridge * amp;
+        norm += amp;
+        amp *= 0.5;
+      }
+      let val = sum / norm;
+      if (kind === 'rock') {
+        // Poles collapse to a point — keep their height constant so the mesh doesn't tear
+        const pole = Math.min(1, v / 0.1) * Math.min(1, (1 - v) / 0.1);
+        val = 0.45 + (val - 0.45) * pole;
+      } else {
+        // Carved relief: recessed square panel + ring grooves + cross
+        const dx = Math.abs(u - 0.5);
+        const dy = Math.abs(v - 0.5);
+        const panel = 1 - Math.min(1, Math.max(0, (Math.max(dx, dy) - 0.33) / 0.025));
+        const r = Math.hypot(u - 0.5, v - 0.5);
+        const ring = Math.max(1 - Math.abs(r - 0.2) / 0.018, 1 - Math.abs(r - 0.1) / 0.018, 0);
+        const cross = Math.max(1 - Math.min(dx, dy) / 0.015, 0) * (Math.max(dx, dy) < 0.3 ? 1 : 0);
+        val = val * 0.55 + 0.35 - panel * 0.28 * (1 - 0.3 * val) - Math.max(ring, cross) * 0.32;
+      }
+      h[y * size + x] = Math.max(0, Math.min(1, val));
+    }
+  }
+  return h;
+}
+
+function heightToTextures(h: Float32Array, size: number, normalStrength: number) {
+  const hd = new Uint8Array(size * size * 4);
+  const nd = new Uint8Array(size * size * 4);
+  const at = (x: number, y: number) => h[Math.max(0, Math.min(size - 1, y)) * size + ((x + size) % size)];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const i = (y * size + x) * 4;
+      const v = Math.round(h[y * size + x] * 255);
+      hd[i] = hd[i + 1] = hd[i + 2] = v;
+      hd[i + 3] = 255;
+      const dx = (at(x + 1, y) - at(x - 1, y)) * normalStrength;
+      const dy = (at(x, y + 1) - at(x, y - 1)) * normalStrength;
+      const l = Math.hypot(dx, dy, 1);
+      nd[i] = Math.round((-dx / l * 0.5 + 0.5) * 255);
+      nd[i + 1] = Math.round((-dy / l * 0.5 + 0.5) * 255);
+      nd[i + 2] = Math.round((1 / l * 0.5 + 0.5) * 255);
+      nd[i + 3] = 255;
+    }
+  }
+  const mk = (data: Uint8Array) => {
+    const t = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+    t.wrapS = THREE.RepeatWrapping;
+    t.wrapT = THREE.ClampToEdgeWrapping;
+    t.minFilter = THREE.LinearFilter;
+    t.magFilter = THREE.LinearFilter;
+    t.generateMipmaps = false;
+    t.needsUpdate = true;
+    return t;
+  };
+  return { height: mk(hd), normal: mk(nd) };
+}
+
+// ── Decal textures (procedural canvases) ──
+function makeDecalTexture(kind: 'crater' | 'stencil' | 'crack'): THREE.CanvasTexture {
+  const S = 512;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const g = c.getContext('2d')!;
+  const rnd = mulberry32(kind === 'crater' ? 7 : kind === 'stencil' ? 21 : 33);
+  g.clearRect(0, 0, S, S);
+  if (kind === 'crater') {
+    // Soot halo
+    const halo = g.createRadialGradient(S / 2, S / 2, 10, S / 2, S / 2, S / 2);
+    halo.addColorStop(0, 'rgba(8,6,5,0.97)');
+    halo.addColorStop(0.45, 'rgba(14,10,8,0.88)');
+    halo.addColorStop(0.75, 'rgba(30,22,16,0.4)');
+    halo.addColorStop(1, 'rgba(30,22,16,0)');
+    g.fillStyle = halo;
+    g.beginPath();
+    for (let i = 0; i <= 90; i++) {
+      const a = (i / 90) * Math.PI * 2;
+      const r = S * 0.46 * (0.82 + rnd() * 0.18);
+      g.lineTo(S / 2 + Math.cos(a) * r, S / 2 + Math.sin(a) * r);
+    }
+    g.closePath();
+    g.fill();
+    // Radial blast streaks
+    for (let i = 0; i < 70; i++) {
+      const a = rnd() * Math.PI * 2;
+      const r0 = 40 + rnd() * 50;
+      const r1 = r0 + 60 + rnd() * 130;
+      g.strokeStyle = `rgba(5,4,3,${0.25 + rnd() * 0.35})`;
+      g.lineWidth = 1 + rnd() * 4;
+      g.beginPath();
+      g.moveTo(S / 2 + Math.cos(a) * r0, S / 2 + Math.sin(a) * r0);
+      g.lineTo(S / 2 + Math.cos(a) * r1, S / 2 + Math.sin(a) * r1);
+      g.stroke();
+    }
+    // Glowing ember rim
+    g.lineWidth = 7;
+    g.strokeStyle = 'rgba(255,110,30,0.65)';
+    g.beginPath();
+    for (let i = 0; i <= 80; i++) {
+      const a = (i / 80) * Math.PI * 2;
+      const r = 62 + rnd() * 14;
+      g.lineTo(S / 2 + Math.cos(a) * r, S / 2 + Math.sin(a) * r);
+    }
+    g.closePath();
+    g.stroke();
+    g.fillStyle = 'rgba(0,0,0,0.95)';
+    g.beginPath();
+    g.arc(S / 2, S / 2, 52, 0, Math.PI * 2);
+    g.fill();
+  } else if (kind === 'stencil') {
+    g.fillStyle = 'rgba(250,204,21,0.96)';
+    g.fillRect(52, 52, S - 104, 18);
+    g.fillRect(52, S - 70, S - 104, 18);
+    g.fillRect(52, 52, 18, S - 104);
+    g.fillRect(S - 70, 52, 18, S - 104);
+    // Chevrons
+    g.lineWidth = 26;
+    g.strokeStyle = 'rgba(250,204,21,0.96)';
+    for (let i = 0; i < 3; i++) {
+      g.beginPath();
+      g.moveTo(150, 250 - i * 56);
+      g.lineTo(S / 2, 190 - i * 56);
+      g.lineTo(S - 150, 250 - i * 56);
+      g.stroke();
+    }
+    g.fillStyle = 'rgba(250,204,21,0.96)';
+    g.font = 'bold 120px monospace';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText('A-07', S / 2, 372);
+    // Distress: erase random flecks so the paint looks chipped
+    g.globalCompositeOperation = 'destination-out';
+    for (let i = 0; i < 900; i++) {
+      g.fillStyle = `rgba(0,0,0,${0.4 + rnd() * 0.6})`;
+      g.beginPath();
+      g.arc(rnd() * S, rnd() * S, 1 + rnd() * 4, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.globalCompositeOperation = 'source-over';
+  } else {
+    const branch = (x: number, y: number, a: number, len: number, w: number, depth: number) => {
+      if (depth > 5 || len < 8) return;
+      const segs = 5;
+      let px = x;
+      let py = y;
+      for (let s = 0; s < segs; s++) {
+        a += (rnd() - 0.5) * 0.7;
+        const nx = px + Math.cos(a) * (len / segs);
+        const ny = py + Math.sin(a) * (len / segs);
+        g.strokeStyle = 'rgba(235,235,240,0.35)';
+        g.lineWidth = w + 3;
+        g.beginPath(); g.moveTo(px, py); g.lineTo(nx, ny); g.stroke();
+        g.strokeStyle = 'rgba(8,8,12,0.95)';
+        g.lineWidth = w;
+        g.beginPath(); g.moveTo(px, py); g.lineTo(nx, ny); g.stroke();
+        px = nx; py = ny;
+        if (rnd() < 0.35) branch(px, py, a + (rnd() < 0.5 ? -1 : 1) * (0.5 + rnd() * 0.7), len * 0.55, w * 0.65, depth + 1);
+      }
+      branch(px, py, a, len * 0.5, w * 0.6, depth + 1);
+    };
+    const n = 11;
+    for (let i = 0; i < n; i++) branch(S / 2, S / 2, (i / n) * Math.PI * 2 + rnd() * 0.3, 120 + rnd() * 90, 9, 0);
+    g.fillStyle = 'rgba(10,10,14,0.92)';
+    g.beginPath();
+    for (let i = 0; i <= 14; i++) {
+      const a = (i / 14) * Math.PI * 2;
+      const r = 22 + rnd() * 18;
+      g.lineTo(S / 2 + Math.cos(a) * r, S / 2 + Math.sin(a) * r);
+    }
+    g.closePath();
+    g.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+// ── Foliage geometry ──
+interface LeafSpec {
+  base: THREE.Vector3;
+  dir: THREE.Vector3;
+  up: THREE.Vector3;
+  len: number;
+  width: number;
+  curl: number;
+  seed: number;
+  occ: number;
+}
+
+function buildLeafGeometry(specs: LeafSpec[], segU: number, segV: number): THREE.BufferGeometry {
+  const vertsPer = (segU + 1) * (segV + 1);
+  const pos = new Float32Array(specs.length * vertsPer * 3);
+  const uv = new Float32Array(specs.length * vertsPer * 2);
+  const vr = new Float32Array(specs.length * vertsPer * 2);
+  const idx: number[] = [];
+  const f = new THREE.Vector3();
+  const s = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  specs.forEach((sp, li) => {
+    f.copy(sp.dir).normalize();
+    s.crossVectors(f, sp.up);
+    if (s.lengthSq() < 1e-6) s.set(1, 0, 0);
+    s.normalize();
+    n.crossVectors(s, f).normalize();
+    const o = li * vertsPer;
+    for (let j = 0; j <= segV; j++) {
+      for (let i = 0; i <= segU; i++) {
+        const u = i / segU;
+        const v = j / segV;
+        const side = (u - 0.5) * sp.width;
+        const arch = -sp.curl * sp.len * v * v;
+        const cup = side * side * 0.9;
+        const k = o + j * (segU + 1) + i;
+        pos[k * 3] = sp.base.x + f.x * v * sp.len + s.x * side + n.x * (arch + cup);
+        pos[k * 3 + 1] = sp.base.y + f.y * v * sp.len + s.y * side + n.y * (arch + cup);
+        pos[k * 3 + 2] = sp.base.z + f.z * v * sp.len + s.z * side + n.z * (arch + cup);
+        uv[k * 2] = u;
+        uv[k * 2 + 1] = v;
+        vr[k * 2] = sp.seed;
+        vr[k * 2 + 1] = sp.occ;
+      }
+    }
+    for (let j = 0; j < segV; j++) {
+      for (let i = 0; i < segU; i++) {
+        const a = o + j * (segU + 1) + i;
+        const b = a + 1;
+        const c = a + segU + 1;
+        const d = c + 1;
+        idx.push(a, b, c, b, d, c);
+      }
+    }
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setAttribute('aVar', new THREE.BufferAttribute(vr, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
 
 export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
   conceptId,
@@ -14394,6 +14841,1010 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
         const accUp = thr + (1 - thr) * 0.5;
         const upDot = Math.pow(accUp, 1 / sharp);
         return `Accumulation ${(amount * 100).toFixed(0)}% · Covered Surface ${coveredPct.toFixed(0)}% · Up-Dot Threshold N·Up ≥ ${upDot.toFixed(2)}`;
+      };
+    } else if (conceptId === 'blue-noise-dithering') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x020203);
+      floorGrid.visible = false;
+      hemi.visible = false;
+      keyLight.visible = false;
+      autoOrbit = false;
+      orbit.theta = Math.PI / 2;
+      orbit.phi = 1.3;
+      scene.add(new THREE.AmbientLight(0xffffff, 0.015));
+
+      // Studio cyclorama: floor sweeping into a concave cove and wall (one smooth surface = ideal banding test)
+      const cyc = (() => {
+        const W = 34;
+        const z0 = -1.5;
+        const Rc = 5;
+        const prof: Array<[number, number, number, number]> = []; // z, y, nz, ny
+        prof.push([14, 0, 0, 1], [z0, 0, 0, 1]);
+        for (let i = 1; i <= 28; i++) {
+          const t = (i / 28) * (Math.PI / 2);
+          prof.push([z0 - Rc * Math.sin(t), Rc - Rc * Math.cos(t), Math.sin(t), Math.cos(t)]);
+        }
+        prof.push([z0 - Rc, 18, 1, 0]);
+        const pos: number[] = [];
+        const nor: number[] = [];
+        const idx: number[] = [];
+        prof.forEach(([z, y, nz, ny]) => {
+          pos.push(-W / 2, y, z, W / 2, y, z);
+          nor.push(0, ny, nz, 0, ny, nz);
+        });
+        for (let k = 0; k < prof.length - 1; k++) {
+          const a = k * 2;
+          idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+        geo.setIndex(idx);
+        return geo;
+      })();
+      const cycMesh = new THREE.Mesh(cyc, new THREE.MeshStandardMaterial({ color: 0xb9b9c4, roughness: 1, metalness: 0 }));
+      cycMesh.receiveShadow = true;
+      scene.add(cycMesh);
+
+      const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.05, 0.5, 48), new THREE.MeshStandardMaterial({ color: 0x9a9aa6, roughness: 0.6 }));
+      ped.position.set(0, 0.25, 0.5);
+      ped.castShadow = true;
+      ped.receiveShadow = true;
+      scene.add(ped);
+      const orbMesh = new THREE.Mesh(new THREE.SphereGeometry(0.95, 64, 48), new THREE.MeshStandardMaterial({ color: 0xd8d8e2, roughness: 0.45 }));
+      orbMesh.position.set(0, 1.45, 0.5);
+      orbMesh.castShadow = true;
+      orbMesh.receiveShadow = true;
+      scene.add(orbMesh);
+
+      const spot = new THREE.SpotLight(0xfff0e0, 520, 0, 0.5, 1.0, 2);
+      spot.position.set(3.2, 9.5, 7);
+      spot.target.position.set(0, 2.4, -3.5);
+      spot.castShadow = true;
+      spot.shadow.mapSize.set(1024, 1024);
+      spot.shadow.bias = -0.0004;
+      spot.shadow.camera.near = 3;
+      spot.shadow.camera.far = 30;
+      scene.add(spot, spot.target);
+
+      // Runtime-generated blue noise (void-and-cluster) vs white noise, as float threshold textures
+      const NS = 64;
+      const blueVals = makeBlueNoise(NS);
+      const whiteRnd = mulberry32(0x5eed);
+      const whiteVals = new Float32Array(NS * NS).map(() => whiteRnd());
+      const blueTex = makeScalarTexture(blueVals, NS);
+      const whiteTex = makeScalarTexture(whiteVals, NS);
+
+      const fsq = createFullscreenPass(renderer);
+      const sceneRT = makePostRT(2, 2, { samples: 4, depth: true });
+      const compMat = makePostMaterial(
+        {
+          tScene: { value: sceneRT.texture },
+          tBlue: { value: blueTex },
+          tWhite: { value: whiteTex },
+          uBits: { value: 4 },
+          uStrength: { value: 1 },
+          uOn: { value: 1 },
+          uXray: { value: 0 },
+          uExposure: { value: 1.15 },
+        },
+        `
+          uniform sampler2D tScene, tBlue, tWhite;
+          uniform float uBits, uStrength, uOn, uXray, uExposure;
+          varying vec2 vUv;
+          ${DISPLAY_GLSL}
+          void main() {
+            vec2 fc = gl_FragCoord.xy;
+            vec3 col = toDisplay(texture2D(tScene, vUv).rgb, uExposure);
+            float levels = exp2(uBits) - 1.0;
+            float nb = texture2D(tBlue, fc / 64.0).r;
+            float thr = (nb - 0.5) * uStrength + 0.5;
+            vec3 v = col * levels;
+            vec3 q = (uOn > 0.5) ? floor(v + thr) / levels : floor(v + 0.5) / levels;
+            vec3 outc = clamp(q, 0.0, 1.0);
+            if (uXray > 0.5) {
+              // Left: white-noise threshold map (clumps + voids). Right: blue-noise threshold map. 3× magnified.
+              vec2 mu = fc / (64.0 * 3.0);
+              float w = texture2D(tWhite, mu).r;
+              float b = texture2D(tBlue, mu).r;
+              float nv = vUv.x < 0.5 ? w : b;
+              outc = vec3(nv);
+              float divider = 1.0 - smoothstep(0.0, 0.004, abs(vUv.x - 0.5));
+              outc = mix(outc, vec3(0.13, 0.83, 0.93), divider);
+            }
+            gl_FragColor = vec4(outc, 1.0);
+          }
+        `
+      );
+
+      resizePost = (pw, ph) => sceneRT.setSize(pw, ph);
+      placeCamera = () => {
+        orbit.theta = Math.max(Math.PI / 2 - 0.7, Math.min(Math.PI / 2 + 0.7, orbit.theta));
+        camera.position.set(
+          Math.sin(orbit.phi) * Math.cos(orbit.theta) * orbit.radius,
+          Math.cos(orbit.phi) * orbit.radius + orbit.targetY,
+          Math.sin(orbit.phi) * Math.sin(orbit.theta) * orbit.radius
+        );
+        camera.lookAt(0, orbit.targetY, 0);
+      };
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        compMat.uniforms.uBits.value = Math.round(p.bits ?? 4);
+        compMat.uniforms.uStrength.value = p.strength ?? 1;
+        compMat.uniforms.uOn.value = on ? 1 : 0;
+        compMat.uniforms.uXray.value = xOn ? 1 : 0;
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        fsq.run(compMat, null);
+      };
+
+      // X-Ray pattern labels
+      overlayScene = new THREE.Scene();
+      const tagW = makeTagSprite('WHITE NOISE', '#94a3b8');
+      const tagB = makeTagSprite('BLUE NOISE', '#22d3ee');
+      for (const t of [tagW, tagB]) {
+        t.scale.set(0.8, 0.8 * (72 / 256), 1);
+        t.visible = false;
+        overlayScene.add(t);
+      }
+      layoutOverlay = (aspect) => {
+        tagW.position.set(-aspect / 2, 0.82, 0);
+        tagB.position.set(aspect / 2, 0.82, 0);
+      };
+
+      let lastKey = '';
+      let bandErr = 0;
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const bits = Math.round(p.bits ?? 4);
+        const strength = p.strength ?? 1;
+        tagW.visible = xOn;
+        tagB.visible = xOn;
+        const dithering = on && strength > 0.001;
+        const key = `${bits}|${strength}|${dithering}`;
+        if (key !== lastKey) {
+          lastKey = key;
+          bandErr = measureBandingError(bits, strength, dithering ? blueVals : null, NS);
+        }
+        orbMesh.rotation.y = t * 0.2;
+        const spectrum = dithering ? 'BLUE NOISE' : 'BANDED';
+        return `Bit Depth ${bits} (${Math.pow(2, bits)} levels) · Noise Spectrum ${spectrum} · Banding Error ${bandErr.toFixed(2)}%`;
+      };
+      disposePost = () => {
+        sceneRT.dispose();
+        compMat.dispose();
+        blueTex.dispose();
+        whiteTex.dispose();
+        fsq.dispose();
+      };
+    } else if (conceptId === 'msaa-fxaa-smaa') {
+      scene.background = new THREE.Color(0x000000);
+      floorGrid.visible = false;
+      hemi.intensity = 0.25;
+      keyLight.intensity = 2.4;
+      autoOrbit = false;
+      orbit.theta = Math.PI / 2;
+      orbit.phi = 1.35;
+
+      const whiteMat = new THREE.MeshBasicMaterial({ color: new THREE.Color().setScalar(2.4) });
+      const metalMat = new THREE.MeshStandardMaterial({ color: 0xe6ebf5, metalness: 1, roughness: 0.22, envMapIntensity: 1.6 });
+
+      const cable = (a: THREE.Vector3, b: THREE.Vector3, r: number, mat: THREE.Material) => {
+        const dir = new THREE.Vector3().subVectors(b, a);
+        const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, dir.length(), 6, 1), mat);
+        m.position.copy(a).addScaledVector(dir, 0.5);
+        m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+        scene.add(m);
+        return m;
+      };
+
+      // Fan of thin diagonal metallic cables (shallow slopes = worst staircases)
+      const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+      for (let i = 0; i < 11; i++) {
+        const k = i / 10;
+        cable(V3(-3.4 + k * 1.2, 4.6, -0.8 + (i % 3) * 0.4), V3(3.2 - k * 0.8, 0.05 + (i % 4) * 0.12, 0.6 - (i % 3) * 0.5), 0.011 + (i % 3) * 0.004, metalMat);
+      }
+      const loupeCable = cable(V3(-3.6, 3.7, -0.4), V3(3.6, 0.9, 0.6), 0.012, metalMat); // its midpoint is the loupe target
+      const loupeWorld = loupeCable.position.clone();
+
+      // Slatted blinds (left)
+      const blinds = new THREE.Group();
+      const slatGeo = new THREE.BoxGeometry(2.6, 0.03, 0.28);
+      for (let i = 0; i < 20; i++) {
+        const sl = new THREE.Mesh(slatGeo, whiteMat);
+        sl.position.set(0, i * 0.2, 0);
+        sl.rotation.x = -0.55;
+        blinds.add(sl);
+      }
+      blinds.position.set(-3.9, 0.1, -1.2);
+      blinds.rotation.y = 0.5;
+      scene.add(blinds);
+
+      // Geometric white-on-black wire shapes
+      const lineMat = new THREE.LineBasicMaterial({ color: new THREE.Color().setScalar(2.4) });
+      const ico = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(1.2, 1)), lineMat);
+      ico.position.set(2.2, 2.3, -0.8);
+      scene.add(ico);
+      const frameMesh = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(2.2, 2.2, 2.2)), lineMat);
+      frameMesh.position.set(-0.2, 1.1, 1.6);
+      scene.add(frameMesh);
+      const thinRing = new THREE.Mesh(new THREE.TorusGeometry(1.5, 0.014, 6, 120), whiteMat);
+      thinRing.position.set(0.6, 2.6, -2.2);
+      scene.add(thinRing);
+      const thinRing2 = new THREE.Mesh(new THREE.TorusGeometry(0.9, 0.012, 6, 96), whiteMat);
+      thinRing2.position.set(0.6, 2.6, -2.2);
+      thinRing2.rotation.x = 1.1;
+      scene.add(thinRing2);
+      // Radiating hairlines on the back wall plane
+      const hairGeo = new THREE.CylinderGeometry(0.01, 0.01, 6, 4);
+      for (let i = 0; i < 16; i++) {
+        const h = new THREE.Mesh(hairGeo, whiteMat);
+        h.position.set(3.8, 2.4, -2.8);
+        h.rotation.z = (i / 16) * Math.PI;
+        scene.add(h);
+      }
+
+      const fsq = createFullscreenPass(renderer);
+      const sceneRT = makePostRT(2, 2, { samples: 0, depth: true }); // raw 1-sample render: no MSAA
+      const ldrRT = makePostRT(2, 2);
+      const STAT_W = 64;
+      const STAT_H = 36;
+      const statRT = new THREE.WebGLRenderTarget(STAT_W, STAT_H, { type: THREE.UnsignedByteType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false });
+      const statBuf = new Uint8Array(STAT_W * STAT_H * 4);
+
+      const toLdrMat = makePostMaterial(
+        { tScene: { value: sceneRT.texture }, uExposure: { value: 1.15 } },
+        `
+          uniform sampler2D tScene;
+          uniform float uExposure;
+          varying vec2 vUv;
+          ${DISPLAY_GLSL}
+          void main() { gl_FragColor = vec4(toDisplay(texture2D(tScene, vUv).rgb, uExposure), 1.0); }
+        `
+      );
+
+      const EDGE_GLSL = `
+        uniform sampler2D tLdr;
+        uniform vec2 uTexel;
+        uniform float uThreshold, uSubpix;
+        float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+        float lumaAt(vec2 uv) { return luma(texture2D(tLdr, uv).rgb); }
+        // returns true when this pixel is a contrast edge FXAA will process
+        bool isEdge(vec2 uv) {
+          float lM = lumaAt(uv);
+          float lN = lumaAt(uv + vec2(0.0, uTexel.y)), lS = lumaAt(uv - vec2(0.0, uTexel.y));
+          float lE = lumaAt(uv + vec2(uTexel.x, 0.0)), lW = lumaAt(uv - vec2(uTexel.x, 0.0));
+          float mx = max(lM, max(max(lN, lS), max(lE, lW)));
+          float mn = min(lM, min(min(lN, lS), min(lE, lW)));
+          return (mx - mn) >= max(0.0312, mx * uThreshold);
+        }
+        // Edge-aware FXAA: detect edge → classify horizontal/vertical → walk edge ends → sub-pixel offset blend
+        vec4 fxaa(vec2 uv) {
+          vec3 rgbM = texture2D(tLdr, uv).rgb;
+          float lM = luma(rgbM);
+          float lN = lumaAt(uv + vec2(0.0, uTexel.y)), lS = lumaAt(uv - vec2(0.0, uTexel.y));
+          float lE = lumaAt(uv + vec2(uTexel.x, 0.0)), lW = lumaAt(uv - vec2(uTexel.x, 0.0));
+          float mx = max(lM, max(max(lN, lS), max(lE, lW)));
+          float mn = min(lM, min(min(lN, lS), min(lE, lW)));
+          float range = mx - mn;
+          if (range < max(0.0312, mx * uThreshold)) return vec4(rgbM, 0.0);
+          float lNW = lumaAt(uv + vec2(-uTexel.x, uTexel.y)), lNE = lumaAt(uv + vec2(uTexel.x, uTexel.y));
+          float lSW = lumaAt(uv + vec2(-uTexel.x, -uTexel.y)), lSE = lumaAt(uv + vec2(uTexel.x, -uTexel.y));
+          float lL = (lN + lS + lE + lW) * 0.25;
+          float blendL = max(0.0, abs(lL - lM) / range - 0.25) * (1.0 / 0.75);
+          blendL = min(uSubpix, blendL);
+          // Horizontal vs vertical edge (second-derivative magnitudes)
+          float eH = abs(lNW + lSW - 2.0 * lW) + 2.0 * abs(lN + lS - 2.0 * lM) + abs(lNE + lSE - 2.0 * lE);
+          float eV = abs(lNW + lNE - 2.0 * lN) + 2.0 * abs(lW + lE - 2.0 * lM) + abs(lSW + lSE - 2.0 * lS);
+          bool horz = eH >= eV;
+          float l1 = horz ? lS : lW;
+          float l2 = horz ? lN : lE;
+          float g1 = l1 - lM, g2 = l2 - lM;
+          bool steep1 = abs(g1) >= abs(g2);
+          float gradScaled = 0.25 * max(abs(g1), abs(g2));
+          float lAvg = 0.5 * ((steep1 ? l1 : l2) + lM);
+          float stepLen = horz ? uTexel.y : uTexel.x;
+          float stepL = steep1 ? -stepLen : stepLen;
+          vec2 uvE = uv;
+          if (horz) uvE.y += stepL * 0.5; else uvE.x += stepL * 0.5;
+          vec2 off = horz ? vec2(uTexel.x, 0.0) : vec2(0.0, uTexel.y);
+          vec2 p1 = uvE - off;
+          vec2 p2 = uvE + off;
+          float e1 = lumaAt(p1) - lAvg;
+          float e2 = lumaAt(p2) - lAvg;
+          bool d1 = abs(e1) >= gradScaled;
+          bool d2 = abs(e2) >= gradScaled;
+          for (int i = 0; i < 14; i++) {
+            if (d1 && d2) break;
+            if (!d1) { p1 -= off; e1 = lumaAt(p1) - lAvg; d1 = abs(e1) >= gradScaled; }
+            if (!d2) { p2 += off; e2 = lumaAt(p2) - lAvg; d2 = abs(e2) >= gradScaled; }
+          }
+          float dst1 = horz ? (uv.x - p1.x) : (uv.y - p1.y);
+          float dst2 = horz ? (p2.x - uv.x) : (p2.y - uv.y);
+          bool dir1 = dst1 < dst2;
+          float dstMin = min(dst1, dst2);
+          float spanLen = max(dst1 + dst2, 1e-6);
+          float pixOff = 0.5 - dstMin / spanLen;
+          bool mSmaller = lM < lAvg;
+          bool good = dir1 ? ((e1 < 0.0) != mSmaller) : ((e2 < 0.0) != mSmaller);
+          float pOff = max(good ? pixOff : 0.0, blendL);
+          vec2 fuv = uv;
+          if (horz) fuv.y += pOff * stepL; else fuv.x += pOff * stepL;
+          return vec4(texture2D(tLdr, fuv).rgb, 1.0);
+        }
+      `;
+
+      const statMat = makePostMaterial(
+        { tLdr: { value: ldrRT.texture }, uTexel: { value: new THREE.Vector2() }, uThreshold: { value: 0.08 }, uSubpix: { value: 0.85 } },
+        `
+          ${EDGE_GLSL}
+          varying vec2 vUv;
+          void main() {
+            vec2 cell = vec2(1.0 / ${STAT_W}.0, 1.0 / ${STAT_H}.0);
+            vec2 o = (floor(vUv / cell)) * cell;
+            float acc = 0.0;
+            for (int j = 0; j < 12; j++) {
+              for (int i = 0; i < 12; i++) {
+                vec2 uv = o + cell * (vec2(float(i), float(j)) + 0.5) / 12.0;
+                acc += isEdge(uv) ? 1.0 : 0.0;
+              }
+            }
+            gl_FragColor = vec4(acc / 144.0, 0.0, 0.0, 1.0);
+          }
+        `
+      );
+
+      const compMat = makePostMaterial(
+        {
+          tLdr: { value: ldrRT.texture },
+          uTexel: { value: new THREE.Vector2() },
+          uRes: { value: new THREE.Vector2(2, 2) },
+          uThreshold: { value: 0.08 },
+          uSubpix: { value: 0.85 },
+          uOn: { value: 1 },
+          uXray: { value: 0 },
+          uLoupe: { value: new THREE.Vector2(0.5, 0.5) },
+        },
+        `
+          ${EDGE_GLSL}
+          uniform vec2 uRes, uLoupe;
+          uniform float uOn, uXray;
+          varying vec2 vUv;
+          vec3 shade(vec2 uv) {
+            vec4 f = uOn > 0.5 ? fxaa(uv) : vec4(texture2D(tLdr, uv).rgb, isEdge(uv) ? 1.0 : 0.0);
+            vec3 c = f.rgb;
+            if (uXray > 0.5) {
+              float l = luma(texture2D(tLdr, uv).rgb);
+              c = mix(vec3(l * 0.22), vec3(0.13, 0.9, 1.0), f.a);
+            }
+            return c;
+          }
+          void main() {
+            vec3 c = shade(vUv);
+            // Zoom loupe inset: 12 source pixels magnified, nearest-neighbour, bottom-right
+            float sz = 0.3 * uRes.y;
+            float mg = 0.04 * uRes.y;
+            vec2 lo = vec2(uRes.x - mg - sz, mg);
+            vec2 lp = (gl_FragCoord.xy - lo) / sz;
+            if (lp.x >= 0.0 && lp.x <= 1.0 && lp.y >= 0.0 && lp.y <= 1.0) {
+              vec2 tx = floor(uLoupe * uRes + (lp - 0.5) * 12.0) + 0.5;
+              c = shade(tx / uRes);
+              float bw = 3.0 / sz;
+              if (lp.x < bw || lp.x > 1.0 - bw || lp.y < bw || lp.y > 1.0 - bw) c = vec3(0.39, 0.40, 0.95);
+            }
+            gl_FragColor = vec4(c, 1.0);
+          }
+        `
+      );
+
+      resizePost = (pw, ph) => {
+        sceneRT.setSize(pw, ph);
+        ldrRT.setSize(pw, ph);
+        compMat.uniforms.uTexel.value.set(1 / pw, 1 / ph);
+        statMat.uniforms.uTexel.value.set(1 / pw, 1 / ph);
+        compMat.uniforms.uRes.value.set(pw, ph);
+      };
+
+      let edgePct = 0;
+      let statFrame = 0;
+      const loupeNdc = new THREE.Vector3();
+      let tNow = 0;
+      placeCamera = () => {
+        const th = orbit.theta + Math.sin(tNow * 0.35) * 0.32;
+        camera.position.set(
+          Math.sin(orbit.phi) * Math.cos(th) * orbit.radius,
+          Math.cos(orbit.phi) * orbit.radius + orbit.targetY,
+          Math.sin(orbit.phi) * Math.sin(th) * orbit.radius
+        );
+        camera.lookAt(0, orbit.targetY, 0);
+      };
+      renderFrame = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const thr = p.threshold ?? 0.08;
+        const sub = p.subpixel ?? 0.85;
+        for (const m of [compMat, statMat]) {
+          m.uniforms.uThreshold.value = thr;
+          m.uniforms.uSubpix.value = sub;
+        }
+        compMat.uniforms.uOn.value = on ? 1 : 0;
+        compMat.uniforms.uXray.value = xOn ? 1 : 0;
+        camera.updateMatrixWorld();
+        loupeNdc.copy(loupeWorld).project(camera);
+        compMat.uniforms.uLoupe.value.set(loupeNdc.x * 0.5 + 0.5, loupeNdc.y * 0.5 + 0.5);
+
+        renderer.setRenderTarget(sceneRT);
+        renderer.clear();
+        renderer.render(scene, camera);
+        renderer.setRenderTarget(null);
+        fsq.run(toLdrMat, ldrRT);
+        if (statFrame++ % 20 === 0) {
+          fsq.run(statMat, statRT);
+          renderer.readRenderTargetPixels(statRT, 0, 0, STAT_W, STAT_H, statBuf);
+          let s = 0;
+          for (let i = 0; i < STAT_W * STAT_H; i++) s += statBuf[i * 4];
+          edgePct = (s / (STAT_W * STAT_H * 255)) * 100;
+        }
+        fsq.run(compMat, null);
+      };
+      updateScene = (t) => {
+        const { enabled: on, params: p } = propsRef.current;
+        tNow = t;
+        ico.rotation.y = t * 0.25;
+        ico.rotation.x = t * 0.12;
+        frameMesh.rotation.y = -t * 0.18;
+        thinRing.rotation.y = t * 0.2;
+        const sub = p.subpixel ?? 0.85;
+        return `Mode ${on ? 'FXAA / EDGE AA' : 'RAW ALIASED'} · Edge Pixels ${edgePct.toFixed(1)}% · Subpixel Blend ${on ? sub.toFixed(2) : '—'}`;
+      };
+      disposePost = () => {
+        [sceneRT, ldrRT, statRT].forEach((rt) => rt.dispose());
+        [toLdrMat, statMat, compMat].forEach((m) => m.dispose());
+        fsq.dispose();
+      };
+    } else if (conceptId === 'displacement-tessellation') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.background = new THREE.Color(0x07080c);
+      floorGrid.visible = false;
+      hemi.intensity = 0.3;
+      keyLight.visible = false;
+
+      const HS = 256;
+      const rockTex = heightToTextures(makeCragHeight(HS, 'rock'), HS, 14);
+      const slabTex = heightToTextures(makeCragHeight(HS, 'slab'), HS, 14);
+
+      const makeMat = (color: number, tex: { height: THREE.DataTexture; normal: THREE.DataTexture }, side: THREE.Side) =>
+        new THREE.MeshStandardMaterial({
+          color,
+          roughness: 0.95,
+          metalness: 0.02,
+          envMapIntensity: 0.15,
+          normalMap: tex.normal,
+          normalScale: new THREE.Vector2(1.2, 1.2),
+          displacementMap: tex.height,
+          displacementScale: 0.25,
+          displacementBias: -0.125,
+          side,
+        });
+      const rockMat = makeMat(0x8d8579, rockTex, THREE.FrontSide);
+      const slabMat = makeMat(0xa09c96, slabTex, THREE.DoubleSide);
+      const wireOf = (tex: { height: THREE.DataTexture }) =>
+        new THREE.MeshStandardMaterial({
+          color: 0x000000,
+          emissive: 0x22d3ee,
+          emissiveIntensity: 1.6,
+          wireframe: true,
+          displacementMap: tex.height,
+          displacementScale: 0.25,
+          displacementBias: -0.125,
+          side: THREE.DoubleSide,
+        });
+      const rockWireMat = wireOf(rockTex);
+      const slabWireMat = wireOf(slabTex);
+
+      const SPH = [[28, 18], [80, 56], [200, 128]];
+      const PLN = [14, 56, 160];
+      const rockMesh = new THREE.Mesh(new THREE.SphereGeometry(1.55, 8, 6), rockMat);
+      rockMesh.position.set(-2.4, 1.75, 0);
+      rockMesh.castShadow = true;
+      rockMesh.receiveShadow = true;
+      const slabMesh = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.4, 4, 4), slabMat);
+      slabMesh.position.set(2.5, 1.85, 0.3);
+      slabMesh.rotation.y = -0.4;
+      slabMesh.castShadow = true;
+      slabMesh.receiveShadow = true;
+      const rockWire = new THREE.Mesh(rockMesh.geometry, rockWireMat);
+      const slabWire = new THREE.Mesh(slabMesh.geometry, slabWireMat);
+      rockWire.visible = false;
+      slabWire.visible = false;
+      rockMesh.add(rockWire);
+      slabMesh.add(slabWire);
+      scene.add(rockMesh, slabMesh);
+
+      const slabBlock = new THREE.Mesh(new THREE.BoxGeometry(3.6, 3.6, 0.5), new THREE.MeshStandardMaterial({ color: 0x2a2825, roughness: 1 }));
+      slabBlock.position.set(0, 0, -0.56);
+      slabBlock.castShadow = true;
+      slabBlock.receiveShadow = true;
+      slabMesh.add(slabBlock);
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(7.5, 7.5, 0.3, 64), new THREE.MeshStandardMaterial({ color: 0x1b1a1c, roughness: 0.9 }));
+      plate.position.y = -0.15;
+      plate.receiveShadow = true;
+      scene.add(plate);
+      const stand = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.8, 0.5), new THREE.MeshStandardMaterial({ color: 0x2a2825, roughness: 1 }));
+      stand.position.set(2.5, 0.2, 0.0);
+      stand.castShadow = true;
+      scene.add(stand);
+
+      // Low grazing key spotlight skims every ridge → silhouette + self-shadow unmistakable
+      const spot = new THREE.SpotLight(0xffe3c0, 900, 0, 0.62, 0.35, 2);
+      spot.position.set(-9.5, 2.4, 4.5);
+      spot.target.position.set(0, 1.7, 0);
+      spot.castShadow = true;
+      spot.shadow.mapSize.set(2048, 2048);
+      spot.shadow.bias = -0.0004;
+      spot.shadow.normalBias = 0.02;
+      spot.shadow.camera.near = 4;
+      spot.shadow.camera.far = 30;
+      scene.add(spot, spot.target);
+      const rim = new THREE.DirectionalLight(0x6b8cff, 0.5);
+      rim.position.set(6, 5, -8);
+      scene.add(rim);
+
+      let curLevel = -1;
+      let sphVerts = 0;
+      let plnVerts = 0;
+      const setLevel = (lv: number) => {
+        if (lv === curLevel) return;
+        curLevel = lv;
+        const oldS = rockMesh.geometry;
+        const oldP = slabMesh.geometry;
+        const sg = new THREE.SphereGeometry(1.55, SPH[lv][0], SPH[lv][1]);
+        const pg = new THREE.PlaneGeometry(3.4, 3.4, PLN[lv], PLN[lv]);
+        rockMesh.geometry = sg;
+        rockWire.geometry = sg;
+        slabMesh.geometry = pg;
+        slabWire.geometry = pg;
+        oldS.dispose();
+        oldP.dispose();
+        sphVerts = sg.attributes.position.count;
+        plnVerts = pg.attributes.position.count;
+      };
+
+      updateScene = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const lv = Math.max(0, Math.min(2, Math.round(p.subdiv ?? 2)));
+        setLevel(lv);
+        const h = on ? p.height ?? 0.25 : 0;
+        for (const m of [rockMat, slabMat, rockWireMat, slabWireMat]) {
+          m.displacementScale = h;
+          m.displacementBias = -h * 0.5;
+        }
+        rockWire.visible = xOn;
+        slabWire.visible = xOn;
+        const verts = on && h > 0.001 ? sphVerts + plnVerts : 0;
+        return `Displaced Vertices ${verts.toLocaleString()} · Height Scale ${h.toFixed(2)} m · Silhouette ${on && h > 0.001 ? 'TRUE 3D' : 'FLAT'}`;
+      };
+    } else if (conceptId === 'decals') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      scene.background = new THREE.Color(0x0a0b10);
+      floorGrid.visible = false;
+      hemi.intensity = 0.55;
+      keyLight.intensity = 2.6;
+      keyLight.color.set(0xffe9cf);
+      keyLight.position.set(6, 9, 6);
+      keyLight.shadow.mapSize.set(2048, 2048);
+
+      const stoneMat = new THREE.MeshStandardMaterial({ color: 0x8e8a84, roughness: 0.92, metalness: 0.02, envMapIntensity: 0.4 });
+      const wallMat = new THREE.MeshStandardMaterial({ color: 0x6f6d6b, roughness: 0.95, metalness: 0.02, envMapIntensity: 0.3 });
+      const plateMat = new THREE.MeshStandardMaterial({ color: 0x474b53, roughness: 0.55, metalness: 0.45, envMapIntensity: 0.8 });
+      const targets: THREE.Mesh[] = [];
+      const addSolid = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, decalTarget = true) => {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z);
+        m.castShadow = true;
+        m.receiveShadow = true;
+        scene.add(m);
+        if (decalTarget) targets.push(m);
+        return m;
+      };
+
+      // Armored floor slabs (3×3, tiny height jitter so seams are real geometry)
+      const floorSlabs: THREE.Mesh[] = [];
+      for (let i = 0; i < 3; i++) {
+        for (let j = 0; j < 3; j++) {
+          const jit = (((i * 5 + j * 3) % 4) - 1.5) * 0.008;
+          floorSlabs.push(addSolid(new THREE.BoxGeometry(2.92, 0.3, 2.92), plateMat, (i - 1) * 3, -0.15 + jit, (j - 1) * 3));
+        }
+      }
+      // Two perpendicular walls forming an inside corner at (-4.5, *, -4.5)
+      const wallA = addSolid(new THREE.BoxGeometry(0.5, 5.5, 9.5), wallMat, -4.75, 2.75, 0);
+      const wallB = addSolid(new THREE.BoxGeometry(9.5, 5.5, 0.5), wallMat, 0, 2.75, -4.75);
+      // Curved stone pillars with plinth + capital
+      const pillar1 = addSolid(new THREE.CylinderGeometry(0.8, 0.8, 4.6, 64, 8), stoneMat, -1.4, 2.3, -2.4);
+      addSolid(new THREE.CylinderGeometry(1.05, 1.15, 0.4, 48), stoneMat, -1.4, 0.2, -2.4, false);
+      addSolid(new THREE.CylinderGeometry(1.1, 0.95, 0.4, 48), stoneMat, -1.4, 4.8, -2.4, false);
+      addSolid(new THREE.CylinderGeometry(0.65, 0.65, 4.2, 48, 4), stoneMat, 2.2, 2.1, -3.3, false);
+      // Stairs rising toward -z on the right
+      const stairs: THREE.Mesh[] = [];
+      for (let k = 0; k < 4; k++) {
+        stairs.push(addSolid(new THREE.BoxGeometry(3.2, 0.3 * (k + 1), 0.75), stoneMat, 2.6, 0.15 * (k + 1), 1.4 - k * 0.75));
+      }
+      scene.updateMatrixWorld(true);
+
+      const helper = new THREE.Object3D();
+      const eul = new THREE.Euler();
+      const orient = (point: THREE.Vector3, normal: THREE.Vector3, roll: number) => {
+        helper.position.copy(point);
+        helper.up.set(0, 1, 0);
+        if (Math.abs(normal.y) > 0.99) {
+          eul.set(-Math.PI / 2 * Math.sign(normal.y), 0, roll);
+        } else {
+          helper.lookAt(point.clone().add(normal.clone().multiplyScalar(10)));
+          helper.rotateZ(roll);
+          eul.copy(helper.rotation);
+        }
+        return eul.clone();
+      };
+
+      interface DecalDef {
+        tex: THREE.CanvasTexture;
+        point: THREE.Vector3;
+        normal: THREE.Vector3;
+        roll: number;
+        size: [number, number, number];
+        targets: THREE.Mesh[];
+        mat: THREE.MeshStandardMaterial;
+        group: THREE.Group;
+        meshes: THREE.Mesh[];
+        box: THREE.LineSegments | null;
+      }
+      const mkMat = (tex: THREE.CanvasTexture, emissive = 0x000000) =>
+        new THREE.MeshStandardMaterial({
+          map: tex,
+          transparent: true,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -4,
+          polygonOffsetUnits: -4,
+          roughness: 0.85,
+          metalness: 0.0,
+          emissive,
+          emissiveMap: emissive ? tex : null,
+          emissiveIntensity: emissive ? 0.35 : 0,
+        });
+      const craterTex = makeDecalTexture('crater');
+      const stencilTex = makeDecalTexture('stencil');
+      const crackTex = makeDecalTexture('crack');
+      const mkDef = (
+        tex: THREE.CanvasTexture,
+        point: THREE.Vector3,
+        normal: THREE.Vector3,
+        roll: number,
+        size: [number, number, number],
+        tg: THREE.Mesh[],
+        emissive = 0
+      ): DecalDef => ({ tex, point, normal: normal.normalize(), roll, size, targets: tg, mat: mkMat(tex, emissive), group: new THREE.Group(), meshes: [], box: null });
+      const defs: DecalDef[] = [
+        mkDef(craterTex, new THREE.Vector3(-1.4 + 0.6 * 0.8, 1.9, -2.4 + 0.8 * 0.8), new THREE.Vector3(0.6, 0, 0.8), 0, [1.9, 1.9, 1.3], [pillar1]),
+        mkDef(stencilTex, new THREE.Vector3(2.6, 0.05, 2.3), new THREE.Vector3(0, 1, 0), 0.2, [2.6, 2.6, 1.0], [...floorSlabs, ...stairs]),
+        mkDef(crackTex, new THREE.Vector3(-4.5, 1.9, -4.5), new THREE.Vector3(1, 0, 1), 0.3, [3.2, 3.2, 1.7], [wallA, wallB]),
+      ];
+      defs.forEach((d) => scene.add(d.group));
+
+      const boxMat = new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, depthTest: false });
+      const rebuild = (scale: number) => {
+        for (const d of defs) {
+          d.meshes.forEach((m) => {
+            d.group.remove(m);
+            m.geometry.dispose();
+          });
+          d.meshes = [];
+          if (d.box) {
+            d.group.remove(d.box);
+            d.box.geometry.dispose();
+            d.box = null;
+          }
+          const size = new THREE.Vector3(d.size[0] * scale, d.size[1] * scale, d.size[2]);
+          const rot = orient(d.point, d.normal, d.roll);
+          for (const t of d.targets) {
+            const g = new DecalGeometry(t, d.point, rot, size);
+            if (g.attributes.position.count === 0) {
+              g.dispose();
+              continue;
+            }
+            const m = new THREE.Mesh(g, d.mat);
+            m.renderOrder = 2;
+            d.group.add(m);
+            d.meshes.push(m);
+          }
+          d.box = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(size.x, size.y, size.z)), boxMat);
+          d.box.position.copy(d.point);
+          d.box.rotation.copy(rot);
+          d.box.renderOrder = 20;
+          d.group.add(d.box);
+        }
+      };
+      let curScale = -1;
+      disposeExtra = () => {
+        for (const d of defs) {
+          d.meshes.forEach((m) => m.geometry.dispose());
+          d.mat.dispose();
+          d.tex.dispose();
+        }
+        boxMat.dispose();
+      };
+
+      updateScene = () => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const scale = p.scale ?? 1;
+        if (scale !== curScale) {
+          curScale = scale;
+          rebuild(scale);
+        }
+        const op = Math.max(0, Math.min(1, (p.opacity ?? 100) / 100));
+        for (const d of defs) {
+          d.mat.opacity = op;
+          d.meshes.forEach((m) => (m.visible = on));
+          if (d.box) d.box.visible = xOn;
+        }
+        return on
+          ? `Active Decals ${defs.length} · Projection CONFORMAL · Opacity ${(op * 100).toFixed(0)}%`
+          : 'Active Decals 0 · Projection NONE · Opacity —';
+      };
+    } else if (conceptId === 'foliage-translucency') {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      floorGrid.visible = false;
+      scene.environment = null;
+      scene.background = new THREE.Color(0x120d08);
+      hemi.visible = false;
+      autoOrbit = false;
+      orbit.theta = Math.PI / 2;
+      orbit.phi = 1.38;
+
+      const sunDir = new THREE.Vector3();
+      const setSun = (deg: number) => {
+        const a = (deg * Math.PI) / 180;
+        sunDir.set(Math.sin(a), 0.26, Math.cos(a)).normalize();
+      };
+      setSun(145);
+      keyLight.color.set(0xffd9a0);
+      keyLight.intensity = 2.4;
+      keyLight.shadow.mapSize.set(2048, 2048);
+      keyLight.shadow.camera.far = 40;
+      keyLight.shadow.camera.updateProjectionMatrix();
+
+      const foliageU = {
+        uTime: { value: 0 },
+        uSunDir: { value: sunDir },
+        uSunColor: { value: new THREE.Color(1.0, 0.82, 0.5) },
+        uTrans: { value: 1.3 },
+        uOn: { value: 1 },
+        uXray: { value: 0 },
+      };
+      const foliageMat = new THREE.ShaderMaterial({
+        uniforms: foliageU,
+        side: THREE.DoubleSide,
+        vertexShader: `
+          uniform float uTime;
+          attribute vec2 aVar;
+          varying vec3 vN;
+          varying vec3 vWP;
+          varying vec2 vUv;
+          varying vec2 vVar;
+          void main() {
+            vec3 p = position;
+            float tip = uv.y * uv.y;
+            float ph = aVar.x * 6.2831;
+            float sway = sin(uTime * 1.25 + p.x * 0.8 + p.z * 0.6 + ph);
+            float flut = sin(uTime * 4.3 + ph * 3.0 + p.y * 2.0);
+            p += vec3(sway * 0.06, flut * 0.02, sway * 0.04) * tip;
+            vWP = (modelMatrix * vec4(p, 1.0)).xyz;
+            vN = normalize(mat3(modelMatrix) * normal);
+            vUv = uv;
+            vVar = aVar;
+            gl_Position = projectionMatrix * viewMatrix * vec4(vWP, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uSunDir, uSunColor;
+          uniform float uTrans, uOn, uXray;
+          varying vec3 vN;
+          varying vec3 vWP;
+          varying vec2 vUv;
+          varying vec2 vVar;
+          void main() {
+            vec2 q = vec2((vUv.x - 0.5) * 2.0, vUv.y);
+            float shape = pow(max(sin(3.14159265 * pow(clamp(q.y, 0.0, 1.0), 0.7)), 0.0), 0.75);
+            shape *= 1.0 - 0.05 * abs(sin(q.y * 38.0));
+            if (abs(q.x) > shape || q.y > 0.995) discard;
+            float ax = abs(q.x) / max(shape, 0.001);
+            // Thickness: midrib + side veins are thick (block light); lamina and margins are thin
+            float w = mix(0.1, 0.018, q.y);
+            float mid = 1.0 - smoothstep(w * 0.5, w, abs(q.x));
+            float sv = abs(fract(q.y * 7.0 - abs(q.x) * 1.7) - 0.5) * 2.0;
+            float side = (1.0 - smoothstep(0.0, 0.2, sv)) * smoothstep(1.0, 0.25, ax) * 0.65;
+            float thick = clamp(mid + side, 0.0, 1.0);
+            float mask = clamp(1.0 - thick * 0.8 + smoothstep(0.55, 1.0, ax) * 0.2, 0.0, 1.0);
+
+            vec3 base = mix(vec3(0.06, 0.2, 0.03), vec3(0.2, 0.42, 0.05), vVar.x);
+            base = mix(base, base * 1.5 + vec3(0.05, 0.05, 0.0), thick * 0.6);
+
+            vec3 N = normalize(vN);
+            if (!gl_FrontFacing) N = -N;
+            vec3 V = normalize(cameraPosition - vWP);
+            vec3 L = normalize(uSunDir);
+            float ndl = dot(N, L);
+            float occ = 0.35 + 0.65 * vVar.y;
+            vec3 amb = mix(vec3(0.04, 0.035, 0.02), vec3(0.17, 0.2, 0.22), N.y * 0.5 + 0.5) * occ;
+            vec3 col = base * (uSunColor * max(ndl, 0.0) * 1.35 * (0.5 + 0.5 * occ) + amb);
+
+            // Two-sided back-translucency: pow(saturate(dot(V, -L)), 3) × thickness mask × warm yellow-green
+            float back = pow(clamp(dot(V, -L), 0.0, 1.0), 3.0);
+            float through = 0.35 + 0.65 * clamp(-ndl, 0.0, 1.0);
+            float tr = back * mask * through * occ;
+            vec3 warm = vec3(0.5, 1.0, 0.12);
+            col += uOn * uTrans * tr * warm * uSunColor * 1.35;
+
+            gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            if (uXray > 0.5) {
+              float t = clamp(tr * uTrans * 1.6, 0.0, 1.0);
+              vec3 x = mix(vec3(0.05, 0.02, 0.16), vec3(0.1, 0.9, 0.5), t);
+              x = mix(x, vec3(1.0, 1.0, 0.6), smoothstep(0.75, 1.0, t));
+              x = mix(x, vec3(0.85, 0.25, 0.85), thick * 0.5 * (1.0 - t));
+              gl_FragColor = vec4(x, 1.0);
+            }
+          }
+        `,
+      });
+
+      // Golden sky + sun disc (infinitely far: follows the camera)
+      const skyMat = new THREE.ShaderMaterial({
+        uniforms: { uSunDir: { value: sunDir }, uXray: foliageU.uXray },
+        side: THREE.BackSide,
+        depthWrite: false,
+        depthTest: false,
+        vertexShader: `
+          varying vec3 vDir;
+          void main() {
+            vDir = normalize(position);
+            gl_Position = projectionMatrix * viewMatrix * vec4(position + cameraPosition, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uSunDir;
+          uniform float uXray;
+          varying vec3 vDir;
+          void main() {
+            vec3 d = normalize(vDir);
+            float h = clamp(d.y, 0.0, 1.0);
+            vec3 col = mix(vec3(1.0, 0.55, 0.2) * 0.75, vec3(0.2, 0.32, 0.5), pow(h, 0.45));
+            col = mix(col, vec3(0.05, 0.06, 0.03), smoothstep(0.0, 0.25, -d.y));
+            float s = max(dot(d, normalize(uSunDir)), 0.0);
+            col += vec3(1.0, 0.85, 0.5) * (pow(s, 700.0) * 40.0 + pow(s, 28.0) * 0.9 + pow(s, 4.0) * 0.3);
+            col *= mix(1.0, 0.12, uXray);
+            gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }
+        `,
+      });
+      const sky = new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), skyMat);
+      sky.renderOrder = -100;
+      sky.frustumCulled = false;
+      scene.add(sky);
+
+      const ground = new THREE.Mesh(new THREE.CircleGeometry(40, 64).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x1b2412, roughness: 1 }));
+      ground.receiveShadow = true;
+      scene.add(ground);
+
+      // Branch framework + leaves + fern fronds
+      const rnd = mulberry32(2024);
+      const woodMat = new THREE.MeshStandardMaterial({ color: 0x35261a, roughness: 0.95 });
+      const leafSpecs: LeafSpec[] = [];
+      const frondSpecs: LeafSpec[] = [];
+      const addWood = (curve: THREE.Curve<THREE.Vector3>, r: number) => {
+        const m = new THREE.Mesh(new THREE.TubeGeometry(curve, 20, r, 7, false), woodMat);
+        m.castShadow = true;
+        m.receiveShadow = true;
+        scene.add(m);
+      };
+      const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+      const randUp = () => V3(rnd() - 0.5, rnd() * 0.6 + 0.2, rnd() - 0.5).normalize();
+
+      const trunk = new THREE.CatmullRomCurve3([V3(0, 0, 0), V3(0.1, 1.2, -0.05), V3(-0.05, 2.4, 0.1), V3(0.05, 3.3, 0)]);
+      addWood(trunk, 0.1);
+      const NB = 9;
+      for (let b = 0; b < NB; b++) {
+        const az = (b / NB) * Math.PI * 2 + rnd() * 0.5;
+        const y0 = 1.5 + (b / NB) * 1.9;
+        const len = 1.7 + rnd() * 1.1;
+        const rise = 0.25 + rnd() * 0.45;
+        const dirH = V3(Math.cos(az), 0, Math.sin(az));
+        const p0 = trunk.getPoint(Math.min(1, y0 / 3.3));
+        const pts = [0, 0.33, 0.66, 1].map((t) => p0.clone().addScaledVector(dirH, t * len).add(V3(0, t * rise * len - t * t * 0.35, 0)));
+        const curve = new THREE.CatmullRomCurve3(pts);
+        addWood(curve, 0.045);
+        const nL = 11 + Math.floor(rnd() * 4);
+        for (let k = 0; k < nL; k++) {
+          const t = 0.25 + (k / nL) * 0.75;
+          const base = curve.getPoint(t);
+          const tan = curve.getTangent(t);
+          const yaw = (rnd() - 0.5) * 2.4;
+          const dir = tan.clone().applyAxisAngle(V3(0, 1, 0), yaw).add(V3(0, rnd() * 0.5 - 0.1, 0)).normalize();
+          const occ = Math.min(1, 0.25 + t * 0.7 + (base.y - 1.2) * 0.12);
+          leafSpecs.push({ base, dir, up: randUp(), len: 0.85 + rnd() * 0.55, width: 0.46 + rnd() * 0.3, curl: 0.18 + rnd() * 0.3, seed: rnd(), occ });
+        }
+        // Terminal leaf cluster
+        for (let k = 0; k < 3; k++) {
+          const base = curve.getPoint(1);
+          const dir = curve.getTangent(1).applyAxisAngle(V3(0, 1, 0), (k - 1) * 0.7).add(V3(0, 0.1, 0)).normalize();
+          leafSpecs.push({ base, dir, up: randUp(), len: 1.0 + rnd() * 0.4, width: 0.55 + rnd() * 0.25, curl: 0.25, seed: rnd(), occ: 1 });
+        }
+      }
+
+      // Fern fronds arching out of the ground
+      const NF = 7;
+      for (let f = 0; f < NF; f++) {
+        const az = (f / NF) * Math.PI * 2 + rnd() * 0.4;
+        const outward = V3(Math.cos(az), 0, Math.sin(az));
+        const base = outward.clone().multiplyScalar(0.3 + rnd() * 0.9);
+        const L = 1.9 + rnd() * 0.8;
+        const dir0 = outward.clone().multiplyScalar(0.8).add(V3(0, 0.75, 0)).normalize();
+        const P = (t: number) => base.clone().addScaledVector(dir0, t * L).add(V3(0, -t * t * L * 0.55, 0));
+        const rachis = new THREE.CatmullRomCurve3([0, 0.25, 0.5, 0.75, 1].map(P));
+        addWood(rachis, 0.014);
+        const pairs = 17;
+        for (let i = 0; i < pairs; i++) {
+          const t = 0.1 + (i / (pairs - 1)) * 0.87;
+          const pt = rachis.getPoint(t);
+          const tg = rachis.getTangent(t);
+          const lat = new THREE.Vector3().crossVectors(tg, V3(0, 1, 0)).normalize();
+          const ll = 0.55 * (1 - 0.72 * t) + 0.08;
+          for (const sgn of [-1, 1]) {
+            const dir = lat.clone().multiplyScalar(sgn * 0.85).addScaledVector(tg, 0.5).add(V3(0, -0.12, 0)).normalize();
+            frondSpecs.push({ base: pt, dir, up: V3(0, 1, 0).addScaledVector(tg, 0.2).normalize(), len: ll, width: 0.16, curl: 0.12, seed: rnd(), occ: 0.55 + rnd() * 0.3 });
+          }
+        }
+      }
+      const leafMesh = new THREE.Mesh(buildLeafGeometry(leafSpecs, 4, 8), foliageMat);
+      const frondMesh = new THREE.Mesh(buildLeafGeometry(frondSpecs, 2, 4), foliageMat);
+      leafMesh.frustumCulled = false;
+      frondMesh.frustumCulled = false;
+      scene.add(leafMesh, frondMesh);
+
+      const camDir = new THREE.Vector3();
+      let lastAngle = -1;
+      placeCamera = () => {
+        orbit.theta = Math.max(Math.PI / 2 - 1.1, Math.min(Math.PI / 2 + 1.1, orbit.theta));
+        camera.position.set(
+          Math.sin(orbit.phi) * Math.cos(orbit.theta) * orbit.radius,
+          Math.cos(orbit.phi) * orbit.radius + orbit.targetY,
+          Math.sin(orbit.phi) * Math.sin(orbit.theta) * orbit.radius
+        );
+        camera.lookAt(0, orbit.targetY, 0);
+      };
+      updateScene = (t) => {
+        const { enabled: on, params: p, xray: xOn } = propsRef.current;
+        const tr = p.translucency ?? 1.3;
+        const ang = p.angle ?? 145;
+        if (ang !== lastAngle) {
+          lastAngle = ang;
+          setSun(ang);
+          keyLight.position.copy(sunDir).multiplyScalar(14);
+          keyLight.target.position.set(0, 1.5, 0);
+          keyLight.target.updateMatrixWorld();
+        }
+        foliageU.uTime.value = t;
+        foliageU.uTrans.value = tr;
+        foliageU.uOn.value = on ? 1 : 0;
+        foliageU.uXray.value = xOn ? 1 : 0;
+        camDir.copy(camera.position).sub(V3(0, orbit.targetY, 0)).normalize();
+        const glow = Math.pow(Math.max(0, Math.min(1, camDir.dot(sunDir.clone().negate()))), 3) * 100;
+        return `Translucency ${on ? tr.toFixed(2) : '0.00'} · Backlit Glow ${glow.toFixed(0)}% · Shading ${on ? 'TWO-SIDED SSS' : 'OPAQUE'}`;
       };
     }
 

@@ -2418,6 +2418,168 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <path d="M 70 26 Q 94 14 114 22 Q 134 14 150 26 L 144 30 L 76 30 Z" fill="#ffffff" />
         </svg>
       )}
+
+      {/* Wave 14 · World 01 */}
+      {conceptId === 'player-agency' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="34" cy="36" r="6" fill="#f4f2ee" />
+          <path d="M 40 36 Q 96 14 180 18" fill="none" stroke={accent} strokeWidth="2" />
+          <path d="M 40 36 L 180 36" fill="none" stroke="#38bdf8" strokeWidth="2" />
+          <path d="M 40 36 Q 96 58 180 54" fill="none" stroke="#22c55e" strokeWidth="2" />
+          <rect x="178" y="14" width="12" height="44" fill="#facc15" opacity="0.8" />
+        </svg>
+      )}
+
+      {conceptId === 'player-expression' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 28 52 Q 66 16 102 44 T 174 20" fill="none" stroke={accent} strokeWidth="2.6" />
+          <circle cx="64" cy="28" r="5" fill="#facc15" />
+          <circle cx="114" cy="40" r="5" fill="#ec4899" />
+          <circle cx="168" cy="22" r="7" fill="#ffffff" stroke={accent} strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'points-of-interest-density' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="22" y1="54" x2="198" y2="54" stroke="#3a3a4a" strokeWidth="2" />
+          {[42, 86, 130, 174].map((x, i) => (
+            <g key={i}>
+              <polygon points={`${x},22 ${x + 7},34 ${x},42 ${x - 7},34`} fill={i % 2 === 0 ? accent : '#38bdf8'} />
+              <line x1={x} y1="42" x2={x} y2="54" stroke="#9896a0" strokeWidth="1.2" />
+            </g>
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'collections-completionism' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+            <rect
+              key={i}
+              x={26 + i * 22}
+              y="26"
+              width="16"
+              height="20"
+              fill={i < 6 ? accent : '#1c1c24'}
+              stroke={i < 6 ? '#ffffff' : '#3a3a4a'}
+              strokeWidth="1.4"
+            />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'daily-rhythm-day-night-routines' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 32 54 A 78 44 0 0 1 188 54" fill="none" stroke="#3a3a4a" strokeWidth="1.6" strokeDasharray="4 3" />
+          <circle cx="72" cy="24" r="9" fill="#facc15" />
+          <circle cx="152" cy="26" r="8" fill="#38bdf8" />
+          <line x1="24" y1="54" x2="196" y2="54" stroke="#9896a0" strokeWidth="1.4" />
+        </svg>
+      )}
+
+      {/* Wave 14 · World 02 */}
+      {conceptId === 'systems-correctness' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="30" y="16" width="72" height="40" fill="#22c55e" opacity="0.22" stroke="#22c55e" strokeWidth="1.8" />
+          <rect x="118" y="16" width="72" height="40" fill={accent} opacity="0.22" stroke={accent} strokeWidth="1.8" />
+          <polyline points="54,36 62,44 78,28" fill="none" stroke="#22c55e" strokeWidth="2.4" />
+          <path d="M 140 36 L 168 36 M 162 30 L 168 36 L 162 42" stroke={accent} strokeWidth="2.4" fill="none" />
+        </svg>
+      )}
+
+      {conceptId === 'liveness' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="58" cy="36" r="14" fill="#1c1c24" stroke="#ef4444" strokeWidth="1.6" strokeDasharray="3 2" />
+          <path d="M 76 36 L 138 36 M 132 30 L 138 36 L 132 42" stroke={accent} strokeWidth="2.4" fill="none" />
+          <circle cx="160" cy="36" r="14" fill="#22c55e" opacity="0.3" stroke="#22c55e" strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'serializability' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="18" width="68" height="14" fill={accent} />
+          <rect x="108" y="40" width="68" height="14" fill="#22c55e" />
+          <line x1="96" y1="25" x2="108" y2="47" stroke="#ffffff" strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'invariants' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="26" y1="18" x2="194" y2="18" stroke="#22c55e" strokeWidth="1.6" strokeDasharray="4 2" />
+          <line x1="26" y1="54" x2="194" y2="54" stroke="#22c55e" strokeWidth="1.6" strokeDasharray="4 2" />
+          <polyline points="28,38 64,26 100,44 136,24 172,42 192,32" fill="none" stroke={accent} strokeWidth="2.4" />
+        </svg>
+      )}
+
+      {conceptId === 'vacuously-true' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="76" cy="36" r="18" fill="none" stroke="#f59e0b" strokeWidth="2.2" />
+          <line x1="62" y1="50" x2="90" y2="22" stroke="#f59e0b" strokeWidth="2.2" />
+          <path d="M 106 36 L 128 36" stroke="#9896a0" strokeWidth="2" />
+          <rect x="136" y="22" width="54" height="28" fill="#ef4444" opacity="0.25" stroke="#ef4444" strokeWidth="1.8" />
+        </svg>
+      )}
+
+      {conceptId === 'golden-snapshot-tests' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="30" y="14" width="68" height="44" fill="#1c1c24" stroke="#facc15" strokeWidth="1.8" />
+          <rect x="122" y="14" width="68" height="44" fill="#1c1c24" stroke={accent} strokeWidth="1.8" />
+          <rect x="40" y="24" width="48" height="5" fill="#facc15" />
+          <rect x="40" y="34" width="36" height="5" fill="#9896a0" />
+          <rect x="132" y="24" width="48" height="5" fill={accent} />
+          <rect x="132" y="34" width="42" height="5" fill="#ef4444" />
+        </svg>
+      )}
+
+      {conceptId === 'regression-gates' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3].map((i) => (
+            <g key={i}>
+              <rect x={24 + i * 46} y="22" width="34" height="28" fill={i === 2 ? '#ef4444' : '#22c55e'} opacity="0.28" stroke={i === 2 ? '#ef4444' : '#22c55e'} strokeWidth="1.8" />
+              {i < 3 && <line x1={58 + i * 46} y1="36" x2={70 + i * 46} y2="36" stroke="#9896a0" strokeWidth="1.8" />}
+            </g>
+          ))}
+        </svg>
+      )}
+
+      {/* Wave 14 · World 03 */}
+      {conceptId === 'blue-noise-dithering' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="14" width="164" height="44" fill="#131318" stroke={accent} strokeWidth="1.4" />
+          {[38, 52, 66, 80, 94, 108, 122, 136, 150, 164, 178].map((x, i) => (
+            <circle key={i} cx={x} cy={22 + ((i * 17) % 28)} r="2.2" fill={i % 2 === 0 ? accent : '#38bdf8'} />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'msaa-fxaa-smaa' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polyline points="32,56 48,56 48,44 64,44 64,32 80,32 80,20 96,20" fill="none" stroke="#ef4444" strokeWidth="2.2" />
+          <line x1="124" y1="56" x2="188" y2="16" stroke={accent} strokeWidth="3" />
+        </svg>
+      )}
+
+      {conceptId === 'displacement-tessellation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="28" y1="52" x2="192" y2="52" stroke="#3a3a4a" strokeWidth="1.4" strokeDasharray="3 2" />
+          <polyline points="28,52 56,42 78,22 104,36 128,16 154,38 176,26 192,52" fill={accent} opacity="0.3" stroke={accent} strokeWidth="2.2" />
+        </svg>
+      )}
+
+      {conceptId === 'decals' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="44" y="14" width="132" height="44" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.4" />
+          <rect x="74" y="20" width="72" height="32" fill="none" stroke={accent} strokeWidth="1.4" strokeDasharray="3 2" />
+          <polygon points="110,24 118,34 128,36 118,40 110,50 102,40 92,36 102,34" fill={accent} />
+        </svg>
+      )}
+
+      {conceptId === 'foliage-translucency' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 52 54 Q 68 12 168 18 Q 152 60 52 54 Z" fill={accent} opacity="0.55" stroke="#a3e635" strokeWidth="2" />
+          <line x1="56" y1="52" x2="160" y2="20" stroke="#fef08a" strokeWidth="1.8" />
+        </svg>
+      )}
     </div>
   );
 };

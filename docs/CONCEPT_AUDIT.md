@@ -73,6 +73,11 @@ Status legend:
 | 210 | `weenies-landmarks-navigation-magnets` | Landmarks & Weenies | `Pending` | Added in Wave 13 |
 | 211 | `teach-by-doing` | Teach by Doing | `Pending` | Added in Wave 13 |
 | 212 | `diegetic-ui` | Diegetic UI | `Pending` | Added in Wave 13 |
+| 223 | `player-agency` | Player Agency | `Pending` | Added in Wave 14 |
+| 224 | `player-expression` | Player Expression | `Pending` | Added in Wave 14 |
+| 225 | `points-of-interest-density` | POI Density | `Pending` | Added in Wave 14 |
+| 226 | `collections-completionism` | Collections & Completionism | `Pending` | Added in Wave 14 |
+| 227 | `daily-rhythm-day-night-routines` | Day/Night Rhythm | `Pending` | Added in Wave 14 |
 
 ## World 02 · UI & Network Lab (5 cards)
 
@@ -135,6 +140,13 @@ Status legend:
 | 215 | `linearizability` | Linearizability | `Pending` | Added in Wave 13 |
 | 216 | `fuzzing` | Fuzzing | `Pending` | Added in Wave 13 |
 | 217 | `property-based-testing` | Property-Based Testing | `Pending` | Added in Wave 13 |
+| 228 | `systems-correctness` | Systems Correctness | `Pending` | Added in Wave 14 (completes World 02!) |
+| 229 | `liveness` | Liveness | `Pending` | Added in Wave 14 (completes World 02!) |
+| 230 | `serializability` | Serializability | `Pending` | Added in Wave 14 (completes World 02!) |
+| 231 | `invariants` | Invariants | `Pending` | Added in Wave 14 (completes World 02!) |
+| 232 | `vacuously-true` | Vacuously True | `Pending` | Added in Wave 14 (completes World 02!) |
+| 233 | `golden-snapshot-tests` | Golden Snapshot Tests | `Pending` | Added in Wave 14 (completes World 02!) |
+| 234 | `regression-gates` | Regression Gates | `Pending` | Added in Wave 14 (completes World 02!) |
 
 ## World 03 · 3D Shader Diorama (5 cards)
 
@@ -196,6 +208,11 @@ Status legend:
 | 220 | `aerial-perspective` | Aerial Perspective | `Pending` | Added in Wave 13 |
 | 221 | `volumetric-clouds` | Volumetric Clouds | `Pending` | Added in Wave 13 |
 | 222 | `snow-dust-accumulation` | Snow & Dust Accumulation | `Pending` | Added in Wave 13 |
+| 235 | `blue-noise-dithering` | Blue Noise Dithering | `Pending` | Added in Wave 14 |
+| 236 | `msaa-fxaa-smaa` | Anti-Aliasing (MSAA/FXAA/SMAA) | `Pending` | Added in Wave 14 |
+| 237 | `displacement-tessellation` | Displacement & Tessellation | `Pending` | Added in Wave 14 |
+| 238 | `decals` | Projected Decals | `Pending` | Added in Wave 14 |
+| 239 | `foliage-translucency` | Foliage Translucency | `Pending` | Added in Wave 14 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 

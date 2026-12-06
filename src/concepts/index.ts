@@ -59,6 +59,11 @@ import { breadcrumbingConcept } from './breadcrumbing';
 import { landmarksWeeniesConcept } from './landmarksWeenies';
 import { teachByDoingConcept } from './teachByDoing';
 import { diegeticUiConcept } from './diegeticUi';
+import { playerAgencyConcept } from './playerAgency';
+import { playerExpressionConcept } from './playerExpression';
+import { poiDensityConcept } from './poiDensity';
+import { collectionsConcept } from './collections';
+import { dayNightRhythmConcept } from './dayNightRhythm';
 
 export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   coyoteTimeConcept,
@@ -121,6 +126,11 @@ export const BUILT_PLATFORMER_CONCEPTS: PlatformerConceptModule<any>[] = [
   landmarksWeeniesConcept,
   teachByDoingConcept,
   diegeticUiConcept,
+  playerAgencyConcept,
+  playerExpressionConcept,
+  poiDensityConcept,
+  collectionsConcept,
+  dayNightRhythmConcept,
 ];
 
 export const BUILT_CONCEPT_MAP = new Map<string, PlatformerConceptModule<any>>(
