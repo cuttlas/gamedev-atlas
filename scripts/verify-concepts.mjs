@@ -47,6 +47,18 @@ for (const wf of worldFiles) {
   }
 }
 
+// World 03 modular batch files in src/concepts/diorama3d/*.ts (excluding index.ts)
+const w3Dir = path.join(root, 'src/concepts/diorama3d');
+for (const entry of fs.readdirSync(w3Dir)) {
+  if (!entry.endsWith('.ts') || entry === 'index.ts') continue;
+  const rel = `src/concepts/diorama3d/${entry}`;
+  const src = read(rel);
+  const idMatches = [...src.matchAll(/id:\s*'([^']+)',\s*\n\s*shortName:/g)];
+  for (const m of idMatches) {
+    builtConcepts.push({ id: m[1], world: 'W03', file: rel, src });
+  }
+}
+
 // 3. Check duplicates & catalog membership
 const seen = new Map();
 for (const c of builtConcepts) {

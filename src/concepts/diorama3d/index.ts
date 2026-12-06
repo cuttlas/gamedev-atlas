@@ -1,4 +1,8 @@
 import type { Diorama3DConceptModule } from '../../stages/diorama3d/types';
+import { WAVE16_LIGHT_CONCEPTS } from './wave16Light';
+import { WAVE16_SHADOWS_CONCEPTS } from './wave16Shadows';
+import { WAVE16_MATERIALS_CONCEPTS } from './wave16Materials';
+import { WAVE16_CAMERA_CONCEPTS } from './wave16Camera';
 
 export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
   {
@@ -2250,6 +2254,10 @@ export const BUILT_3D_CONCEPTS: Diorama3DConceptModule[] = [
         'Compute heightAboveWaterline = worldY − recentHighWater, wetness = 1 − smoothstep(0, swashHeight, heightAboveWaterline), then albedo *= mix(1, 0.5, wetness) and roughness = mix(0.9, 0.08, wetness · gloss).',
     },
   },
+  ...WAVE16_LIGHT_CONCEPTS,
+  ...WAVE16_SHADOWS_CONCEPTS,
+  ...WAVE16_MATERIALS_CONCEPTS,
+  ...WAVE16_CAMERA_CONCEPTS,
 ];
 
 export const BUILT_3D_MAP = new Map<string, Diorama3DConceptModule>(

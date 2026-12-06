@@ -224,6 +224,26 @@ Status legend:
 | 248 | `foam-whitecaps` | Foam & Whitecaps | `Pending` | Added in Wave 15 |
 | 249 | `underwater-scattering-absorption` | Underwater Scattering & Absorption | `Pending` | Added in Wave 15 |
 | 250 | `shoreline-wetness` | Shoreline Wetness | `Pending` | Added in Wave 15 |
+| 251 | `global-illumination-gi` | Global Illumination (GI) | `Pending` | Added in Wave 16 |
+| 252 | `multi-bounce-gi` | Multi-Bounce GI | `Pending` | Added in Wave 16 |
+| 253 | `path-tracing` | Path Tracing | `Pending` | Added in Wave 16 |
+| 254 | `ray-tracing-hardware-ray-queries` | Hardware Ray Queries | `Pending` | Added in Wave 16 |
+| 255 | `bvh-blas-tlas` | BVH / BLAS / TLAS | `Pending` | Added in Wave 16 |
+| 256 | `virtual-shadow-maps` | Virtual Shadow Maps | `Pending` | Added in Wave 16 (completes Shadows!) |
+| 257 | `ray-traced-shadows` | Ray-Traced Shadows | `Pending` | Added in Wave 16 (completes Shadows!) |
+| 258 | `specular-occlusion` | Specular Occlusion | `Pending` | Added in Wave 16 (completes Shadows!) |
+| 259 | `bent-normals` | Bent Normals | `Pending` | Added in Wave 16 (completes Shadows!) |
+| 260 | `capsule-shadows-characters` | Capsule Shadows | `Pending` | Added in Wave 16 (completes Shadows!) |
+| 261 | `ggx-microfacet-model` | GGX Microfacet Model | `Pending` | Added in Wave 16 |
+| 262 | `multi-scatter-energy-compensation` | Multi-Scatter Energy Comp | `Pending` | Added in Wave 16 |
+| 263 | `roughness-metalness-workflow` | Roughness/Metalness PBR | `Pending` | Added in Wave 16 |
+| 264 | `detail-maps` | Detail Maps | `Pending` | Added in Wave 16 |
+| 265 | `weathering-wear-masks` | Weathering & Wear Masks | `Pending` | Added in Wave 16 |
+| 266 | `physical-camera-aperture-shutter-iso` | Physical Camera (EV100) | `Pending` | Added in Wave 16 |
+| 267 | `taa-temporal-anti-aliasing` | Temporal Anti-Aliasing (TAA) | `Pending` | Added in Wave 16 |
+| 268 | `motion-vectors` | Motion Vectors | `Pending` | Added in Wave 16 |
+| 269 | `specular-aliasing` | Specular Aliasing | `Pending` | Added in Wave 16 |
+| 270 | `ghosting` | Temporal Ghosting | `Pending` | Added in Wave 16 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 

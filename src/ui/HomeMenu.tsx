@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -45,11 +45,29 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
   onOpenSandbox,
 }) => {
   const [activeWorldTab, setActiveWorldTab] = useState<StageId>('platformer');
+  const [cardQuery, setCardQuery] = useState('');
+  const [searchAllWorlds, setSearchAllWorlds] = useState(true);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [catalogExpanded, setCatalogExpanded] = useState(false);
   const [query, setQuery] = useState('');
   const [stageFilter, setStageFilter] = useState<StageId | 'all'>('all');
   const [previewConcept, setPreviewConcept] = useState<CatalogConcept | null>(null);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (e.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === 'Escape' && document.activeElement === searchInputRef.current) {
+        setCardQuery('');
+        searchInputRef.current?.blur();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const exploredSet = useMemo(() => new Set(exploredIds), [exploredIds]);
   const totalBuiltCount =
@@ -59,19 +77,46 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
     BUILT_AUDIO_CONCEPTS.length +
     BUILT_PROFILER_CONCEPTS.length;
 
-  const displayedConcepts =
-    activeWorldTab === 'platformer'
-      ? BUILT_PLATFORMER_CONCEPTS
-      : activeWorldTab === 'ui-net'
-        ? BUILT_UINET_CONCEPTS
-        : activeWorldTab === '3d-diorama'
-          ? BUILT_3D_CONCEPTS
-          : activeWorldTab === 'audio'
-            ? BUILT_AUDIO_CONCEPTS
-            : BUILT_PROFILER_CONCEPTS;
+  const allPlayableWithWorld = useMemo(
+    () => [
+      ...BUILT_PLATFORMER_CONCEPTS.map((mod) => ({ mod, worldCode: 'W01', stageId: 'platformer' as StageId })),
+      ...BUILT_UINET_CONCEPTS.map((mod) => ({ mod, worldCode: 'W02', stageId: 'ui-net' as StageId })),
+      ...BUILT_3D_CONCEPTS.map((mod) => ({ mod, worldCode: 'W03', stageId: '3d-diorama' as StageId })),
+      ...BUILT_AUDIO_CONCEPTS.map((mod) => ({ mod, worldCode: 'W04', stageId: 'audio' as StageId })),
+      ...BUILT_PROFILER_CONCEPTS.map((mod) => ({ mod, worldCode: 'W05', stageId: 'profiler' as StageId })),
+    ],
+    []
+  );
 
-  const exploredInActiveWorld = displayedConcepts.filter((c) =>
-    exploredSet.has(c.id)
+  const worldConcepts = useMemo(
+    () => allPlayableWithWorld.filter((item) => item.stageId === activeWorldTab),
+    [allPlayableWithWorld, activeWorldTab]
+  );
+
+  const trimmedCardQuery = cardQuery.trim().toLowerCase();
+  const isSearching = trimmedCardQuery.length > 0;
+
+  const filteredConcepts = useMemo(() => {
+    const pool = isSearching && searchAllWorlds ? allPlayableWithWorld : worldConcepts;
+    if (!trimmedCardQuery) return pool;
+    return pool.filter(({ mod, worldCode }) => {
+      const cat = CATEGORIES.find((c) => c.id === mod.category);
+      const haystack = [
+        mod.id,
+        mod.shortName,
+        cat?.name ?? mod.category,
+        worldCode,
+        mod.explainer.whatYouFeel,
+        mod.params.map((p) => p.label).join(' '),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(trimmedCardQuery);
+    });
+  }, [allPlayableWithWorld, worldConcepts, isSearching, searchAllWorlds, trimmedCardQuery]);
+
+  const exploredInActiveWorld = worldConcepts.filter(({ mod }) =>
+    exploredSet.has(mod.id)
   ).length;
 
   const worldStats = useMemo(() => {
@@ -219,53 +264,118 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
             </div>
 
             <span className="progress-pill">
-              <Check size={12} /> {exploredInActiveWorld} / {displayedConcepts.length} explored
+              <Check size={12} /> {exploredInActiveWorld} / {worldConcepts.length} explored
             </span>
           </div>
 
-          <div className="concept-card-grid">
-            {displayedConcepts.map((mod, idx) => {
-              const cat = CATEGORIES.find((c) => c.id === mod.category);
-              const isExplored = exploredSet.has(mod.id);
-              return (
+          <div className="home-filter-bar">
+            <div className="atlas-search home-filter-search">
+              <Search size={14} />
+              <input
+                ref={searchInputRef}
+                type="text"
+                placeholder={`Filter ${searchAllWorlds ? `all ${totalBuiltCount} playable concepts` : `${worldConcepts.length} concepts in this world`} (e.g. coyote, rollback, SSR, caustics)...`}
+                value={cardQuery}
+                onChange={(e) => setCardQuery(e.target.value)}
+              />
+              {isSearching ? (
                 <button
-                  key={mod.id}
-                  className={`lesson-card ${isExplored ? 'lesson-card--explored' : ''}`}
-                  style={{ '--card-accent': mod.color } as React.CSSProperties}
-                  onClick={() => {
-                    soundEngine.playStomp(true);
-                    onSelectConcept(mod.id);
-                  }}
+                  type="button"
+                  className="home-filter-clear"
+                  onClick={() => setCardQuery('')}
+                  title="Clear search (Esc)"
                 >
-                  <ConceptThumbnail conceptId={mod.id} accent={mod.color} />
+                  <X size={13} />
+                </button>
+              ) : (
+                <kbd className="home-filter-kbd">/</kbd>
+              )}
+            </div>
 
-                  <div className="lesson-card-body">
-                    <div className="lesson-card-top">
-                      <span className="lesson-index">0{idx + 1}</span>
-                      <div className="lesson-badges">
-                        {isExplored && (
-                          <span className="explored-badge">
-                            <Check size={10} /> Explored
-                          </span>
-                        )}
-                        <span className="lesson-cat">{cat?.name ?? mod.category}</span>
+            <div className="home-filter-scope">
+              <button
+                type="button"
+                className={`stage-pill ${searchAllWorlds ? 'stage-pill--active' : ''}`}
+                onClick={() => setSearchAllWorlds(true)}
+              >
+                All Worlds
+              </button>
+              <button
+                type="button"
+                className={`stage-pill ${!searchAllWorlds ? 'stage-pill--active' : ''}`}
+                onClick={() => setSearchAllWorlds(false)}
+              >
+                This World
+              </button>
+            </div>
+
+            {isSearching && (
+              <span className="home-filter-count">
+                {filteredConcepts.length} match{filteredConcepts.length === 1 ? '' : 'es'}
+              </span>
+            )}
+          </div>
+
+          {filteredConcepts.length === 0 ? (
+            <div className="home-filter-empty">
+              <span>No playable concepts match “{cardQuery.trim()}”.</span>
+              <button
+                type="button"
+                className="stage-pill stage-pill--active"
+                onClick={() => setCardQuery('')}
+              >
+                Clear Filter
+              </button>
+            </div>
+          ) : (
+            <div className="concept-card-grid">
+              {filteredConcepts.map(({ mod, worldCode }, idx) => {
+                const cat = CATEGORIES.find((c) => c.id === mod.category);
+                const isExplored = exploredSet.has(mod.id);
+                return (
+                  <button
+                    key={mod.id}
+                    className={`lesson-card ${isExplored ? 'lesson-card--explored' : ''}`}
+                    style={{ '--card-accent': mod.color } as React.CSSProperties}
+                    onClick={() => {
+                      soundEngine.playStomp(true);
+                      onSelectConcept(mod.id);
+                    }}
+                  >
+                    <ConceptThumbnail conceptId={mod.id} accent={mod.color} />
+
+                    <div className="lesson-card-body">
+                      <div className="lesson-card-top">
+                        <span className="lesson-index">
+                          {isSearching && searchAllWorlds
+                            ? worldCode
+                            : String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <div className="lesson-badges">
+                          {isExplored && (
+                            <span className="explored-badge">
+                              <Check size={10} /> Explored
+                            </span>
+                          )}
+                          <span className="lesson-cat">{cat?.name ?? mod.category}</span>
+                        </div>
+                      </div>
+                      <h3 className="lesson-title">{mod.shortName}</h3>
+                      <p className="lesson-blurb">{mod.explainer.whatYouFeel}</p>
+                      <div className="lesson-footer">
+                        <span className="lesson-params">
+                          {mod.params.map((p) => p.label).join(' · ')}
+                        </span>
+                        <span className="lesson-cta">
+                          Study <ArrowRight size={13} />
+                        </span>
                       </div>
                     </div>
-                    <h3 className="lesson-title">{mod.shortName}</h3>
-                    <p className="lesson-blurb">{mod.explainer.whatYouFeel}</p>
-                    <div className="lesson-footer">
-                      <span className="lesson-params">
-                        {mod.params.map((p) => p.label).join(' · ')}
-                      </span>
-                      <span className="lesson-cta">
-                        Study <ArrowRight size={13} />
-                      </span>
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         {/* Section 2: 5-World Progress Strip + On-Demand 309-Concept Directory */}

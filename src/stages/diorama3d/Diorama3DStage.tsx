@@ -4,6 +4,11 @@ import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLigh
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
+import { getRegisteredDiorama3DScene } from './registry';
+import './wave16Light';
+import './wave16Shadows';
+import './wave16Materials';
+import './wave16Camera';
 
 export interface Diorama3DStageProps {
   conceptId: string;
@@ -2166,12 +2171,14 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
 
     const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 120);
 
+    const registered = getRegisteredDiorama3DScene(conceptId);
+
     // Drag-to-orbit camera state
     const orbit = {
-      theta: 0.65,
-      phi: 1.08,
-      radius: SCENE_ORBIT[conceptId]?.radius ?? 7.8,
-      targetY: SCENE_ORBIT[conceptId]?.targetY ?? 1.0,
+      theta: registered?.orbit?.theta ?? 0.65,
+      phi: registered?.orbit?.phi ?? 1.08,
+      radius: registered?.orbit?.radius ?? SCENE_ORBIT[conceptId]?.radius ?? 7.8,
+      targetY: registered?.orbit?.targetY ?? SCENE_ORBIT[conceptId]?.targetY ?? 1.0,
       dragging: false,
       lastX: 0,
       lastY: 0,
@@ -2248,7 +2255,33 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
     let placeCamera: (() => void) | null = null;
     const postSize = new THREE.Vector2(0, 0);
 
-    if (conceptId === 'pbr-physically-based-rendering') {
+    if (registered) {
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      const hooks = registered.setup({
+        scene,
+        camera,
+        renderer,
+        hemi,
+        keyLight,
+        floorGrid,
+        envTex,
+        orbit,
+        overlayCam,
+        getState: () => ({
+          enabled: propsRef.current.enabled,
+          params: propsRef.current.params,
+          xray: propsRef.current.xray,
+        }),
+      });
+      updateScene = hooks.update;
+      if (hooks.renderFrame) renderFrame = hooks.renderFrame;
+      if (hooks.resizePost) resizePost = hooks.resizePost;
+      if (hooks.dispose) disposeExtra = hooks.dispose;
+      if (hooks.overlayScene !== undefined) overlayScene = hooks.overlayScene;
+      if (hooks.layoutOverlay) layoutOverlay = hooks.layoutOverlay;
+      if (hooks.autoOrbit !== undefined) autoOrbit = hooks.autoOrbit;
+      if (hooks.placeCamera) placeCamera = hooks.placeCamera;
+    } else if (conceptId === 'pbr-physically-based-rendering') {
       const plinth = new THREE.Mesh(
         new THREE.CylinderGeometry(2.6, 2.9, 0.4, 32),
         new THREE.MeshStandardMaterial({ color: 0x1a1a22, roughness: 0.75, metalness: 0.1 })
@@ -17593,7 +17626,10 @@ export const Diorama3DStage: React.FC<Diorama3DStageProps> = ({
     };
   }, [conceptId, resetSignal]);
 
-  const meta = SCENE_META[conceptId] ?? SCENE_META['pbr-physically-based-rendering'];
+  const meta =
+    getRegisteredDiorama3DScene(conceptId)?.meta ??
+    SCENE_META[conceptId] ??
+    SCENE_META['pbr-physically-based-rendering'];
 
   return (
     <div className="diorama3d-wrap">

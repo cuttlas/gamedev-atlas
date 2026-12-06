@@ -2687,6 +2687,219 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <line x1="120" y1="48" x2="144" y2="58" stroke="#ffffff" strokeWidth="1.6" />
         </svg>
       )}
+
+      {/* Wave 16 · World 03 (Light, Shadows, Materials, Camera) */}
+      {conceptId === 'global-illumination-gi' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="12" width="14" height="48" fill="#ef4444" />
+          <rect x="172" y="12" width="14" height="48" fill="#06b6d4" />
+          <rect x="86" y="24" width="48" height="32" fill="#f4f2ee" />
+          <rect x="86" y="24" width="14" height="32" fill="#ef4444" opacity="0.35" />
+          <rect x="120" y="24" width="14" height="32" fill="#06b6d4" opacity="0.35" />
+        </svg>
+      )}
+
+      {conceptId === 'multi-bounce-gi' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polyline points="32,16 86,54 138,18 188,52" fill="none" stroke={accent} strokeWidth="2.4" />
+          <circle cx="86" cy="54" r="4" fill="#facc15" />
+          <circle cx="138" cy="18" r="4" fill="#f59e0b" />
+          <circle cx="188" cy="52" r="4" fill="#8b5cf6" />
+        </svg>
+      )}
+
+      {conceptId === 'path-tracing' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="110" cy="36" r="18" fill="#1c1c24" stroke={accent} strokeWidth="2" />
+          <polyline points="26,20 92,36 128,22 194,48" fill="none" stroke="#ffffff" strokeWidth="1.8" />
+          <polyline points="26,52 98,46 144,54 194,18" fill="none" stroke={accent} strokeWidth="1.6" strokeDasharray="3 2" />
+        </svg>
+      )}
+
+      {conceptId === 'ray-tracing-hardware-ray-queries' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="44" cy="36" r="6" fill="#ffffff" />
+          <rect x="116" y="18" width="16" height="36" fill="#3a3a4a" />
+          <line x1="50" y1="36" x2="116" y2="36" stroke="#ef4444" strokeWidth="2" />
+          <circle cx="116" cy="36" r="4" fill="#ef4444" />
+          <line x1="50" y1="36" x2="184" y2="14" stroke="#22c55e" strokeWidth="2" />
+          <line x1="50" y1="36" x2="184" y2="58" stroke="#22c55e" strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'bvh-blas-tlas' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="10" width="164" height="52" fill="none" stroke={accent} strokeWidth="1.6" strokeDasharray="4 2" />
+          <rect x="38" y="18" width="66" height="36" fill="none" stroke="#38bdf8" strokeWidth="1.6" />
+          <rect x="116" y="18" width="66" height="36" fill="none" stroke="#3a3a4a" strokeWidth="1.2" />
+          <rect x="48" y="26" width="22" height="20" fill="#ef4444" opacity="0.6" />
+          <line x1="18" y1="54" x2="110" y2="16" stroke="#ffffff" strokeWidth="1.8" />
+        </svg>
+      )}
+
+      {conceptId === 'virtual-shadow-maps' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5].map((c) =>
+            [0, 1, 2].map((r) => {
+              const active = c >= 1 && c <= 4 && r <= 1;
+              return (
+                <rect
+                  key={`${c}-${r}`}
+                  x={34 + c * 26}
+                  y={12 + r * 17}
+                  width="22"
+                  height="13"
+                  fill={active ? accent : '#1c1c24'}
+                  opacity={active ? 0.5 : 0.6}
+                  stroke={active ? '#ffffff' : '#3a3a4a'}
+                  strokeWidth="1"
+                />
+              );
+            })
+          )}
+        </svg>
+      )}
+
+      {conceptId === 'ray-traced-shadows' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="52" cy="18" r="9" fill="#facc15" />
+          <rect x="96" y="24" width="14" height="32" fill="#f4f2ee" />
+          <polygon points="110,56 186,44 190,56" fill={accent} opacity="0.3" />
+          <polygon points="110,56 154,50 156,56" fill="#09090c" />
+        </svg>
+      )}
+
+      {conceptId === 'specular-occlusion' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="14" width="152" height="44" fill="#1c1c24" stroke="#3a3a4a" strokeWidth="1.4" />
+          <rect x="64" y="22" width="92" height="36" fill="#09090c" />
+          <line x1="34" y1="14" x2="186" y2="14" stroke="#ffffff" strokeWidth="2.4" />
+          <circle cx="110" cy="40" r="10" fill={accent} opacity="0.35" />
+        </svg>
+      )}
+
+      {conceptId === 'bent-normals' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="14" width="20" height="44" fill="#3a3a4a" />
+          <line x1="54" y1="54" x2="186" y2="54" stroke="#3a3a4a" strokeWidth="2" />
+          <line x1="94" y1="54" x2="94" y2="18" stroke="#9896a0" strokeWidth="1.6" strokeDasharray="3 2" />
+          <line x1="94" y1="54" x2="132" y2="22" stroke="#38bdf8" strokeWidth="2.6" />
+          <circle cx="132" cy="22" r="3.5" fill="#38bdf8" />
+        </svg>
+      )}
+
+      {conceptId === 'capsule-shadows-characters' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <ellipse cx="110" cy="56" rx="46" ry="7" fill={accent} opacity="0.45" />
+          <circle cx="110" cy="18" r="6" fill="#f4f2ee" />
+          <rect x="104" y="26" width="12" height="16" rx="5" fill="#f4f2ee" />
+          <line x1="106" y1="42" x2="98" y2="54" stroke={accent} strokeWidth="3.5" strokeLinecap="round" />
+          <line x1="114" y1="42" x2="122" y2="54" stroke={accent} strokeWidth="3.5" strokeLinecap="round" />
+        </svg>
+      )}
+
+      {conceptId === 'ggx-microfacet-model' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <path d="M 32 56 Q 82 54 110 14 Q 138 54 188 56" fill="none" stroke="#9896a0" strokeWidth="1.4" strokeDasharray="3 2" />
+          <path d="M 24 52 C 74 48 96 42 110 14 C 124 42 146 48 196 52" fill={accent} opacity="0.24" stroke={accent} strokeWidth="2.4" />
+        </svg>
+      )}
+
+      {conceptId === 'multi-scatter-energy-compensation' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <circle key={i} cx={44 + i * 33} cy="36" r="12" fill="#f59e0b" opacity={0.95 - i * 0.08} stroke="#fef08a" strokeWidth="1.4" />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'roughness-metalness-workflow' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3].map((c) =>
+            [0, 1].map((r) => (
+              <circle
+                key={`${c}-${r}`}
+                cx={54 + c * 38}
+                cy={24 + r * 24}
+                r="9"
+                fill={r === 0 ? accent : '#f4f2ee'}
+                opacity={0.35 + (3 - c) * 0.2}
+                stroke="#ffffff"
+                strokeWidth={r === 0 ? 1.4 : 0.8}
+              />
+            ))
+          )}
+        </svg>
+      )}
+
+      {conceptId === 'detail-maps' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="30" y="14" width="76" height="44" fill="#23222b" stroke="#3a3a4a" strokeWidth="1.4" />
+          <rect x="114" y="14" width="76" height="44" fill="#23222b" stroke={accent} strokeWidth="1.6" />
+          {[0, 1, 2, 3, 4].map((i) => (
+            <line key={i} x1={122 + i * 14} y1="18" x2={122 + i * 14} y2="54" stroke={accent} strokeWidth="1" opacity="0.7" />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'weathering-wear-masks' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="44" y="14" width="132" height="44" fill="#23222b" stroke="#f59e0b" strokeWidth="2" />
+          <rect x="44" y="42" width="132" height="16" fill="#22c55e" opacity="0.4" />
+          <rect x="64" y="24" width="28" height="10" fill="#ef4444" opacity="0.55" />
+          <rect x="128" y="28" width="24" height="8" fill={accent} opacity="0.6" />
+        </svg>
+      )}
+
+      {conceptId === 'physical-camera-aperture-shutter-iso' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="110,12 152,56 68,56" fill={accent} opacity="0.22" stroke={accent} strokeWidth="2" />
+          <circle cx="110" cy="12" r="4.5" fill="#ffffff" />
+          <circle cx="152" cy="56" r="4.5" fill="#facc15" />
+          <circle cx="68" cy="56" r="4.5" fill="#38bdf8" />
+        </svg>
+      )}
+
+      {conceptId === 'taa-temporal-anti-aliasing' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="86" y="12" width="48" height="48" fill="#131318" stroke={accent} strokeWidth="1.8" />
+          <circle cx="102" cy="28" r="3" fill="#facc15" />
+          <circle cx="120" cy="24" r="3" fill="#38bdf8" />
+          <circle cx="114" cy="44" r="3" fill="#ec4899" />
+          <circle cx="98" cy="48" r="3" fill="#22c55e" />
+        </svg>
+      )}
+
+      {conceptId === 'motion-vectors' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3].map((i) => (
+            <g key={i}>
+              <line x1={38 + i * 40} y1="44" x2={64 + i * 40} y2="24" stroke={accent} strokeWidth="2.2" />
+              <circle cx={64 + i * 40} cy="24" r="3.5" fill="#22c55e" />
+            </g>
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'specular-aliasing' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="28" y1="24" x2="100" y2="24" stroke="#ffffff" strokeWidth="2" strokeDasharray="3 5" />
+          <line x1="28" y1="36" x2="100" y2="36" stroke="#ffffff" strokeWidth="2" strokeDasharray="2 6" />
+          <line x1="28" y1="48" x2="100" y2="48" stroke="#ffffff" strokeWidth="2" strokeDasharray="4 4" />
+          <line x1="120" y1="24" x2="192" y2="24" stroke={accent} strokeWidth="2.6" />
+          <line x1="120" y1="36" x2="192" y2="36" stroke={accent} strokeWidth="2.6" />
+          <line x1="120" y1="48" x2="192" y2="48" stroke={accent} strokeWidth="2.6" />
+        </svg>
+      )}
+
+      {conceptId === 'ghosting' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="44" y="24" width="24" height="24" fill={accent} opacity="0.18" />
+          <rect x="74" y="24" width="24" height="24" fill={accent} opacity="0.38" />
+          <rect x="104" y="24" width="24" height="24" fill={accent} opacity="0.65" />
+          <rect x="136" y="24" width="24" height="24" fill="#ffffff" stroke={accent} strokeWidth="2" />
+        </svg>
+      )}
     </div>
   );
 };

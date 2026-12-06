@@ -2842,3 +2842,72 @@ button {
 .stem-row--active .stem-state {
   color: var(--lime);
 }
+
+/* Home Playable Concepts Filter Bar */
+.home-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.home-filter-search {
+  flex: 1 1 300px;
+  min-width: 240px;
+  padding: 9px 12px;
+  border-radius: 0;
+}
+
+.home-filter-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.home-filter-clear:hover {
+  color: #fff;
+  border-color: var(--cyan);
+}
+
+.home-filter-kbd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink-muted);
+}
+
+.home-filter-scope {
+  display: flex;
+  gap: 6px;
+}
+
+.home-filter-count {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--cyan);
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-1);
+}
+
+.home-filter-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 22px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface-1);
+  color: var(--ink-muted);
+  font-size: 14px;
+}
