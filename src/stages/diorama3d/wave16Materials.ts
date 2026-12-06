@@ -38,10 +38,16 @@ const VERT = /* glsl */ `
   varying vec3 vWNor;
   varying vec3 vLocal;
   varying vec3 vLNor;
+  varying vec3 vModelX;
+  varying vec3 vModelY;
+  varying vec3 vModelZ;
   void main() {
     vec4 wp = modelMatrix * vec4(position, 1.0);
     vWPos = wp.xyz;
     vWNor = normalize(mat3(modelMatrix) * normal);
+    vModelX = mat3(modelMatrix) * vec3(1.0, 0.0, 0.0);
+    vModelY = mat3(modelMatrix) * vec3(0.0, 1.0, 0.0);
+    vModelZ = mat3(modelMatrix) * vec3(0.0, 0.0, 1.0);
     vLocal = position;
     vLNor = normal;
     gl_Position = projectionMatrix * viewMatrix * wp;
@@ -54,6 +60,9 @@ const FRAG_LIB = /* glsl */ `
   varying vec3 vWNor;
   varying vec3 vLocal;
   varying vec3 vLNor;
+  varying vec3 vModelX;
+  varying vec3 vModelY;
+  varying vec3 vModelZ;
   #define K_PI 3.14159265359
 
   float k_sat(float x) { return clamp(x, 0.0, 1.0); }
@@ -1098,7 +1107,7 @@ const DETAIL_FRAG = /* glsl */ `
     vec3 dnS = normalize(vec3(dn.xy * s, dn.z));
     vec3 nTS = rnmBlend(mn, dnS);
     vec3 nLocal = T * nTS.x + B * nTS.y + Nf * nTS.z;
-    vec3 N = normalize(mat3(modelMatrix) * nLocal);
+    vec3 N = normalize(mat3(vModelX, vModelY, vModelZ) * nLocal);
 
     vec3 albedo = texture2D(uMacroA, uvM).rgb * uTint;
     albedo *= mix(1.0, dt.a, clamp(s * 0.7, 0.0, 1.0));

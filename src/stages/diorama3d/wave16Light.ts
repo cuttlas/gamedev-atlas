@@ -894,8 +894,6 @@ void main() {
 `;
 
 const RQ_FLOOR_FRAG = /* glsl */ `
-#include <tonemapping_pars_fragment>
-#include <colorspace_pars_fragment>
 varying vec3 vW;
 uniform vec3 uBMin[17];
 uniform vec3 uBMax[17];

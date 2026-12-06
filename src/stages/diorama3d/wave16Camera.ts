@@ -1247,6 +1247,7 @@ registerDiorama3DScene('motion-vectors', {
           gl_FragColor = vec4(col, 1.0);
           ${TONE_OUT}
         #endif
+        }
       `;
     const compUniforms = () => ({
       tScene: { value: sceneRT.texture },
