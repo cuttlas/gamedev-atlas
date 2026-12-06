@@ -2900,6 +2900,275 @@ export const ConceptThumbnail: React.FC<ConceptThumbnailProps> = ({ conceptId, a
           <rect x="136" y="24" width="24" height="24" fill="#ffffff" stroke={accent} strokeWidth="2" />
         </svg>
       )}
+
+      {/* Wave 17 · World 03 (GI, Reflections, Volumetrics, Camera, Materials, Meshlets) */}
+      {conceptId === 'radiance-cache-irradiance-cache' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="14" width="152" height="44" fill="#131318" stroke="#3a3a4a" strokeWidth="1.2" />
+          {[0, 1, 2, 3].map((c) =>
+            [0, 1].map((r) => (
+              <g key={`${c}-${r}`}>
+                <circle cx={56 + c * 36} cy={26 + r * 20} r="6.5" fill={accent} opacity="0.22" stroke={accent} strokeWidth="1.4" />
+                <circle cx={56 + c * 36} cy={26 + r * 20} r="2.2" fill="#ffffff" />
+              </g>
+            ))
+          )}
+        </svg>
+      )}
+
+      {conceptId === 'ddgi-dynamic-diffuse-gi-probes' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3].map((c) =>
+            [0, 1, 2].map((r) => (
+              <circle
+                key={`${c}-${r}`}
+                cx={46 + c * 42}
+                cy={16 + r * 20}
+                r="4.5"
+                fill={(c + r) % 2 === 0 ? accent : '#38bdf8'}
+                stroke="#ffffff"
+                strokeWidth="1"
+              />
+            ))
+          )}
+          <line x1="46" y1="16" x2="172" y2="16" stroke={accent} strokeWidth="0.9" opacity="0.35" />
+          <line x1="46" y1="36" x2="172" y2="36" stroke={accent} strokeWidth="0.9" opacity="0.35" />
+          <line x1="46" y1="56" x2="172" y2="56" stroke={accent} strokeWidth="0.9" opacity="0.35" />
+        </svg>
+      )}
+
+      {conceptId === 'surfels' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[
+            [62, 46, 11, 5, -18],
+            [86, 36, 12, 5.5, -10],
+            [110, 28, 13, 6, 0],
+            [134, 36, 12, 5.5, 10],
+            [158, 46, 11, 5, 18],
+            [98, 50, 10, 4.5, -6],
+            [122, 50, 10, 4.5, 6],
+          ].map(([cx, cy, rx, ry, rot], i) => (
+            <ellipse
+              key={i}
+              cx={cx}
+              cy={cy}
+              rx={rx}
+              ry={ry}
+              fill={accent}
+              opacity={0.35 + (i % 3) * 0.2}
+              stroke="#ffffff"
+              strokeWidth="1.2"
+              transform={`rotate(${rot} ${cx} ${cy})`}
+            />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'voxel-gi' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5].map((c) =>
+            [0, 1, 2].map((r) => (
+              <rect
+                key={`${c}-${r}`}
+                x={44 + c * 22}
+                y={14 + r * 15}
+                width="18"
+                height="12"
+                fill={c < 2 ? '#ef4444' : c > 3 ? '#38bdf8' : accent}
+                opacity={0.22 + ((c + r) % 3) * 0.25}
+                stroke={accent}
+                strokeWidth="1"
+              />
+            ))
+          )}
+        </svg>
+      )}
+
+      {conceptId === 'screen-space-gi-ssgi' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="14" width="164" height="44" fill="#131318" stroke="#3a3a4a" strokeWidth="1.4" />
+          <path d="M 52 50 Q 82 22 110 42 T 168 24" fill="none" stroke={accent} strokeWidth="2.2" />
+          <circle cx="52" cy="50" r="3.5" fill="#ffffff" />
+          <circle cx="110" cy="42" r="3.5" fill={accent} />
+          <circle cx="168" cy="24" r="4" fill="#ef4444" />
+        </svg>
+      )}
+
+      {conceptId === 'ray-traced-reflections' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="28" y1="54" x2="192" y2="54" stroke="#ffffff" strokeWidth="2" />
+          <polyline points="42,20 110,54 176,18" fill="none" stroke={accent} strokeWidth="2.2" />
+          <circle cx="176" cy="18" r="6" fill="#facc15" />
+          <circle cx="110" cy="54" r="3.5" fill="#ffffff" />
+        </svg>
+      )}
+
+      {conceptId === 'glossy-reflections' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <line x1="28" y1="54" x2="192" y2="54" stroke="#3a3a4a" strokeWidth="2" />
+          <polygon points="110,54 146,16 184,32" fill={accent} opacity="0.22" stroke={accent} strokeWidth="1.4" />
+          <line x1="46" y1="22" x2="110" y2="54" stroke="#ffffff" strokeWidth="2" />
+          <line x1="110" y1="54" x2="166" y2="24" stroke={accent} strokeWidth="2" strokeDasharray="4 2" />
+        </svg>
+      )}
+
+      {conceptId === 'hybrid-reflections-screen-space-ray-traced-probe-fallback' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="28" y="16" width="50" height="40" fill="#22c55e" opacity="0.28" stroke="#22c55e" strokeWidth="1.6" />
+          <rect x="85" y="16" width="50" height="40" fill={accent} opacity="0.32" stroke={accent} strokeWidth="1.6" />
+          <rect x="142" y="16" width="50" height="40" fill="#a855f7" opacity="0.28" stroke="#a855f7" strokeWidth="1.6" />
+        </svg>
+      )}
+
+      {conceptId === 'volumetric-fog-froxels' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="44,36 186,12 186,60" fill={accent} opacity="0.16" stroke={accent} strokeWidth="1.6" />
+          {[78, 108, 142, 170].map((x, i) => (
+            <line key={i} x1={x} y1={36 - (x - 44) * 0.16} x2={x} y2={36 + (x - 44) * 0.16} stroke={accent} strokeWidth="1.4" opacity={0.4 + i * 0.15} />
+          ))}
+          <circle cx="44" cy="36" r="4" fill="#ffffff" />
+        </svg>
+      )}
+
+      {conceptId === 'participating-media' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <circle cx="52" cy="36" r="9" fill="#facc15" />
+          <polygon points="62,28 188,12 188,60 62,44" fill={accent} opacity="0.2" />
+          {[88, 114, 138, 164].map((x, i) => (
+            <circle key={i} cx={x} cy={26 + (i % 2) * 20} r="3" fill="#ffffff" opacity="0.75" />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'image-stability' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polyline points="28,36 44,20 58,52 72,22 86,50 100,26 112,36" fill="none" stroke="#ef4444" strokeWidth="2" />
+          <line x1="112" y1="36" x2="192" y2="36" stroke={accent} strokeWidth="2.6" />
+          <line x1="112" y1="12" x2="112" y2="60" stroke="#3a3a4a" strokeWidth="1.2" strokeDasharray="3 2" />
+        </svg>
+      )}
+
+      {conceptId === 'taau-temporal-upscaling' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="34" y="22" width="40" height="28" fill="#1c1c24" stroke="#9896a0" strokeWidth="1.6" />
+          <path d="M 84 36 L 112 36 M 106 31 L 112 36 L 106 41" stroke={accent} strokeWidth="2" fill="none" />
+          <rect x="122" y="12" width="64" height="48" fill={accent} opacity="0.22" stroke={accent} strokeWidth="2" />
+        </svg>
+      )}
+
+      {conceptId === 'disocclusion' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="50" y="16" width="54" height="40" fill="#23222b" stroke="#9896a0" strokeWidth="1.4" />
+          <rect x="104" y="16" width="24" height="40" fill="#ef4444" opacity="0.55" stroke="#ef4444" strokeWidth="1.6" />
+          <rect x="128" y="16" width="44" height="40" fill={accent} opacity="0.3" stroke={accent} strokeWidth="1.6" />
+        </svg>
+      )}
+
+      {conceptId === 'denoising-svgf-a-trous' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="30" y="14" width="72" height="44" fill="#131318" stroke="#3a3a4a" strokeWidth="1.2" />
+          {[38, 50, 64, 76, 88].map((x, i) => (
+            <rect key={i} x={x} y={20 + (i * 9) % 28} width="4" height="4" fill="#ffffff" opacity="0.7" />
+          ))}
+          <rect x="118" y="14" width="72" height="44" fill={accent} opacity="0.35" stroke={accent} strokeWidth="1.8" />
+        </svg>
+      )}
+
+      {conceptId === 'temporal-stability-flicker' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <rect
+              key={i}
+              x={30 + i * 28}
+              y={i % 2 === 0 ? 18 : 34}
+              width="20"
+              height={i % 2 === 0 ? 38 : 22}
+              fill={i < 3 ? '#ef4444' : accent}
+              opacity={i < 3 ? 0.75 : 0.85}
+            />
+          ))}
+        </svg>
+      )}
+
+      {conceptId === 'texel-density' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3].map((c) =>
+            [0, 1].map((r) => (
+              <rect
+                key={`a-${c}-${r}`}
+                x={30 + c * 18}
+                y={18 + r * 18}
+                width="18"
+                height="18"
+                fill={(c + r) % 2 === 0 ? accent : '#1c1c24'}
+                opacity="0.85"
+              />
+            ))
+          )}
+          {[0, 1].map((c) =>
+            [0, 1].map((r) => (
+              <rect
+                key={`b-${c}-${r}`}
+                x={122 + c * 34}
+                y={18 + r * 18}
+                width="34"
+                height="18"
+                fill={(c + r) % 2 === 0 ? '#ef4444' : '#1c1c24'}
+                opacity="0.75"
+              />
+            ))
+          )}
+        </svg>
+      )}
+
+      {conceptId === 'virtual-texturing' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          {[0, 1, 2, 3, 4].map((c) =>
+            [0, 1, 2].map((r) => {
+              const hot = (c === 2 && r === 1) || (c === 3 && r === 1) || (c === 2 && r === 0);
+              return (
+                <rect
+                  key={`${c}-${r}`}
+                  x={38 + c * 29}
+                  y={14 + r * 15}
+                  width="25"
+                  height="12"
+                  fill={hot ? accent : '#1c1c24'}
+                  opacity={hot ? 0.85 : 0.5}
+                  stroke={hot ? '#ffffff' : '#3a3a4a'}
+                  strokeWidth="1.2"
+                />
+              );
+            })
+          )}
+        </svg>
+      )}
+
+      {conceptId === 'scanned-photogrammetry-materials' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <rect x="44" y="14" width="132" height="44" fill="#1c1c24" stroke={accent} strokeWidth="1.6" />
+          <line x1="44" y1="36" x2="176" y2="36" stroke={accent} strokeWidth="2" />
+          <circle cx="88" cy="26" r="4" fill="#ffffff" />
+          <circle cx="132" cy="46" r="5" fill={accent} opacity="0.75" />
+        </svg>
+      )}
+
+      {conceptId === 'material-layering-blending' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="44,50 110,38 176,50 110,62" fill="#22c55e" opacity="0.65" />
+          <polygon points="44,36 110,24 176,36 110,48" fill={accent} opacity="0.75" />
+          <polygon points="44,22 110,10 176,22 110,34" fill="#f4f2ee" opacity="0.8" />
+        </svg>
+      )}
+
+      {conceptId === 'virtualized-geometry-meshlets' && (
+        <svg viewBox="0 0 220 72" className="thumb-svg">
+          <polygon points="62,56 96,16 116,56" fill={accent} opacity="0.75" stroke="#131318" strokeWidth="1.4" />
+          <polygon points="96,16 142,20 116,56" fill="#38bdf8" opacity="0.75" stroke="#131318" strokeWidth="1.4" />
+          <polygon points="142,20 166,56 116,56" fill="#f59e0b" opacity="0.75" stroke="#131318" strokeWidth="1.4" />
+          <polygon points="46,34 96,16 62,56" fill="#22c55e" opacity="0.75" stroke="#131318" strokeWidth="1.4" />
+        </svg>
+      )}
     </div>
   );
 };

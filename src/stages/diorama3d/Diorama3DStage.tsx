@@ -9,6 +9,10 @@ import './wave16Light';
 import './wave16Shadows';
 import './wave16Materials';
 import './wave16Camera';
+import './wave17LightA';
+import './wave17ReflSky';
+import './wave17Camera';
+import './wave17MatGeo';
 
 export interface Diorama3DStageProps {
   conceptId: string;

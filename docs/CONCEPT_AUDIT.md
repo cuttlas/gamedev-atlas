@@ -244,6 +244,26 @@ Status legend:
 | 268 | `motion-vectors` | Motion Vectors | `Pending` | Added in Wave 16 |
 | 269 | `specular-aliasing` | Specular Aliasing | `Pending` | Added in Wave 16 |
 | 270 | `ghosting` | Temporal Ghosting | `Pending` | Added in Wave 16 |
+| 271 | `radiance-cache-irradiance-cache` | Radiance & Irradiance Cache | `Pending` | Added in Wave 17 |
+| 272 | `ddgi-dynamic-diffuse-gi-probes` | DDGI Dynamic Probes | `Pending` | Added in Wave 17 |
+| 273 | `surfels` | Surfels (Surface Elements) | `Pending` | Added in Wave 17 |
+| 274 | `voxel-gi` | Voxel GI (VXGI) | `Pending` | Added in Wave 17 |
+| 275 | `screen-space-gi-ssgi` | Screen-Space GI (SSGI) | `Pending` | Added in Wave 17 |
+| 276 | `ray-traced-reflections` | Ray-Traced Reflections | `Pending` | Added in Wave 17 (completes Reflections!) |
+| 277 | `glossy-reflections` | Glossy Reflections | `Pending` | Added in Wave 17 (completes Reflections!) |
+| 278 | `hybrid-reflections-screen-space-ray-traced-probe-fallback` | Hybrid Reflections | `Pending` | Added in Wave 17 (completes Reflections!) |
+| 279 | `volumetric-fog-froxels` | Volumetric Fog (Froxels) | `Pending` | Added in Wave 17 (completes Sky & Water!) |
+| 280 | `participating-media` | Participating Media | `Pending` | Added in Wave 17 (completes Sky & Water!) |
+| 281 | `image-stability` | Image Stability | `Pending` | Added in Wave 17 (completes Camera!) |
+| 282 | `taau-temporal-upscaling` | Temporal Upscaling (TAAU) | `Pending` | Added in Wave 17 (completes Camera!) |
+| 283 | `disocclusion` | Disocclusion Artifacts | `Pending` | Added in Wave 17 (completes Camera!) |
+| 284 | `denoising-svgf-a-trous` | SVGF & À-Trous Denoising | `Pending` | Added in Wave 17 (completes Camera!) |
+| 285 | `temporal-stability-flicker` | Temporal Flicker & Shimmer | `Pending` | Added in Wave 17 (completes Camera!) |
+| 286 | `texel-density` | Texel Density | `Pending` | Added in Wave 17 (completes Materials!) |
+| 287 | `virtual-texturing` | Virtual Texturing | `Pending` | Added in Wave 17 (completes Materials!) |
+| 288 | `scanned-photogrammetry-materials` | Photogrammetry Materials | `Pending` | Added in Wave 17 (completes Materials!) |
+| 289 | `material-layering-blending` | Material Layering & Blending | `Pending` | Added in Wave 17 (completes Materials!) |
+| 290 | `virtualized-geometry-meshlets` | Meshlets & Virtualized Geo | `Pending` | Added in Wave 17 |
 
 ## World 04 · Spatial Audio Studio (5 cards)
 
